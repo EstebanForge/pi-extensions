@@ -48,4 +48,4 @@ Existing installs clean up the retired ACP server only under `~/.local/opt/agy-a
 
 ## Switching and authentication
 
-Switch with `/agy engine acp|stream-json`, then restart pi. `/agy auth` and `/agy auth-manual` show the shared CLI authentication instructions. `/agy doctor` checks the CLI version and reports the active ACP server version without spending tokens. Sessions are engine-scoped, so switching engines never crosses conversations.
+Switch with `/agy engine acp|stream-json`, then restart pi. Selecting stream-json shows a one-time warning modal first (4× custom-agent quota rate on agy 1.5.17+, [#1890](https://github.com/google-antigravity/antigravity-cli/issues/1890)); keeping it records the acknowledgment and never re-asks. `/agy auth` and `/agy auth-manual` show the shared CLI authentication instructions. `/agy doctor` checks the CLI version and reports the active ACP server version without spending tokens. Sessions are engine-scoped, so switching engines never crosses conversations.

@@ -85,6 +85,46 @@ export function engineSettingsRow(engine: Engine): DialogRow {
 	};
 }
 
+/** Consent gate for the stream-json engine (google-antigravity/antigravity-cli#1890):
+ *  the staged carrier rides `--agent`, so on agy 1.5.17+ its turns bill at
+ *  Google's custom-agent quota rate, and the engine is not a sanctioned
+ *  third-party integration surface (clause 6 of the Antigravity terms).
+ *  The modal offers the switch to acp and records an explicit keep; esc
+ *  decides later (re-asks next TUI start, same contract as the picker). */
+export const STREAM_JSON_WARNING_INTRO = [
+	"The stream-json engine stages your system prompt as a custom --agent file. On agy 1.5.17 and later those turns bill at the custom-agent quota rate: 4× Gemini quota per token (google-antigravity/antigravity-cli#1890, closed as intentional).",
+	"",
+	"It also runs outside Google's sanctioned integration surface for third-party clients. ACP (agy acp) is the documented, standard-rate path.",
+].join("\n");
+
+export const SHOW_STREAM_JSON_WARNING_ITEMS: ChoiceOption[] = [
+	{ value: "acp", label: "Switch to ACP (recommended)", description: "standard rate · Google's documented surface" },
+	{ value: "keep", label: "Keep stream-json", description: "4× quota rate on agy 1.5.17+ · at your own risk" },
+];
+
+/** True when the engine in play is stream-json and the user has not yet made
+ *  an explicit choice about it. */
+export function shouldWarnStreamJson(engine: Engine, streamJsonAcknowledged?: boolean): boolean {
+	return engine === "stream-json" && !streamJsonAcknowledged;
+}
+
+/** One-line copy for surfaces without the modal (headless /agy engine). */
+export function streamJsonKeptMessage(): string {
+	return "Engine kept: stream-json. Bills at the 4× custom-agent quota rate on agy 1.5.17+ and runs outside Google's sanctioned integration surface (google-antigravity/antigravity-cli#1890).";
+}
+
+/** Resolves "acp" (switch), "keep" (explicit consent), or undefined (esc:
+ *  decide later, nothing persisted). */
+export async function showStreamJsonWarning(ctx: ExtensionUIContext): Promise<"acp" | "keep" | undefined> {
+	const picked = await dialogChoice(asDialogContext(ctx), "Antigravity Bridge: stream-json engine warning", {
+		description: STREAM_JSON_WARNING_INTRO,
+		options: SHOW_STREAM_JSON_WARNING_ITEMS,
+		footer: "↑↓ navigate · enter select · esc decide later",
+	});
+	if (picked === undefined) return undefined;
+	return picked === "keep" ? "keep" : "acp";
+}
+
 /** Bare-name suffix candidates per platform. Windows pins the probe to
  *  agy.exe: that is the only artifact Google ships there, and .bat/.cmd
  *  cannot spawn anyway (shell:false + EINVAL since CVE-2024-27980). */

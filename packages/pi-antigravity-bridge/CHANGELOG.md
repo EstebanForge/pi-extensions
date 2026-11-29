@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- A consent gate for the stream-json engine (google-antigravity/antigravity-cli#1890). Existing installs resolved to stream-json see a one-time warning modal at start: on agy 1.5.17+ its turns bill at the 4× custom-agent quota rate and the engine runs outside Google's sanctioned integration surface. Every path that selects stream-json (first-run picker, `/agy engine stream-json`, the settings row) shows the same modal before the choice applies; keeping stream-json records the acknowledgment so the warning never re-asks, esc decides later and re-asks next start. Headless runs apply with a one-line notice instead of a modal.
+
 ## [1.16.1] - 2026-11-28
 
 ### Fixed

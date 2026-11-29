@@ -145,6 +145,12 @@ export interface AgyConfig {
 	 *  on the installed pi. The notice never repeats; /agy patch-cleanup is
 	 *  always available. */
 	patchCleanupNotified?: boolean;
+	/** Consent record for the stream-json warning modal (google-antigravity/
+	 *  antigravity-cli#1890: 4x custom-agent quota rate on agy 1.5.17+, and the
+	 *  engine runs outside Google's sanctioned integration surface). Set when
+	 *  the user explicitly keeps stream-json or switches away; absent/false
+	 *  re-asks on the next TUI start. Never set by headless runs. */
+	streamJsonAcknowledged?: boolean;
 	/** config.json values that were present but unparseable and fell back or
 	 *  failed closed (issue #23). Surfaced by /agy doctor; undefined when
 	 *  every value parsed. Computed per load, never persisted by saveConfig. */
@@ -543,6 +549,7 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		agent,
 		approvals: { gateMode, mode: gateAskMode },
 		patchCleanupNotified: file.patchCleanupNotified === true,
+		streamJsonAcknowledged: file.streamJsonAcknowledged === true,
 		parseWarnings: parseWarnings.length > 0 ? parseWarnings : undefined,
 	};
 }
