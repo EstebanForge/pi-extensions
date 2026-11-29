@@ -215,6 +215,7 @@ import {
 	SHOW_STREAM_JSON_WARNING_ITEMS,
 	STREAM_JSON_WARNING_INTRO,
 	streamJsonKeptMessage,
+	streamJsonSavePatch,
 } from "../src/engine-picker.js";
 
 test("warning gate: fires only for an unacknowledged stream-json engine", () => {
@@ -238,7 +239,7 @@ test("warning gate: intro carries the 4x custom-agent rate, the upstream issue, 
 	assert.match(STREAM_JSON_WARNING_INTRO, /custom-agent quota rate/);
 	assert.match(STREAM_JSON_WARNING_INTRO, /google-antigravity\/antigravity-cli#1890/);
 	assert.match(STREAM_JSON_WARNING_INTRO, /1\.5\.17/);
-	assert.match(STREAM_JSON_WARNING_INTRO, /sanctioned integration surface/);
+	assert.match(STREAM_JSON_WARNING_INTRO, /not a Google-documented integration path/);
 });
 
 test("warning gate: modal resolves keep/acp on enter, undefined on esc", async () => {
@@ -294,4 +295,29 @@ test("warning gate: acknowledgment round-trips through saveConfig/loadConfig", (
 test("warning gate: kept-engine toast restates the cost and the issue", () => {
 	assert.match(streamJsonKeptMessage(), /4×/);
 	assert.match(streamJsonKeptMessage(), /#1890/);
+});
+
+
+test("warning gate: the save patch carries the ack only when the modal ran", () => {
+	// A bare /agy engine acp or a headless stream-json apply must never record
+	// consent the user never gave.
+	assert.deepEqual(streamJsonSavePatch("acp", false), { engine: "acp" });
+	assert.deepEqual(streamJsonSavePatch("stream-json", false), { engine: "stream-json" });
+	assert.deepEqual(streamJsonSavePatch("acp", true), { engine: "acp", streamJsonAcknowledged: true });
+	assert.deepEqual(streamJsonSavePatch("stream-json", true), { engine: "stream-json", streamJsonAcknowledged: true });
+});
+
+test("warning gate: legacy no-engine-key file persists the resolved engine on keep", () => {
+	const p = tmpConfig();
+	try {
+		// Existing install: config file exists WITHOUT an engine key - the
+		// loadConfig legacy rule resolves it to stream-json silently.
+		fs.writeFileSync(p, "{}\n");
+		saveConfig({ streamJsonAcknowledged: true }, p);
+		const file = JSON.parse(fs.readFileSync(p, "utf8")) as { engine?: string; streamJsonAcknowledged?: boolean };
+		assert.equal(file.engine, "stream-json", "saveConfig pins the resolved legacy engine");
+		assert.equal(file.streamJsonAcknowledged, true);
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
 });

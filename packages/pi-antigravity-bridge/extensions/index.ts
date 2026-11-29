@@ -70,7 +70,7 @@ import { createAgySetupOffer } from "../src/agy-setup.js";
 import { ensureQueuedMessagesDefaults } from "../src/queued-messages.js";
 import type { TurnDriver, TurnOutcome } from "../src/driver-types.js";
 import { configPath, configWarningsMessage, loadConfig, logsDir, MAX_TURN_CAP_MIN, migrateStaleDigestDefault, parseCapMinutes, removeLegacyAcpBin, saveConfig, type AcpConfig, type AgyMode, type BridgeTools, type Engine, type ThinkingTier } from "../src/config.js";
-import { agyMissingMessage, ENGINE_SETTINGS_ROW_ID, engineSettingsRow, isAgyInstalled, savedEngineMessage, shouldOfferEnginePicker, shouldWarnStreamJson, showEnginePicker, showStreamJsonWarning, streamJsonKeptMessage } from "../src/engine-picker.js";
+import { agyMissingMessage, ENGINE_SETTINGS_ROW_ID, engineSettingsRow, isAgyInstalled, savedEngineMessage, shouldOfferEnginePicker, shouldWarnStreamJson, showEnginePicker, showStreamJsonWarning, streamJsonKeptMessage, streamJsonSavePatch } from "../src/engine-picker.js";
 import { agyVersionVerdict, agyUpdateMessage, checkAgyCliVersion, describeAgyVersionCheck, MIN_AGY_ACP_VERSION, MIN_AGY_VERSION, MIN_GEMINI_DIR_VERSION, probeGeminiDirFlag, resolveStreamHomeMode } from "../src/agy-version.js";
 import { isValidAgyAgentName, listAgyAgents } from "../src/agents.js";
 import { formatSubagentRoster, SubagentRoster } from "../src/subagent-roster.js";
@@ -909,7 +909,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					}
 					if (chosen) {
 						setupEngine = chosen;
-						saveConfig({ engine: chosen, streamJsonAcknowledged: chosen === "stream-json" ? true : undefined });
+						saveConfig(streamJsonSavePatch(chosen, chosen === "stream-json"));
 						ctx.ui.notify(savedEngineMessage(chosen), "info");
 					}
 				}
@@ -927,18 +927,22 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		try {
 				const cfg = loadConfig();
 				if (
-					event.reason === "startup" &&
+				(event.reason === "startup" || event.reason === "resume") &&
 					ctx.mode === "tui" &&
 					process.env.AGY_ENGINE === undefined &&
 					shouldWarnStreamJson(cfg.engine, cfg.streamJsonAcknowledged)
 				) {
 					const verdict = await showStreamJsonWarning(ctx.ui);
 					if (verdict === "keep") {
-						saveConfig({ streamJsonAcknowledged: true });
+						saveConfig(streamJsonSavePatch("stream-json", true));
 						ctx.ui.notify(streamJsonKeptMessage(), "warning");
-					} else if (verdict === "acp") {
-						saveConfig({ engine: "acp", streamJsonAcknowledged: true });
+					} else if (verdict === "acp" && loadConfig().mode !== "plan") {
+						saveConfig(streamJsonSavePatch("acp", true));
 						ctx.ui.notify(savedEngineMessage("acp"), "info");
+					} else if (verdict === "acp") {
+						// Plan mode blocks ACP: refuse without persisting so the
+						// modal re-asks once the mode allows the switch.
+						ctx.ui.notify("mode is plan; provider plan turns are disabled on ACP. /agy mode accept-edits first.", "warning");
 					}
 				}
 			} catch (err) {
@@ -1544,6 +1548,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					// effect. Headless has no modal surface: apply with the
 					// one-line notice instead.
 					let engineChoice: "acp" | "stream-json" = val;
+					let warned = false;
 					if (engineChoice === "stream-json" && shouldWarnStreamJson("stream-json", loadConfig().streamJsonAcknowledged)) {
 						if (!ui || mode !== "tui") {
 							ui?.notify(streamJsonKeptMessage(), "warning");
@@ -1558,9 +1563,10 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 								return;
 							}
 							engineChoice = verdict === "acp" ? "acp" : "stream-json";
+							warned = true;
 						}
 					}
-					const next = saveConfig({ engine: engineChoice, streamJsonAcknowledged: true });
+					const next = saveConfig(streamJsonSavePatch(engineChoice, warned));
 					if (next.engine !== "acp") {
 						ui?.notify("engine set to stream-json. Takes effect on the next pi start (or /reload).", "info");
 						return;

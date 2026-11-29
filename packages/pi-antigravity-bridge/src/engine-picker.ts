@@ -94,12 +94,12 @@ export function engineSettingsRow(engine: Engine): DialogRow {
 export const STREAM_JSON_WARNING_INTRO = [
 	"The stream-json engine stages your system prompt as a custom --agent file. On agy 1.5.17 and later those turns bill at the custom-agent quota rate: 4× Gemini quota per token (google-antigravity/antigravity-cli#1890, closed as intentional).",
 	"",
-	"It also runs outside Google's sanctioned integration surface for third-party clients. ACP (agy acp) is the documented, standard-rate path.",
+	"It is also not a Google-documented integration path for third-party clients. ACP (agy acp) is the documented, standard-rate path.",
 ].join("\n");
 
 export const SHOW_STREAM_JSON_WARNING_ITEMS: ChoiceOption[] = [
 	{ value: "acp", label: "Switch to ACP (recommended)", description: "standard rate · Google's documented surface" },
-	{ value: "keep", label: "Keep stream-json", description: "4× quota rate on agy 1.5.17+ · at your own risk" },
+	{ value: "keep", label: "Keep stream-json", description: "4× quota rate on agy 1.5.17+" },
 ];
 
 /** True when the engine in play is stream-json and the user has not yet made
@@ -108,9 +108,21 @@ export function shouldWarnStreamJson(engine: Engine, streamJsonAcknowledged?: bo
 	return engine === "stream-json" && !streamJsonAcknowledged;
 }
 
-/** One-line copy for surfaces without the modal (headless /agy engine). */
+/** One-line copy for surfaces without the modal (headless /agy engine) and
+ *  for the keep verdict's toast. */
 export function streamJsonKeptMessage(): string {
-	return "Engine kept: stream-json. Bills at the 4× custom-agent quota rate on agy 1.5.17+ and runs outside Google's sanctioned integration surface (google-antigravity/antigravity-cli#1890).";
+	return "stream-json selected: turns bill at the 4× custom-agent quota rate on agy 1.5.17+ and this is not a Google-documented integration path (google-antigravity/antigravity-cli#1890).";
+}
+
+/** The saveConfig patch for an engine choice that went through the gate: the
+ *  acknowledgment rides ONLY when the warning modal actually ran, so a bare
+ *  `/agy engine acp` or a headless stream-json apply never records consent
+ *  the user never gave (the next TUI start still asks). */
+export function streamJsonSavePatch(
+	engine: Engine,
+	warned: boolean,
+): { engine: Engine; streamJsonAcknowledged?: true } {
+	return warned ? { engine, streamJsonAcknowledged: true } : { engine };
 }
 
 /** Resolves "acp" (switch), "keep" (explicit consent), or undefined (esc:
