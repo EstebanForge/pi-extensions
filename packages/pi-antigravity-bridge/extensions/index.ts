@@ -805,10 +805,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// toolCalls against it (never re-executed - execute() replays the output
 	// agy already recorded). Empty description on purpose: no model should
 	// call it, it exists so pi renders proper toolCall/toolResult cards.
+	// It must stay active, since pi executes only active tools and the
+	// provider's emitted calls would otherwise fail "not found", but
+	// prepareLoadout leaves its declaration out of every model request and
+	// model-only exposure keeps it out of codemode's callable catalog.
 	pi.registerTool({
 		name: "antigravity",
 		label: "Antigravity",
 		description: "",
+		exposure: "model-only",
+		prepareLoadout: () => ({ hiddenDeclarations: ["antigravity"] }),
 		parameters: Type.Object({
 			tool: Type.String({ description: "agy tool name that produced this step." }),
 			key: Type.String({ description: "Internal replay key. Do not fabricate." }),

@@ -2,11 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- The display-only `antigravity` replay wrapper is no longer declared to models or listed in codemode's catalog of callable tools. It stayed in every model's tool list (empty description, internal `key` argument) for every provider, costing prompt tokens and inviting fabricated calls. It remains active so the provider's replay calls still execute and render.
+
 ## [1.17.0] - 2026-11-29
 
 ### Added
 
 - A consent gate for the stream-json engine (google-antigravity/antigravity-cli#1890). Existing installs resolved to stream-json see a one-time warning modal at start: on agy 1.5.17+ its turns bill at the 4× custom-agent quota rate and it is not a Google-documented integration path for third-party clients. Every path that selects stream-json (first-run picker, `/agy engine stream-json`, the settings row) shows the same modal before the choice applies; keeping stream-json records the acknowledgment so the warning never re-asks, esc decides later and re-asks next start. The acknowledgment persists only after a modal decision — a bare `/agy engine acp` or a headless stream-json apply leaves it unset so the next interactive start still asks. Headless runs apply with a one-line notice instead of a modal. ACP is the standard-rate path; existing installs resolved to stream-json will see the modal once on their next interactive start.
+
 
 ## [1.16.1] - 2026-11-28
 
