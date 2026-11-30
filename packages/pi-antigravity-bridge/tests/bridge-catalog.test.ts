@@ -296,9 +296,8 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 		expect(names(bridgedPiTools(smuggled, [...active, "bridge_call_tool"], "all", new Set(), "stream-json"))).not.toContain("bridge_call_tool");
 	});
 
-	it("follows the live active set as tool_search activates deferred tools", () => {
+	it("follows the live active set", () => {
 		const before = active.filter((n) => n !== "mcp__srv__tool");
-		const deferred = tools.find((tool) => tool.name === "mcp__srv__tool");
 		expect(bridgedPiTools(tools, before, "all", new Set(), "stream-json").map((t) => t.name)).not.toContain("mcp__srv__tool");
 		const after = bridgedPiTools(tools, active, "all", new Set(), "stream-json");
 		expect(after.map((t) => t.name)).toContain("mcp__srv__tool");
@@ -315,9 +314,14 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 	});
 
 	it("admits builtin MCP tools in codemode mode too (the info/call pair carries them)", () => {
-		expect(names(bridgedPiTools(tools, active, "codemode", new Set(), "stream-json"))).toEqual([
+		const bridged = bridgedPiTools(tools, active, "codemode", new Set(), "stream-json");
+		expect(names(bridged)).toEqual([
 			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "codemode",
 		]);
+		// The projection listTools serves: codemode direct, everything else proxied.
+		const { direct, proxied } = codemodeCatalog(bridged);
+		expect(direct.map((t) => t.name)).toEqual(["codemode"]);
+		expect(proxied.map((t) => t.name)).toEqual(["mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search"]);
 	});
 
 	it("pi builds without sourceInfo keep the old behavior", () => {
