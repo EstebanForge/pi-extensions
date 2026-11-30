@@ -159,10 +159,13 @@ export interface AgyConfig {
 	 *  Absent = agy's default agent. ACP turns ignore it (no protocol slot). */
 	agent?: string;
 	/** Which pi tools the MCP bridge exposes to agy: "none" (bridge off),
-	 *  "all" (every registered non-builtin tool incl. other Ask* delegations;
+	 *  "all" (every registered non-core-builtin tool incl. other Ask*
+	 *  delegations; pi 1.x builtin MCP/discovery tools ride the proxied pair on
+	 *  both engines, and ACP declares the seven default builtins directly;
 	 *  default - users expect the bridge working out of the box, and the
 	 *  "mcp" surface serves an empty catalog on installs without
-	 *  pi-mcp-adapter), "mcp" (pi-mcp-adapter tools + skills bridge only). */
+	 *  pi-mcp-adapter), "mcp" (pi-mcp-adapter tools, pi 1.x builtin MCP and
+	 *  tool_search tools + skills bridge only). */
 	bridgeTools: BridgeTools;
 	/** Extra pi tool names that get the long (120s) synchronous escalation
 	 *  window, in addition to delegation-shaped names (subagent_run,

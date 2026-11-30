@@ -6,7 +6,9 @@ export interface BridgeToolInfo {
 	name: string;
 	description?: string;
 	parameters?: object;
-	sourceInfo?: { source?: string };
+	// Pi 1.x carries the full source identity: core builtins and builtin
+	// extensions share source "builtin"; only path distinguishes them.
+	sourceInfo?: { source?: string; path?: string };
 }
 
 export const TOOL_INFO_TOOL_NAME = "bridge_tool_info";
@@ -16,6 +18,21 @@ const MAX_INFO_TOOLS_PER_CALL = 20;
 
 /** Pi's seven built-in default tools; only these stay always-loaded when active. */
 const PI_DEFAULT_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+/** Pi 1.x builtin extensions whose tools run pi-side (the engine has no native
+ *  twin), so they bridge on both engines through the proxied info/call pair. */
+const PI_BUILTIN_MCP_PATHS = new Set(["builtin:mcp", "builtin:tool-search"]);
+
+function isBuiltinMcp(tool: BridgeToolInfo): boolean {
+	const info = tool.sourceInfo;
+	return info?.source === "builtin" && PI_BUILTIN_MCP_PATHS.has(info.path ?? "");
+}
+
+/** Core builtins (builtin:read, builtin:powershell, builtin:codemode, ...):
+ *  the native-execution concern of the engine carve-outs applies to these
+ *  only; builtin MCP/discovery tools are not core builtins for filtering. */
+function isCoreBuiltin(tool: BridgeToolInfo): boolean {
+	return tool.sourceInfo?.source === "builtin" && !isBuiltinMcp(tool);
+}
 
 const BRIDGE_INTERNAL_TOOLS = new Set([
 	"AskAntigravity",
@@ -57,19 +74,21 @@ export function bridgedPiTools(
 		(mode === "codemode"
 			// Codemode mode: pi's builtin codemode tool is the one builtin that
 			// bridges (scripts reach the rest pi-side); the info/call pair covers
-			// tools the engine should not call directly.
-			? tool.name === "codemode" || tool.sourceInfo?.source !== "builtin"
+			// tools the engine should not call directly. Builtin MCP/discovery
+			// tools run pi-side, so they ride the pair here too (#34).
+			? tool.name === "codemode" || !isCoreBuiltin(tool)
 			: mode === "mcp"
-				? /pi-mcp-adapter/.test(tool.sourceInfo?.source ?? "")
+				? /pi-mcp-adapter/.test(tool.sourceInfo?.source ?? "") || isBuiltinMcp(tool)
 				// ACP must declare pi's default builtins directly: its native tool
 				// calls execute agy-side (provider Gate C), so pi's tools would be
 				// unreachable pi-side and long commands would bypass the poll
 				// machinery entirely. Limited to the seven defaults: a builtin like
 				// codemode stays codemode-mode-only on both engines. stream-json
-				// keeps them out: its native commands also run agy-side (pi only
-				// re-executes read-only calls for card rendering), so the catalog
-				// there stays exactly as it shipped.
-				: tool.sourceInfo?.source !== "builtin" || (engine === "acp" && PI_DEFAULT_TOOLS.has(tool.name))),
+				// keeps the DEFAULTS native too: its native commands also run
+				// agy-side (pi only re-executes read-only calls for card
+				// rendering). Builtin MCP/discovery tools are different: they run
+				// pi-side on both engines, so they bridge like any extension tool.
+				: !isCoreBuiltin(tool) || (engine === "acp" && PI_DEFAULT_TOOLS.has(tool.name))),
 	);
 }
 
