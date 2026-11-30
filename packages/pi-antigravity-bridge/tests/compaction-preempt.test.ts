@@ -153,6 +153,7 @@ describe("preemptParkedTurnForCompaction", () => {
 		const decisions: Array<{ ticket: string; allow: boolean }> = [];
 		const pending = new Set<string>(["approval-1"]);
 		h.rt.approvalPark = {
+			has: (ticket) => pending.has(ticket),
 			resolve: (ticket, d) => {
 				if (!pending.has(ticket)) return false;
 				pending.delete(ticket);

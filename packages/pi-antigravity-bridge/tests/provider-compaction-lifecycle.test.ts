@@ -132,14 +132,14 @@ interface TurnScript {
 	activities?: DriverActivity[];
 }
 
-function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): StreamDriver {
+function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): StreamDriver & { setActiveHandle(handle: TurnHandle | null): void } {
 	let idx = 0;
 	let liveHandle: TurnHandle | null = null;
 	const driver = {
 		get activeHandle() {
 			return liveHandle;
 		},
-		set activeHandle(handle: TurnHandle | null) {
+		setActiveHandle(handle: TurnHandle | null) {
 			liveHandle = handle;
 		},
 		kickIdle: () => {},
@@ -158,10 +158,10 @@ function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): S
 			} satisfies TurnHandle as unknown as TurnHandle;
 		},
 	};
-	return driver as unknown as StreamDriver;
+	return driver as unknown as StreamDriver & { setActiveHandle(handle: TurnHandle | null): void };
 }
 
-function okOutcome(conversationId: string, response = "ok"): TurnOutcome {
+function okOutcome(conversationId: string | undefined, response = "ok"): TurnOutcome {
 	return {
 		status: "OK",
 		response,
@@ -1109,14 +1109,14 @@ test.each(["stream-json", "acp"] as const)(`[%s] late tombstone delivery into a 
 			next: async () => null,
 			pushExternal: () => {},
 		} satisfies TurnHandle as unknown as TurnHandle;
-		driver.activeHandle = parkedHandle;
+		driver.setActiveHandle(parkedHandle);
 		const parkedPromise = rt
 			.onToolCall("park-1", "AskClaude", {}, new AbortController().signal)
 			.then(
 				() => "resolved" as const,
 				() => "rejected" as const,
 			);
-		driver.activeHandle = null;
+		driver.setActiveHandle(null);
 		rt.failAll("turn end (ERROR)");
 		assert.equal(await parkedPromise, "rejected");
 		assert.equal(rotateSessionOnCompaction(store, key, handoff), null);
