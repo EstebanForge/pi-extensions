@@ -210,20 +210,21 @@ describe("preemptParkedTurnForCompaction", () => {
 			},
 		} as unknown as StreamDriver;
 		const rt = new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 });
-		void rt.onToolCall("park-1", "AskClaude", {}, new AbortController().signal);
+		const parked = rt.onToolCall("park-1", "AskClaude", {}, new AbortController().signal).then(() => "resolved" as const, () => "rejected" as const);
 		const preempted = await preemptParkedTurnForCompaction(driver, rt, {
 			closeTimeoutMs: 200,
 			log: (msg, _d, level) => logs.push({ msg, level }),
 		});
 		assert.equal(preempted, true);
 		assert.ok(logs.some((l) => l.msg === "compaction-preempt-close-error" && l.level === "warn"));
+		assert.equal(await parked, "resolved");
 	});
 
 	test("returns even when the driver close hangs, bounded by the timeout", async () => {
 		const h = makeHarness(true);
 		const logs: string[] = [];
 		h.driver.onTurnEnd = () => h.rt.failAll("turn end");
-		void h.rt.onToolCall("park-1", "AskClaude", {}, new AbortController().signal);
+		const parked = h.rt.onToolCall("park-1", "AskClaude", {}, new AbortController().signal).then(() => "resolved" as const, () => "rejected" as const);
 		const started = Date.now();
 		const preempted = await preemptParkedTurnForCompaction(h.driver, h.rt, {
 			closeTimeoutMs: 30,
@@ -232,6 +233,7 @@ describe("preemptParkedTurnForCompaction", () => {
 		assert.equal(preempted, true);
 		assert.ok(Date.now() - started < 2_000);
 		assert.ok(logs.includes("compaction-preempt-close-timeout"));
+		assert.equal(await parked, "rejected");
 		for (const release of h.closeReleases) release();
 	});
 });
