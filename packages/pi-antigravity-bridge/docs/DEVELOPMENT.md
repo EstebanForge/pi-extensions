@@ -43,6 +43,12 @@ AGY_ACP_LIVE=1 npx tsx scripts/smoke-acp.mjs
 # catalog and completes a tool call through the registered mcpServers entry.
 AGY_ACP_LIVE=1 npx tsx scripts/smoke-acp-bridge.mjs
 
+# Live smoke for the #34 deferred-activation flow: a real pi session with the
+# pi 1.x builtin mcp/tool-search extensions and a deferred stdio MCP server -
+# agy calls tool_search through the bridge, pi's setActiveTools activates the
+# deferred tool mid-round-trip, and the next pi toolUse executes it.
+AGY_ACP_LIVE=1 npx tsx scripts/smoke-deferred-mcp.mjs
+
 # Live smoke for image prompts on the ACP engine: builds a 64x64 two-tone PNG
 # in-process and asserts the model identifies both halves through the full
 # driver stack.
