@@ -52,6 +52,7 @@ import {
 } from "../src/provider.js";
 import { handoffToast } from "../src/handoff-toast.js";
 import { collectNativeFileOps } from "../src/native-fileops.js";
+import { preemptParkedTurnForCompaction } from "../src/compaction-preempt.js";
 import { PollRunFolder, type PollRunData } from "../src/poll-fold.js";
 import {
 	createShadowTool,
@@ -679,7 +680,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		backgroundWatchers.clear();
 		pendingCompactionHandoff.clear();
 	});
-	pi.on("session_before_compact", (event) => {
+	pi.on("session_before_compact", async (event) => {
 		try {
 			// Native ACP activity lives only in display entries the summarizer
 			// never sees; fileOps is what carries it into the summary (#32).
@@ -687,6 +688,25 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			collectNativeFileOps(event.branchEntries ?? [], event.preparation.fileOps);
 		} catch (err) {
 			fileLog.log("native-fileops-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
+		}
+		try {
+			// A parked turn can only be unparked by the continuation the
+			// summarizer itself blocks, so close it before the summary runs (#33).
+			const preempted = await preemptParkedTurnForCompaction(activeDriver(), roundTrips, {
+				log: (msg, data, level) => fileLog.log(msg, data, level ?? "info"),
+			});
+			if (preempted && activeUi) {
+				activeUi.notify(
+					"Compaction interrupted a parked agy turn; its tool results will be re-sent to the next agy conversation.",
+					"warning",
+				);
+			}
+		} catch (err) {
+			fileLog.log(
+				"compaction-preempt-error",
+				{ error: err instanceof Error ? err.message : String(err) },
+				"warn",
+			);
 		}
 	});
 	pi.on("session_compact", (_event, ctx) => {

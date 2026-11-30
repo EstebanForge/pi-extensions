@@ -1881,7 +1881,15 @@ async function runTurnDriver(
 	// Continuation: resolve parked round-trips from pi's toolResult messages,
 	// then re-attach to the still-running agy turn. No new user event is sent:
 	// agy receives the result via the bridge's MCP HTTP response.
-	const results = collectToolResults(context.messages, deps.roundTrips.pendingIds);
+	// Ephemeral passes (summaries, cache warming) and handoff passes with no
+	// live turn to reattach to never continue (#33): a stale pending
+	// toolResult would let a throwaway caller consume the live turn, or let
+	// the digest dispatch settle quietly over a stale escalated ack instead
+	// of shipping the handoff.
+	const collectibleIds = ephemeral || (compactionHandoff && !deps.driver.activeHandle)
+		? []
+		: deps.roundTrips.pendingIds;
+	const results = collectToolResults(context.messages, collectibleIds);
 	const isContinuation = results.length > 0;
 	// Scanned before the resolve loop: the pending set must still contain the
 	// parks being resolved. The steering floor is the session's dispatch
@@ -1951,6 +1959,11 @@ async function runTurnDriver(
 	// that survives its first pass is only findable here. Claims are
 	// single-use; entries stay pollable for a late model poll.
 	let redeliveryConversation: string | undefined;
+	// A strand redelivery into a conversation other than the current binding
+	// is a side trip: the answer belongs where the question was asked. The
+	// settle must keep the fresh record - the recreate check below must not
+	// read this as a mid-turn conversation recreation (#33).
+	let redeliverySideTrip = false;
 	const collectStranded = (): LateToolResult[] =>
 		deps.roundTrips.claimAllUndelivered().map((view) => {
 			redeliveryConversation ??= view.conversationId;
@@ -2043,6 +2056,7 @@ async function runTurnDriver(
 		// Dead turn: claim NOW (single-use). A live turn claims after outcome
 		// instead — claiming here would eat the post-outcome recovery.
 		if (!ephemeral) late.push(...collectStranded());
+		redeliverySideTrip = redeliveryConversation !== undefined && redeliveryConversation !== existing?.conversationId;
 		// A steer with a bound conversation leads the fresh dispatch instead of
 		// stopping quietly: the trailing user run becomes the prompt, so the
 		// message is answered rather than dropped or left to the digest window.
@@ -2283,9 +2297,14 @@ async function runTurnDriver(
 		// agy's server-side prompt cache.
 		const wantDigest = (config.digest || compactionHandoff || compactionResume) && !runTruncated;
 		const maxChars = digestMaxCharsForEngine(engine, promptBytes);
+		// A late delivery into a conversation agy already holds stays digest-less
+		// (the digest would re-send context agy has); into a fresh conversation
+		// (post-preempt rotation, #33) the late prompt is the FIRST thing agy
+		// sees, so the digest must ship with it.
+		const digestSkipsLate = late.length > 0 && Boolean(existing?.conversationId);
 		const digestRes =
 			!syncTurn &&
-			wantDigest && maxChars !== null && late.length === 0 && !resume
+			wantDigest && maxChars !== null && !digestSkipsLate && !resume
 				? buildContextDigestResult(context.messages, watermark, {
 						bound: Boolean(existing?.conversationId),
 						seenSummaryId: existing?.digestSummaryId,
@@ -2433,10 +2452,15 @@ async function runTurnDriver(
 						};
 					})()
 				: undefined;
+		// Late delivery keeps the context-free framing only when agy already
+		// holds the conversation; a fresh conversation gets the full composition
+		// (system prompt + digest) with the late results appended (#33).
+		const freshLate = late.length > 0 && !existing?.conversationId;
 		const fullPrompt =
-			(late.length > 0
+			(late.length > 0 && !freshLate
 				? buildLateResultPrompt(late, deliveredPrompt || undefined)
-				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect })) +
+				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect }) +
+					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : "")) +
 			stageImageNote(runImages);
 		if (!syncTurn) {
 			try {
@@ -2771,8 +2795,12 @@ async function runTurnDriver(
 		// #1). The recreation turn itself is past the gate, so it is the
 		// documented residual; recovery starts on the next turn.
 		if (existing?.conversationId && outcome.conversationId !== existing.conversationId) {
-			store.delete(key);
-			stagedAgentByConversation.delete(existing.conversationId);
+			if (redeliverySideTrip) {
+				deps.log?.("redelivery-side-trip", { conversation: outcome.conversationId, key }, "info");
+			} else {
+				store.delete(key);
+				stagedAgentByConversation.delete(existing.conversationId);
+			}
 		} else if (outcome.status === "OK" && !outcome.aborted) {
 			if (rotationGuardArmed()) {
 				deps.log?.("rotation-binding-deferred", { conversation: outcome.conversationId, key }, "info");

@@ -18,6 +18,12 @@
 //      mid-tool-loop compacted tails (toolResult/assistant) via
 //      COMPACTION_RESUME_PROMPT + includeLast instead of hard-erroring.
 //
+//   4. Issue #33: compaction must never lose a live parked turn's answer or
+//      the handoff digest. An ephemeral pass (cacheRetention "none") never
+//      resolves a pending park or reenters the live turn, and a post-rotation
+//      handoff pass with no continuable turn dispatches the digest instead of
+//      settling quietly over a stale escalated ack.
+//
 // Run: npm test
 
 import assert from "node:assert/strict";
@@ -128,9 +134,13 @@ interface TurnScript {
 
 function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): StreamDriver {
 	let idx = 0;
+	let liveHandle: TurnHandle | null = null;
 	const driver = {
 		get activeHandle() {
-			return null;
+			return liveHandle;
+		},
+		set activeHandle(handle: TurnHandle | null) {
+			liveHandle = handle;
 		},
 		kickIdle: () => {},
 		reentry: () => null,
@@ -767,7 +777,10 @@ describe("post-compaction session rotation and handoff", () => {
 				},
 			} as unknown as StreamDriver;
 			const store = new SessionStore(path.join(dir, "sessions.json"));
-			const rt = new ToolRoundTrips(driver);
+			// Non-escalated parks at compaction are closed by the preempt handler
+			// (issue #33); the reachable rotation-mid-park shape is the SPARED
+			// escalated call, whose turn stays alive and re-enters after rotation.
+			const rt = new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 });
 			const handoff = new Set<string>();
 			const streamSimple = createStreamSimple({
 				entries: [{ id: model.id, full: "gemini-3.8-flash" }],
@@ -910,3 +923,334 @@ describe("post-compaction session rotation and handoff", () => {
 		}
 	});
 });
+
+describe("issue #33: compaction vs parked turns", () => {
+	for (const engine of ["stream-json", "acp"] as const) {
+		test(`[${engine}] ephemeral pass never resolves a pending park or reenters the live turn`, async () => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), `agy-33-ephemeral-${engine}-`));
+			try {
+				const requests: DriverTurnRequest[] = [];
+				const parkedHandle = {
+					id: "parked-turn",
+					outcome: Promise.resolve(okOutcome("conv-old", "hijacked summary")),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+				const driver = {
+					get activeHandle() {
+						return parkedHandle;
+					},
+					kickIdle: () => {},
+					reentry: () => parkedHandle,
+					snapshot: () => ({ state: "ready", conversationId: "conv-old", stats: {} }),
+					run: async (opts: DriverTurnRequest) => {
+						requests.push(opts);
+						return {
+							id: `fake-turn-${requests.length}`,
+							outcome: Promise.resolve(okOutcome(undefined, "fresh summary")),
+							next: async () => null,
+							pushExternal: () => {},
+						} satisfies TurnHandle as unknown as TurnHandle;
+					},
+				} as unknown as StreamDriver;
+				const rt = new ToolRoundTrips(driver);
+				const streamSimple = createStreamSimple({
+					entries: [{ id: model.id, full: "gemini-3.8-flash" }],
+					store: new SessionStore(path.join(dir, "sessions.json")),
+					driver,
+					...(engine === "acp" ? { acpDriver: driver, engine } : { engine }),
+					roundTrips: rt,
+				});
+				const opts = { cwd: dir, sessionId: "park-sess" } as unknown as SimpleStreamOptions;
+
+				// A bridge call is parked against the live turn; pi's toolResult for
+				// it rides in the summarizer's context (cache-warming-shaped caller).
+				const parked = rt
+					.onToolCall("park-1", "AskClaude", {}, new AbortController().signal)
+					.then(
+						() => "resolved" as const,
+						() => "rejected" as const,
+					);
+				const raced = (): Promise<"resolved" | "rejected" | "pending"> =>
+					Promise.race([parked, delay(50).then(() => "pending" as const)]);
+
+				const terminal = await drainTerminal(
+					streamSimple(
+						model,
+						normalizeContext({
+							messages: [user("task"), toolResultMsg("park-1", "AskClaude", "tool result")],
+						}),
+						{ ...opts, cacheRetention: "none" } as unknown as SimpleStreamOptions,
+					),
+				);
+				// The gated pass falls through to the unbound-toolResult-tail rule:
+				// a throwaway caller errors visibly instead of consuming the live
+				// turn, and the park stays pending for the real continuation.
+				assert.equal(terminal.type, "error");
+				assert.equal(await raced(), "pending");
+				assert.equal(requests.length, 0);
+			} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
+		});
+
+		test(`[${engine}] handoff pass with no continuable turn dispatches the digest instead of settling quietly`, async () => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), `agy-33-handoff-${engine}-`));
+			try {
+				const requests: DriverTurnRequest[] = [];
+				let handle: TurnHandle | null = null;
+				const driver = {
+					get activeHandle() {
+						return handle;
+					},
+					kickIdle: () => {},
+					reentry: () => null,
+					snapshot: () => ({ state: "ready", conversationId: undefined, stats: {} }),
+					run: async (opts: DriverTurnRequest) => {
+						requests.push(opts);
+						return {
+							id: `fake-turn-${requests.length}`,
+							outcome: Promise.resolve(okOutcome(requests.length === 1 ? "conv-old" : "conv-fresh", "digest turn")),
+							next: async () => null,
+							pushExternal: () => {},
+						} satisfies TurnHandle as unknown as TurnHandle;
+					},
+				} as unknown as StreamDriver;
+				const store = new SessionStore(path.join(dir, "sessions.json"));
+				const rt = new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 });
+				const handoff = new Set<string>();
+				const streamSimple = createStreamSimple({
+					entries: [{ id: model.id, full: "gemini-3.8-flash" }],
+					store,
+					driver,
+					...(engine === "acp" ? { acpDriver: driver, engine } : { engine }),
+					roundTrips: rt,
+					pendingCompactionHandoff: handoff,
+				});
+				const opts = { cwd: dir, sessionId: "handoff-sess" } as unknown as SimpleStreamOptions;
+				const key = sessionKey(opts, dir, engine);
+
+				await drainTerminal(streamSimple(model, normalizeContext({ messages: [user("hello")] }), opts));
+				assert.equal(store.get(key)?.conversationId, "conv-old");
+				assert.equal(rotateSessionOnCompaction(store, key, handoff), "conv-old");
+
+				// Escalation in flight when compaction lands: the bridge call was
+				// answered with a poll handle, so its ack toolResult is in the
+				// transcript while the park is still pending. The turn dies before
+				// the post-rotation pass (the preempt shape).
+				handle = {
+					id: "old-turn",
+					outcome: new Promise<never>(() => {}),
+					next: async () => null,
+					pushExternal: () => {},
+				} satisfies TurnHandle as unknown as TurnHandle;
+				const ack = rt.onToolCall("esc-1", "run_command", {}, new AbortController().signal);
+				const settled = (await ack) as { escalated?: boolean };
+				assert.equal(settled.escalated, true);
+				handle = null;
+
+				const terminal = await drainTerminal(
+					streamSimple(
+						model,
+						normalizeContext({
+							messages: [user("hello"), toolResultMsg("esc-1", "run_command", "escalated ack")],
+						}),
+						opts,
+					),
+				);
+				assert.equal(terminal.type, "done");
+				assert.equal(messageText(terminal.message), "digest turn");
+				assert.equal(requests.length, 2);
+				assert.equal(requests[1]?.conversationId, null);
+				assert.equal(handoff.has(key), false);
+				if (engine === "acp") {
+					assert.equal(requests[1]?.prompt, COMPACTION_RESUME_PROMPT);
+				} else {
+					assert.ok(requests[1]?.prompt.includes(DIGEST_PREAMBLE));
+					assert.ok(requests[1]?.prompt.endsWith(COMPACTION_RESUME_PROMPT));
+				}
+			} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	}
+});
+
+// The preempt (#33) tombstones the parked call and session_compact rotates
+// the binding. The next pass then sees the tombstone's toolResult in the
+// kept tail: its late delivery must reach the FRESH conversation together
+// with the compaction digest, not as a context-free late prompt, and the
+// handoff latch must be consumed by a pass that actually shipped it.
+test.each(["stream-json", "acp"] as const)(`[%s] late tombstone delivery into a fresh conversation ships the digest and binds`, async (engine) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), `agy-33-late-fresh-${engine}-`));
+	try {
+		const requests: DriverTurnRequest[] = [];
+		const driver = makeFakeDriver([{ outcome: okOutcome("conv-fresh", "late turn") }], requests);
+		const store = new SessionStore(path.join(dir, "sessions.json"));
+		const rt = new ToolRoundTrips(driver);
+		driver.onTurnEnd = (outcome) => rt.failAll(`turn end (${outcome.status})`);
+		const handoff = new Set<string>();
+		const streamSimple = createStreamSimple({
+			entries: [{ id: model.id, full: "gemini-3.8-flash" }],
+			store,
+			driver,
+			...(engine === "acp" ? { acpDriver: driver, engine } : { engine }),
+			roundTrips: rt,
+			pendingCompactionHandoff: handoff,
+		});
+		const opts = { cwd: dir, sessionId: "late-fresh-sess" } as unknown as SimpleStreamOptions;
+		const key = sessionKey(opts, dir, engine);
+
+		// The preempt shape: a parked call tombstones (failAll via the turn-end
+		// hook), then the rotation deletes the binding.
+		const parkedHandle = {
+			id: "parked-turn",
+			outcome: new Promise<never>(() => {}),
+			next: async () => null,
+			pushExternal: () => {},
+		} satisfies TurnHandle as unknown as TurnHandle;
+		driver.activeHandle = parkedHandle;
+		const parkedPromise = rt
+			.onToolCall("park-1", "AskClaude", {}, new AbortController().signal)
+			.then(
+				() => "resolved" as const,
+				() => "rejected" as const,
+			);
+		driver.activeHandle = null;
+		rt.failAll("turn end (ERROR)");
+		assert.equal(await parkedPromise, "rejected");
+		assert.equal(rotateSessionOnCompaction(store, key, handoff), null);
+		assert.deepEqual(rt.deadIds, ["park-1"]);
+
+		await drainTerminal(
+			streamSimple(
+				model,
+				normalizeContext({
+					messages: [compaction("Key decision: keep SQLite schema v2."), toolResultMsg("park-1", "AskClaude", "the parked result")],
+				}),
+				opts,
+			),
+		);
+		assert.equal(requests.length, 1);
+		const prompt = requests[0]?.prompt ?? "";
+		assert.ok(prompt.includes("the parked result"), "late tombstone result must ride the prompt");
+		if (engine === "acp") {
+			assert.match(requests[0]?.contextBlock?.text ?? "", /keep SQLite schema v2/, "digest must ship to the fresh conversation");
+		} else {
+			assert.ok(prompt.includes(DIGEST_PREAMBLE));
+			assert.ok(prompt.includes("keep SQLite schema v2"));
+		}
+		assert.equal(store.get(key)?.conversationId, "conv-fresh");
+		assert.equal(handoff.has(key), false, "latch consumed by the pass that shipped the digest");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// A stale escalated ack in the kept tail makes a post-rotation pass look
+// like a continuation. The orphaned escalation must be redelivered into
+// the fresh conversation (or a new one), never into the rotated-away id:
+// settling there would destroy the fresh binding.
+test.each(["stream-json", "acp"] as const)(`[%s] orphaned escalation redelivers into the fresh binding, not the rotated-away id`, async (engine) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), `agy-33-orphan-${engine}-`));
+	try {
+		const requests: DriverTurnRequest[] = [];
+		// Request 0 binds conv-old; later dispatches land conv-fresh.
+		const convByRequest = ["conv-old", "conv-fresh"];
+		let orphanHandle: TurnHandle | null = null;
+		const driver = {
+			get activeHandle() {
+				return orphanHandle;
+			},
+			kickIdle: () => {},
+			reentry: () => null,
+			snapshot: () => ({ state: "ready", conversationId: undefined, stats: {} }),
+			run: async (opts: DriverTurnRequest) => {
+				requests.push(opts);
+				const idx = Math.min(requests.length - 1, convByRequest.length - 1);
+				return {
+					id: `fake-turn-${idx}`,
+					outcome: Promise.resolve(okOutcome(convByRequest[idx]!, "orphan turn")),
+					next: async () => null,
+					pushExternal: () => {},
+				} satisfies TurnHandle as unknown as TurnHandle;
+			},
+		} as unknown as StreamDriver;
+		const store = new SessionStore(path.join(dir, "sessions.json"));
+		const rt = new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 });
+		const handoff = new Set<string>();
+		const streamSimple = createStreamSimple({
+			entries: [{ id: model.id, full: "gemini-3.8-flash" }],
+			store,
+			driver,
+			...(engine === "acp" ? { acpDriver: driver, engine } : { engine }),
+			roundTrips: rt,
+			pendingCompactionHandoff: handoff,
+		});
+		const opts = { cwd: dir, sessionId: "orphan-sess" } as unknown as SimpleStreamOptions;
+		const key = sessionKey(opts, dir, engine);
+
+		await drainTerminal(streamSimple(model, normalizeContext({ messages: [user("bind")] }), opts));
+		assert.equal(store.get(key)?.conversationId, "conv-old");
+
+		// Escalation stamped with the old conversation, then compaction
+		// rotation: the ack toolResult stays in the kept tail while the
+		// escalation stays pending (spared).
+		orphanHandle = {
+			id: "old-turn",
+			outcome: new Promise<never>(() => {}),
+			next: async () => null,
+			pushExternal: () => {},
+		} satisfies TurnHandle as unknown as TurnHandle;
+		const ack = rt.onToolCall("esc-1", "run_command", {}, new AbortController().signal);
+		await ack;
+		rt.stampConversation("conv-old");
+		orphanHandle = null;
+		assert.equal(rotateSessionOnCompaction(store, key, handoff), "conv-old");
+
+		// Gated handoff pass: the stale ack must not steer this into the old
+		// conversation; the digest dispatches fresh and the orphan is claimed
+		// for the fresh conversation.
+		await drainTerminal(
+			streamSimple(
+				model,
+				normalizeContext({ messages: [compaction("Key decision: keep SQLite schema v2."), toolResultMsg("esc-1", "run_command", "escalated ack")] }),
+				opts,
+			),
+		);
+		assert.equal(requests.length, 2, "digest dispatch, no quiet settle (request 0 = the bind pass)");
+		assert.equal(requests[1]?.conversationId, null, "must not redeliver into the rotated-away conversation");
+		assert.equal(store.get(key)?.conversationId, "conv-fresh");
+		assert.equal(handoff.has(key), false);
+
+		// A later user prompt over the stale ack must dispatch into the fresh
+		// binding and leave it intact.
+		const terminal = await drainTerminal(
+			streamSimple(
+				model,
+				normalizeContext({ messages: [compaction("Key decision: keep SQLite schema v2."), toolResultMsg("esc-1", "run_command", "escalated ack"), user("now do the next step")] }),
+				opts,
+			),
+			);
+		assert.equal(terminal.type, "done");
+		// Both dispatches are side trips into the conversation where the
+		// escalated question was asked; the fresh binding must survive.
+		assert.equal(requests.length, 4);
+		assert.equal(requests[2]?.conversationId, "conv-old");
+		assert.equal(requests[3]?.conversationId, "conv-old");
+		assert.equal(store.get(key)?.conversationId, "conv-fresh");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+function messageText(message: AssistantMessage): string {
+	return message.content
+		.filter((c): c is { type: "text"; text: string } => c.type === "text")
+		.map((c) => c.text)
+		.join("");
+}
+
+function delay(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}

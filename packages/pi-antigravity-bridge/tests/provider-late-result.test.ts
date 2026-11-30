@@ -24,7 +24,7 @@ import {
 	type SimpleStreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
+import { DIGEST_PREAMBLE, ToolRoundTrips, createStreamSimple } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
 import type { StreamDriver, DriverActivity, DriverTurnRequest } from "../src/driver.js";
 
@@ -163,10 +163,15 @@ test("late delivery: incident repro, tool result after park death runs as a new 
 	assert.match(seen.opts.prompt, /agy disconnected before the tool result arrived/);
 	assert.match(seen.opts.prompt, /pi tool "AskClaude":/);
 	assert.match(seen.opts.prompt, /REVIEW OUTPUT/);
-	// The old user message is NOT re-sent: the trailing user run is empty
-	// here (the scan stops at the toolResult tail), so nothing joins the
-	// prompt and the late-delivery framing stays the only payload.
-	assert.equal(seen.opts.prompt.includes("peer review wp-plugin"), false);
+	// The old user message rides the DIGEST (history context), not the
+	// dispatched instruction: the late-delivery framing is the payload, and
+	// the trailing user run stays empty here.
+	assert.ok(seen.opts.prompt.includes(DIGEST_PREAMBLE));
+	assert.ok(seen.opts.prompt.includes("peer review wp-plugin"));
+	assert.ok(
+		seen.opts.prompt.indexOf("peer review wp-plugin") < seen.opts.prompt.indexOf("Late tool delivery"),
+		"digest history precedes the late framing",
+	);
 	// Tombstone consumed: no double delivery.
 	assert.deepEqual(rt.deadIds, []);
 });
@@ -212,7 +217,12 @@ test("late delivery: a queued user message rides along with the late result", as
 	assert.equal(errors.length, 0);
 	assert.ok(seen.opts);
 	assert.match(seen.opts.prompt, /REVIEW OUTPUT/);
-	assert.match(seen.opts.prompt, /now run the tests$/);
+	// Digest history first, the queued user prompt second, the late framing
+	// appended last (fresh conversation shape, #33).
+	assert.ok(seen.opts.prompt.includes("now run the tests"));
+	assert.ok(
+		seen.opts.prompt.indexOf("now run the tests") < seen.opts.prompt.indexOf("Late tool delivery"),
+	);
 });
 
 test("late delivery: deferred while a pending park anchors the pass, delivered on the next fresh pass", async () => {
@@ -282,7 +292,8 @@ test("late delivery: deferred while a pending park anchors the pass, delivered o
 	assert.ok(seen2.opts);
 	assert.match(seen2.opts.prompt, /B OUTPUT/);
 	assert.match(seen2.opts.prompt, /exec_command/);
-	assert.match(seen2.opts.prompt, /continue$/);
+	assert.ok(seen2.opts.prompt.includes("continue"));
+	assert.ok(seen2.opts.prompt.indexOf("continue") < seen2.opts.prompt.indexOf("Late tool delivery"));
 	// The sweep re-claims A on this pass: the strand is not lost to the
 	// quiet settle above.
 	assert.match(seen2.opts.prompt, /A OUTPUT/);
