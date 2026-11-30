@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Native ACP tool activity now survives compaction (issue #32). agy's native reads and edits were display-only cards the compaction summarizer never saw, so after pi compacted and the bridge rotated to a fresh agy conversation, neither pi's summary nor the handoff digest mentioned the files agy had already read — and the fresh conversation paid quota re-reading them. A `session_before_compact` handler now folds those paths into pi's compaction file lists, so every summary carries deterministic `<read-files>`/`<modified-files>` sections (mutating tools listed as modified, agy's internal brain artifacts and third-party MCP calls excluded) and the lists carry forward across later compactions. Capture widened to match: read cards show the file's basename, search cards show the query (replacing the output-text fallback), and mutating paths resolve absolute like edits.
+
 ## [1.17.1] - 2026-11-29
 
 ### Fixed

@@ -24,7 +24,7 @@ import {
 	type SimpleStreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, WrapperReplay, consumeActivity, createStreamSimple, sessionKey } from "../src/provider.js";
+import { ToolRoundTrips, WrapperReplay, consumeActivity, createStreamSimple, sessionKey, type NativeDisplayEvent } from "../src/provider.js";
 import { toAgyEffort } from "../src/models.js";
 import { TurnDiffContext } from "../src/diff-render.js";
 import { SessionStore } from "../src/sessions.js";
@@ -489,6 +489,53 @@ test("Gate C: consumeActivity skips native re-exec and wrapper replay on ACP eng
 	assert.equal(res, "continue");
 	assert.equal(partial.stopReason, "stop");
 	assert.ok(partial.content.some((b) => b.type === "thinking" && b.thinking.includes("[agy tool: view_file]")));
+});
+
+test("ACP native events carry read paths and search queries (#32)", () => {
+	const makeBlocks = () => {
+		const partial: AssistantMessage = {
+			role: "assistant",
+			content: [],
+			api: "agy-bridge" as Api,
+			provider: "antigravity",
+			model: "gemini-flash",
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: "stop",
+			timestamp: Date.now(),
+		};
+		return { partial, textIdx: null, thinkingIdx: null, started: false };
+	};
+	const events: NativeDisplayEvent[] = [];
+	const run = (activity: Parameters<typeof consumeActivity>[2]) => {
+		const diffCtx = new TurnDiffContext({ toplevel: () => null, showHead: () => null });
+		consumeActivity(createAssistantMessageEventStream(), makeBlocks(), activity, diffCtx, process.cwd(), {
+			onNativeEvent: (e) => events.push(e),
+			engine: "acp",
+		});
+	};
+	run({ type: "tool_done", name: "read_file", args: { path: "/w/src/a.ts" }, output: "file body" });
+	run({ type: "tool_done", name: "grep_search", args: { pattern: "compaction", search_path: "/w" }, output: "matches" });
+	run({ type: "tool_done", name: "run_command", args: { command: "ls" }, output: "files" });
+	run({ type: "tool_done", name: "list_dir", args: { DirectoryPath: "/w/src" }, output: "files" });
+	run({ type: "tool_done", name: "read_file", args: { AbsolutePath: "src/rel.ts" }, output: "body" });
+	run({ type: "tool_done", name: "edit_file", args: { file_path: "/w/e.ts" }, diff: { path: "/w/e.ts", oldText: "a", newText: "b" } });
+
+	assert.equal(events.length, 6);
+	assert.equal(events[0].path, "/w/src/a.ts");
+	assert.equal(events[1].query, "compaction");
+	assert.equal(events[1].path, undefined);
+	assert.equal(events[2].command, "ls");
+	assert.equal(events[2].path, undefined);
+	assert.equal(events[2].query, undefined);
+	// Directory listings and searches are not file reads (#32): no path.
+	assert.equal(events[3].path, undefined);
+	assert.equal(events[3].query, undefined);
+	// Relative read paths resolve against cwd like edits, so the same file
+	// cannot appear in both compaction lists.
+	assert.equal(events[4].path, path.resolve(process.cwd(), "src/rel.ts"));
+	// Server-provided diffs win over arg inference.
+	assert.equal(events[5].path, "/w/e.ts");
+	assert.equal(events[5].query, undefined);
 });
 
 test("streamSimple: legacy records without a boundary fingerprint keep their watermark", () => {

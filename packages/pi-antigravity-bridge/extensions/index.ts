@@ -51,6 +51,7 @@ import {
 	type NativeDisplayEvent,
 } from "../src/provider.js";
 import { handoffToast } from "../src/handoff-toast.js";
+import { collectNativeFileOps } from "../src/native-fileops.js";
 import { PollRunFolder, type PollRunData } from "../src/poll-fold.js";
 import {
 	createShadowTool,
@@ -425,7 +426,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// display text). The name is NOT a fallback here - it rendered "ls ls"
 			// duplication whenever the event carried neither path nor command.
 			const firstLine = (value: string | undefined): string | undefined => value?.split(/\r?\n/, 1)[0].trim() || undefined;
-			const detail = event?.path ? path.basename(event.path) : firstLine(event?.command) ?? firstLine(event?.output);
+			const detail = event?.path ? path.basename(event.path) : firstLine(event?.query) ?? firstLine(event?.command) ?? firstLine(event?.output);
 			const status = event?.status === "failed" ? theme.fg("error", "✗") : theme.fg("success", "✓");
 			const lines = [`${status} ${theme.fg("toolTitle", event?.name ?? "Antigravity")}${detail ? ` ${theme.fg("muted", detail.slice(0, 160))}` : ""}`];
 			if (expanded) {
@@ -491,11 +492,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		pendingNativeTools = Math.max(0, pendingNativeTools - 1);
 		if (pendingNativeTools === 0) activeUi?.setStatus("agy-native", undefined);
 		// Bound persisted session size; the ACP result and diff may be megabytes.
+		// path stays whole: the compaction fileOps (#32) fold it verbatim.
 		pi.appendEntry<NativeDisplayEvent>("agy-native-event", {
 			...event,
 			output: event.output?.slice(0, 4000),
 			diff: event.diff?.slice(0, 12000),
 			command: event.command?.slice(0, 500),
+			query: event.query?.slice(0, 500),
 		});
 	};
 	// Native re-exec only emits for builtins actually active in the session;
@@ -675,6 +678,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		for (const handle of backgroundWatchers.values()) handle.stop();
 		backgroundWatchers.clear();
 		pendingCompactionHandoff.clear();
+	});
+	pi.on("session_before_compact", (event) => {
+		try {
+			// Native ACP activity lives only in display entries the summarizer
+			// never sees; fileOps is what carries it into the summary (#32).
+			// Older peer builds may omit branchEntries despite the type (#32).
+			collectNativeFileOps(event.branchEntries ?? [], event.preparation.fileOps);
+		} catch (err) {
+			fileLog.log("native-fileops-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
+		}
 	});
 	pi.on("session_compact", (_event, ctx) => {
 		try {
