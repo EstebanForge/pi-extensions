@@ -108,6 +108,23 @@ test("ACP direct-builtin sessions append the stall-guard note; other shapes do n
 	assert.equal(buildFullPrompt(SYS, "", "hello", { acpToolsDirect: false }).includes(ACP_TOOL_NOTE), false);
 });
 
+test("lean sessions suppress every tool note: the agent body is the protocol", () => {
+	const out = buildFullPrompt(SYS, "", "hello", { lean: true });
+	assert.equal(out.includes(TOOL_PRIORITY_NOTE), false);
+	assert.equal(out.includes(ACP_TOOL_NOTE), false);
+	assert.equal(out.includes(CODEMODE_NOTE), false);
+	// The system-prompt block itself is untouched (gate unchanged).
+	assert.ok(out.includes(SYS));
+	assert.ok(out.includes(SYSTEM_PROMPT_PREAMBLE));
+	assert.ok(out.includes(SYSTEM_PROMPT_END));
+	// Digest and prompt delivery unchanged.
+	const withDigest = buildFullPrompt(undefined, "DIGEST", "hello", { lean: true });
+	assert.ok(withDigest.includes("DIGEST"));
+	assert.ok(withDigest.includes("hello"));
+	// Non-lean shapes keep every note (regression).
+	assert.ok(buildFullPrompt(SYS, "", "hello", { lean: false }).includes(TOOL_PRIORITY_NOTE));
+});
+
 test("ACP stall-guard note steers long commands to bridge bash", () => {
 	// Observed live 2026-11-26: agy on ACP ran a 10-minute sleep with its
 	// native execute tool; the silent command hit the 5-minute stall guard

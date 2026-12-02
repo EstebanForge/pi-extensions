@@ -46,4 +46,7 @@ test("sessionKey export: sid-scoped, engine-suffixed, cwd fallback", () => {
 	assert.equal(sessionKey({ sessionId: "s1" }, "/tmp/x", "stream-json"), "sid:s1");
 	assert.equal(sessionKey({ sessionId: "s1" }, "/tmp/x", "acp"), "sid:s1@acp");
 	assert.equal(sessionKey(undefined, "/tmp/x", "stream-json"), "cwd:/tmp/x");
+	assert.equal(sessionKey({ sessionId: "s1" }, "/tmp/x", "acp", true), "sid:s1@acp@lean");
+	assert.equal(sessionKey({ sessionId: "s1" }, "/tmp/x", "stream-json", true), "sid:s1@lean");
+	assert.equal(sessionKey({ sessionId: "s1" }, "/tmp/x", "acp", false), "sid:s1@acp");
 });

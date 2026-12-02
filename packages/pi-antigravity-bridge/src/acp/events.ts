@@ -65,12 +65,13 @@ export function mapUpdate(update: unknown): MappedUpdate {
 			const id = stringField(u.toolCallId);
 			if (!id) return null;
 			const nativeMcp = nativeMcpTool(u);
+			const lean = leanMcpTool(u);
 			return {
 				kind: "tool_start",
 				toolCallId: id,
-				name: metaToolName(u._meta) ?? nativeMcp?.name ?? stringField(u.name) ?? toolName(u.title, u.kind),
-				args: rawArguments(u.rawInput),
-				mcpServer: stringField(recordField(recordField(u._meta).mcp).server) ?? nativeMcp?.server,
+				name: metaToolName(u._meta) ?? lean?.name ?? nativeMcp?.name ?? stringField(u.name) ?? toolName(u.title, u.kind),
+				args: lean?.args ?? rawArguments(u.rawInput),
+				mcpServer: stringField(recordField(recordField(u._meta).mcp).server) ?? lean?.server ?? nativeMcp?.server,
 				// Edits carry their native diff HERE, on the pending tool_call
 				// frame (run 6:10) — the completed update carries only display
 				// text. contentDiff on the update stays as a future-build
@@ -89,7 +90,7 @@ export function mapUpdate(update: unknown): MappedUpdate {
 				// failure next to a successful edit.
 				const raw = stringField(u.rawOutput);
 				if (raw?.includes("approved but never executed")) return null;
-				const mcpServer = stringField(recordField(recordField(u._meta).mcp).server) ?? nativeMcpTool(u)?.server;
+				const mcpServer = stringField(recordField(recordField(u._meta).mcp).server) ?? leanMcpTool(u)?.server ?? nativeMcpTool(u)?.server;
 				return { kind: "tool_error", toolCallId: id, message: raw ?? "tool failed", ...(mcpServer ? { mcpServer } : {}) };
 			}
 			if (u.status === "completed") {
@@ -97,7 +98,7 @@ export function mapUpdate(update: unknown): MappedUpdate {
 				// often just the server's display title, not the result (probe
 				// 2026-09-03: completed MCP call, rawOutput "Call bridge_echo").
 				const diff = contentDiff(u.content);
-				const mcpServer = stringField(recordField(recordField(u._meta).mcp).server) ?? nativeMcpTool(u)?.server;
+				const mcpServer = stringField(recordField(recordField(u._meta).mcp).server) ?? leanMcpTool(u)?.server ?? nativeMcpTool(u)?.server;
 				return {
 					kind: "tool_done",
 					toolCallId: id,
@@ -130,6 +131,21 @@ function rawArguments(rawInput: unknown): Record<string, unknown> {
 function nativeMcpTool(update: Record<string, unknown>): { name: string; server: string } | undefined {
 	const match = /^mcp_(pi-bridge(?:-\d+)?)_(.+)$/.exec(stringField(update.name) ?? "");
 	return match ? { server: match[1]!, name: match[2]! } : undefined;
+}
+
+/** Lean-agent frames (excludeDefaultComponents agents): the model's only tool
+ *  is the generic call_mcp_tool wrapper and the real call hides in
+ *  rawInput {ServerName, ToolName, Arguments} — no _meta.mcp, no
+ *  mcp_<server>_<tool> name. Without this unwrap the pi-bridge display
+ *  filter, poll folding and round-trip tracking all miss the call
+ *  (live-captured fixture, agy 1.5.22, 2026-12-02). */
+function leanMcpTool(update: Record<string, unknown>): { server: string; name: string; args: Record<string, unknown> } | undefined {
+	if (stringField(update.name) !== "call_mcp_tool") return undefined;
+	const raw = recordField(update.rawInput);
+	const server = stringField(raw.ServerName);
+	const name = stringField(raw.ToolName);
+	if (!server || !name) return undefined;
+	return { server, name, args: recordField(raw.Arguments) };
 }
 
 /** Clean tool name for MCP tools: the title is "<server>_<tool>" (e.g.

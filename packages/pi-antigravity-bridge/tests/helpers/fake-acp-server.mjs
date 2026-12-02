@@ -377,6 +377,41 @@ async function handle(msg) {
         streaming = false;
         return;
       }
+      if (scenario === "bridge-tool-fail-lean") {
+        // Lean shape: the start frame is the generic call_mcp_tool wrapper
+        // (server only visible after unwrap), and the failed update frame
+        // carries NEITHER name NOR rawInput. The stored start entry's
+        // server must decide: not a native failure, so no synthesized note.
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              toolCallId: "fake-session-0001:12",
+              name: "call_mcp_tool",
+              title: "Run call_mcp_tool",
+              kind: "other",
+              status: "in_progress",
+              rawInput: { ServerName: "pi-bridge", ToolName: "bash", Arguments: { command: "boom-cmd" } },
+              sessionUpdate: "tool_call",
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { toolCallId: "fake-session-0001:12", status: "failed", rawOutput: "bridge tool refused", sessionUpdate: "tool_call_update" },
+          },
+        });
+        notifyChunk("DONE");
+        result(id, { stopReason: "end_turn" });
+        pendingPromptId = null;
+        streaming = false;
+        return;
+      }
       if (scenario === "permission" || scenario === "permission-twice" || scenario === "permission-late" || scenario === "permission-cancel") {
         send({
           jsonrpc: "2.0",

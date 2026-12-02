@@ -33,7 +33,7 @@ test("engine defaults to acp (stream-json is the fallback)", () => {
 	try {
 		const c = loadConfig(p);
 		assert.equal(c.engine, "acp");
-		assert.deepEqual(Object.keys(c.acp), ["usageEstimate", "sessionTimeoutMs", "sessionRetryOnTimeout"]);
+		assert.deepEqual(Object.keys(c.acp), ["usageEstimate", "sessionTimeoutMs", "sessionRetryOnTimeout", "leanAgent"]);
 		assert.equal(c.acp.sessionTimeoutMs, 20_000);
 		assert.equal(c.acp.sessionRetryOnTimeout, false);
 	} finally {
@@ -375,6 +375,52 @@ test("acp.sessionRetryOnTimeout defaults to false; file and env overrides work",
 	} finally {
 		if (prev === undefined) delete process.env.AGY_ACP_SESSION_RETRY;
 		else process.env.AGY_ACP_SESSION_RETRY = prev;
+		rm(p);
+	}
+});
+
+test("AGY_ACP_LEAN_AGENT junk falls back to the default and warns (issue #23)", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_ACP_LEAN_AGENT;
+	try {
+		process.env.AGY_ACP_LEAN_AGENT = "yes";
+		const c = loadConfig(p);
+		assert.equal(c.acp.leanAgent, false);
+		assert.ok(
+			(c.parseWarnings ?? []).some((w) => w.includes("AGY_ACP_LEAN_AGENT")),
+			`warning missing, got: ${JSON.stringify(c.parseWarnings)}`,
+		);
+		// A valid env value never warns.
+		process.env.AGY_ACP_LEAN_AGENT = "on";
+		const c2 = loadConfig(p);
+		assert.equal(c2.acp.leanAgent, true);
+		assert.equal(c2.parseWarnings, undefined);
+	} finally {
+		if (prev === undefined) delete process.env.AGY_ACP_LEAN_AGENT;
+		else process.env.AGY_ACP_LEAN_AGENT = prev;
+		rm(p);
+	}
+});
+
+test("acp.leanAgent defaults to false; file and AGY_ACP_LEAN_AGENT overrides work", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_ACP_LEAN_AGENT;
+	delete process.env.AGY_ACP_LEAN_AGENT;
+	try {
+		assert.equal(loadConfig(p).acp.leanAgent, false);
+		saveConfig({ acp: { usageEstimate: "estimate", sessionTimeoutMs: 20_000, sessionRetryOnTimeout: false, leanAgent: true } }, p);
+		assert.equal(loadConfig(p).acp.leanAgent, true);
+		// Unrelated saves never clobber the lean choice.
+		saveConfig({ digest: true }, p);
+		assert.equal(loadConfig(p).acp.leanAgent, true);
+
+		process.env.AGY_ACP_LEAN_AGENT = "0";
+		assert.equal(loadConfig(p).acp.leanAgent, false);
+		process.env.AGY_ACP_LEAN_AGENT = "true";
+		assert.equal(loadConfig(p).acp.leanAgent, true);
+	} finally {
+		if (prev === undefined) delete process.env.AGY_ACP_LEAN_AGENT;
+		else process.env.AGY_ACP_LEAN_AGENT = prev;
 		rm(p);
 	}
 });

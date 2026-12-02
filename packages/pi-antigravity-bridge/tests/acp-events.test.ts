@@ -263,6 +263,86 @@ describe("acp/events mapUpdate", () => {
 	});
 });
 
+describe("acp/events lean call_mcp_tool frames", () => {
+	// Live-captured on agy 1.5.22 (2026-12-02) with an excludeDefaultComponents
+	// agent: the model's only tool is the generic call_mcp_tool wrapper, the
+	// real tool hides in rawInput {ServerName, ToolName, Arguments}, and no
+	// _meta.mcp or mcp_<server>_<tool> name exists.
+	test("tool_call: unwrap ServerName/ToolName/Arguments", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call",
+			toolCallId: "call-lean-1",
+			name: "call_mcp_tool",
+			title: "Run call_mcp_tool",
+			kind: "other",
+			status: "in_progress",
+			rawInput: { ServerName: "pi-bridge", ToolName: "read", Arguments: { path: "/w/lean.txt" } },
+		});
+		assert.ok(mapped && mapped.kind === "tool_start");
+		if (mapped.kind !== "tool_start") return;
+		assert.equal(mapped.name, "read");
+		assert.equal(mapped.mcpServer, "pi-bridge");
+		assert.deepEqual(mapped.args, { path: "/w/lean.txt" });
+	});
+
+	test("tool_call_update completed: server still resolves for the display filter", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call_update",
+			toolCallId: "call-lean-1",
+			name: "call_mcp_tool",
+			status: "completed",
+			rawInput: { ServerName: "pi-bridge", ToolName: "bash", Arguments: { command: "echo hi" } },
+			rawOutput: "PONG",
+		});
+		assert.deepEqual(mapped, { kind: "tool_done", toolCallId: "call-lean-1", output: "PONG", mcpServer: "pi-bridge" });
+	});
+
+	test("tool_call_update failed carries the unwrapped server", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call_update",
+			toolCallId: "call-lean-2",
+			name: "call_mcp_tool",
+			status: "failed",
+			rawInput: { ServerName: "pi-bridge", ToolName: "bridge_poll_result", Arguments: { callId: "rt-7" } },
+			rawOutput: "boom",
+		});
+		assert.deepEqual(mapped, { kind: "tool_error", toolCallId: "call-lean-2", message: "boom", mcpServer: "pi-bridge" });
+	});
+
+	test("foreign server keeps its own identity", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call",
+			toolCallId: "call-lean-3",
+			name: "call_mcp_tool",
+			title: "Run call_mcp_tool",
+			kind: "other",
+			status: "in_progress",
+			rawInput: { ServerName: "other-mcp", ToolName: "search", Arguments: { q: "x" } },
+		});
+		assert.ok(mapped && mapped.kind === "tool_start");
+		if (mapped.kind !== "tool_start") return;
+		assert.equal(mapped.name, "search");
+		assert.equal(mapped.mcpServer, "other-mcp");
+	});
+
+	test("call_mcp_tool without the PascalCase envelope stays unmangled", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call",
+			toolCallId: "call-lean-4",
+			name: "call_mcp_tool",
+			title: "Run call_mcp_tool",
+			kind: "other",
+			status: "in_progress",
+			rawInput: { arguments: { code: "return 1" } },
+		});
+		assert.ok(mapped && mapped.kind === "tool_start");
+		if (mapped.kind !== "tool_start") return;
+		assert.equal(mapped.name, "call_mcp_tool");
+		assert.equal(mapped.mcpServer, undefined);
+		assert.deepEqual(mapped.args, { code: "return 1" });
+	});
+});
+
 describe("acp/events toolName", () => {
 	test("extracts from Run/Running titles", () => {
 		assert.equal(toolName("Run create_file?", "edit"), "create_file");

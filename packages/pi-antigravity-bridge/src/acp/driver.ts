@@ -46,6 +46,11 @@ export interface AcpDriverOptions {
 	binArgs?: string[] | (() => string[]);
 	/** Native agy only: isolate inherited global MCP from other pi sessions. */
 	isolateHome?: boolean;
+	/** Lean agent mode, resolved once per spawn. When defined, the connection
+	 *  stages the agent file into the isolated home and `--agent <name>` is
+	 *  appended to the spawned argv. Undefined = off. Resolving HERE (not in
+	 *  binArgs) keeps the agent name and body from one config read. */
+	leanAgent?: () => { name: string; body: string } | undefined;
 	extraEnv?: Record<string, string>;
 	/** Bridge registration for session/new AND session/load. */
 	mcpServers?: () => AcpMcpServer[];
@@ -619,7 +624,9 @@ export class AcpDriver implements TurnDriver {
 				// Only native failures feed the silent-failure note: bridge tool
 				// errors are pi's own parking surface (the provider already surfaces
 				// them), not an agy-native tool the model failed to recover from.
-				if (!mapped.mcpServer) {
+				// entry?.mcpServer covers lean update frames stripped of
+				// name/rawInput: the start frame's unwrapped server decides.
+				if (!(mapped.mcpServer ?? entry?.mcpServer)) {
 					turn.sawToolError = true;
 					turn.lastToolError = { name, message: mapped.message };
 				}
@@ -675,10 +682,13 @@ export class AcpDriver implements TurnDriver {
 		this.#generation += 1;
 		this.#state = "starting";
 		this.#stats.spawns += 1;
+		const lean = this.#opts.leanAgent?.();
+		const binArgs = typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs;
 		const conn = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
-			binArgs: typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs,
+			binArgs: lean ? [...(binArgs ?? []), "--agent", lean.name] : binArgs,
 			isolateHome: this.#opts.isolateHome,
+			leanAgent: lean,
 			extraEnv: this.#opts.extraEnv,
 			cwd: request.cwd,
 			mcpServers: this.#opts.mcpServers,

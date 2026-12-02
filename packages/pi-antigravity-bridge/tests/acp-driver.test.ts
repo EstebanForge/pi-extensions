@@ -1269,6 +1269,13 @@ describe("acp/driver silent tool failure (issue #18 F4)", () => {
 		assert.equal(outcome.response, "");
 	});
 
+	test("a failed LEAN bridge call (update stripped of name/rawInput) does not trigger the note", async () => {
+		const run = await tracked("bridge-tool-fail-lean", { prompt: "run it" });
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		assert.equal(outcome.response, "DONE");
+	});
+
 	test("non-ACP stop reasons are logged as a warning", async () => {
 		const events: string[] = [];
 		const run = await tracked("silent-tool-fail", {

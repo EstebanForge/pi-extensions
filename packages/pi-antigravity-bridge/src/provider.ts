@@ -277,11 +277,16 @@ export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean },
+	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; lean?: boolean },
 ): string {
 	const parts: string[] = [];
 	if (systemPrompt) {
-		parts.push(`${SYSTEM_PROMPT_PREAMBLE}\n\n${systemPrompt}\n\n${toolNotes(options)}\n\n${SYSTEM_PROMPT_END}`);
+		const notes = toolNotes(options);
+		parts.push(
+			notes.length > 0
+				? `${SYSTEM_PROMPT_PREAMBLE}\n\n${systemPrompt}\n\n${notes}\n\n${SYSTEM_PROMPT_END}`
+				: `${SYSTEM_PROMPT_PREAMBLE}\n\n${systemPrompt}\n\n${SYSTEM_PROMPT_END}`,
+		);
 	}
 	if (digest) {
 		parts.push(`${DIGEST_PREAMBLE}\n\n${digest}`);
@@ -293,8 +298,11 @@ export function buildFullPrompt(
 }
 
 /** Shared note composition for the system prompt block and the stream-json
- *  staged agent file (which concatenates the notes without buildFullPrompt). */
-function toolNotes(options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean }): string {
+ *  staged agent file (which concatenates the notes without buildFullPrompt).
+ *  Lean sessions ship NO notes: every note asserts a typed per-tool surface
+ *  a lean agent never has; the staged lean agent body is the protocol. */
+function toolNotes(options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; lean?: boolean }): string {
+	if (options?.lean) return "";
 	const parts = [TOOL_PRIORITY_NOTE];
 	if (options?.acpToolsDirect) parts.push(ACP_TOOL_NOTE);
 	if (options?.codemodeOnly) parts.push(CODEMODE_NOTE);
@@ -625,13 +633,16 @@ export function sessionKey(
 	options: SimpleStreamOptions | undefined,
 	cwd: string,
 	engine: "stream-json" | "acp",
+	lean = false,
 ): string {
 	const sid = (options as { sessionId?: string } | undefined)?.sessionId;
 	const base = sid && sid.length > 0 ? `sid:${sid}` : `cwd:${cwd}`;
 	// Engine-scoped keys (plan 9.4): one ACP turn must never touch the stream
 	// binding and vice versa. Un-suffixed keys = stream-json, byte-compatible with
-	// every store that predates the ACP engine.
-	return base + (engine === "acp" ? "@acp" : "");
+	// every store that predates the ACP engine. The lean marker scopes agent
+	// modes apart the same way: a lean flip restarts into a fresh conversation
+	// instead of resuming history recorded under the other agent file.
+	return base + (engine === "acp" ? "@acp" : "") + (lean ? "@lean" : "");
 }
 
 /** Rotate the bound agy conversation after pi compacts the session.
@@ -701,6 +712,8 @@ export interface StreamSimpleDeps {
 	 *  read decides (tests); production wiring always passes it so a
 	 *  mid-session config flip cannot move one side of a parked turn. */
 	engine?: "stream-json" | "acp";
+	/** Lean agent mode, latched at extension load (see DriverDeps). */
+	leanAgent?: boolean;
 	/** Output-only ACP tool events; persisted as TUI entries, never sent to
 	 *  Antigravity or dispatched through Pi's executable tools. */
 	onNativeEvent?: (event: NativeDisplayEvent) => void;
@@ -1594,6 +1607,11 @@ export interface DriverDeps {
 	pendingCompactionHandoff?: Set<string>;
 	/** Active engine (config), for engine-scoped session keys. */
 	engine: "stream-json" | "acp";
+	/** Lean agent mode, LATCHED at provider construction: the spawned process
+	 *  only sees the flag at spawn, so notes/catalog/session keys must follow
+	 *  the latched value, not a live config read (a mid-session flip is
+	 *  restart-applies). */
+	leanAgent?: boolean;
 	/** Live pi-side tool visibility (see StreamSimpleDeps). */
 	hasActiveTool?: (name: string) => boolean;
 	/** Per-provider handoff runtime (see StreamSimpleDeps). */
@@ -1852,7 +1870,7 @@ async function runTurnDriver(
 	const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
 
 	const cwd = (options as { cwd?: string } | undefined)?.cwd ?? process.cwd();
-	const key = sessionKey(options, cwd, deps.engine);
+	const key = sessionKey(options, cwd, deps.engine, deps.leanAgent === true);
 	// Ephemeral helper calls (pi compaction / branch summarization set
 	// cacheRetention: "none"; cache warming / replay callers set
 	// disableContinuation: true) must run in a fresh, isolated agy
@@ -1864,6 +1882,9 @@ async function runTurnDriver(
 	const compactionHandoff =
 		!ephemeral && !existing?.conversationId && Boolean(deps.pendingCompactionHandoff?.has(key));
 	const messageCount = context.messages.length;
+	// Re-read for the LATE-delivery path below: the fresh-pass `config` above
+	// may predate a steer that landed mid-turn, and the late run wants the
+	// then-current mode/timeout values.
 	const config = loadConfig();
 	// Settle bookkeeping shared by both store.set paths: the boundary
 	// fingerprint validates next turn's delta window, and the compaction
@@ -2041,6 +2062,9 @@ async function runTurnDriver(
 		acpBashActive = true;
 	}
 	const acpToolsDirect = deps.engine === "acp" && config.bridgeTools === "all" && acpBashActive;
+	// Lean agent mode: notes suppressed (see toolNotes); latched at factory
+	// time because the spawned process only saw the flag at spawn.
+	const lean = deps.leanAgent === true;
 	// The sync orchestrator for THIS pass when the sync gate dispatched; the
 	// settle (and the park persist) sit outside the fresh-pass block, so the
 	// binding is function-level (the round-1 settle scope trap).
@@ -2239,7 +2263,7 @@ async function runTurnDriver(
 				// coordinator calls throw on invariants: both must fail the turn
 				// visibly, not surface as an unhandled rejection.
 				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect }) + stageImageNote(syncImages),
+					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, lean }) + stageImageNote(syncImages),
 					images: syncImages,
 				});
 				turn.bound(key);
@@ -2269,7 +2293,7 @@ async function runTurnDriver(
 						// history to a fresh conversation; the gate re-opens there.
 						const fresh = turn.loadFailed({
 							prompt:
-								buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect }) +
+								buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, lean }) +
 								stageImageNote(syncImages),
 							images: syncImages,
 						});
@@ -2386,7 +2410,7 @@ async function runTurnDriver(
 				const stagedBody = [
 					SYSTEM_PROMPT_PREAMBLE,
 					rawSysPrompt,
-					toolNotes({ codemodeOnly: codemodeNote, acpToolsDirect }),
+					toolNotes({ codemodeOnly: codemodeNote, acpToolsDirect, lean }),
 				].join("\n\n");
 				const stagedName = stageSyspromptAgent(stagedBody);
 				if (stagedName) {
@@ -2442,7 +2466,7 @@ async function runTurnDriver(
 						// Both features off: the variant would equal the plain prompt.
 						if (!fbSys && !freshDigest?.text) return undefined;
 						return {
-							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect }) + stageImageNote(runImages),
+							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, lean }) + stageImageNote(runImages),
 							contextBlock: freshDigest?.text
 								? {
 										uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
@@ -2459,7 +2483,7 @@ async function runTurnDriver(
 		const fullPrompt =
 			(late.length > 0 && !freshLate
 				? buildLateResultPrompt(late, deliveredPrompt || undefined)
-				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect }) +
+				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, lean }) +
 					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : "")) +
 			stageImageNote(runImages);
 		if (!syncTurn) {
@@ -2965,6 +2989,9 @@ export function createStreamSimple(
 				// and keying the session as @acp would store a stream
 				// conversationId under the wrong engine scope.
 				engine: selected === deps.acpDriver ? "acp" : "stream-json",
+				// Lean rides the ACP driver only: on the stream fallback the
+				// default-agent carrier surface is the contract.
+				leanAgent: selected === deps.acpDriver ? deps.leanAgent : undefined,
 				log: deps.log,
 			});
 		} else {
