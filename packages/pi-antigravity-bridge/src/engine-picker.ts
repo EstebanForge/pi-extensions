@@ -85,21 +85,24 @@ export function engineSettingsRow(engine: Engine): DialogRow {
 	};
 }
 
-/** Consent gate for the stream-json engine (google-antigravity/antigravity-cli#1890):
- *  the staged carrier rides `--agent`, so on agy 1.5.17+ its turns bill at
- *  Google's custom-agent quota rate, and the engine is not a sanctioned
- *  third-party integration surface (clause 6 of the Antigravity terms).
- *  The modal offers the switch to acp and records an explicit keep; esc
- *  decides later (re-asks next TUI start, same contract as the picker). */
+/** Consent gate for the stream-json engine (google-antigravity/antigravity-cli#1890).
+ *
+ *  PAUSED, no call site shows the modal. Google weighted custom-agent
+ *  requests at 4x quota from agy 1.5.17 and reverted it server-side on
+ *  2026-11-30; the vendor said it will look for other ways to curb abuse,
+ *  so the rate can move again without notice. Kept dormant on purpose: this
+ *  is the ready response if it does. Rewire by restoring the four call sites
+ *  in extensions/index.ts (first-run picker, session_start, /agy engine
+ *  stream-json, the settings row). */
 export const STREAM_JSON_WARNING_INTRO = [
-	"The stream-json engine stages your system prompt as a custom --agent file. On agy 1.5.17 and later those turns bill at the custom-agent quota rate: 4× Gemini quota per token (google-antigravity/antigravity-cli#1890, closed as intentional).",
+	"The stream-json engine stages your system prompt as a custom --agent file, so its turns bill as custom-agent requests. Google charged those at 4× Gemini quota per token from agy 1.5.17 until it reverted the change server-side on 2026-11-30 (google-antigravity/antigravity-cli#1890), and said it will look for other ways to curb abuse.",
 	"",
-	"It is also not a Google-documented integration path for third-party clients. ACP (agy acp) is the documented, standard-rate path.",
+	"It is also not a Google-documented integration path for third-party clients. ACP (agy acp) is the documented path.",
 ].join("\n");
 
 export const SHOW_STREAM_JSON_WARNING_ITEMS: ChoiceOption[] = [
 	{ value: "acp", label: "Switch to ACP (recommended)", description: "standard rate · Google's documented surface" },
-	{ value: "keep", label: "Keep stream-json", description: "4× quota rate on agy 1.5.17+" },
+	{ value: "keep", label: "Keep stream-json", description: "custom-agent rate · can change without notice" },
 ];
 
 /** True when the engine in play is stream-json and the user has not yet made
@@ -111,7 +114,7 @@ export function shouldWarnStreamJson(engine: Engine, streamJsonAcknowledged?: bo
 /** One-line copy for surfaces without the modal (headless /agy engine) and
  *  for the keep verdict's toast. */
 export function streamJsonKeptMessage(): string {
-	return "stream-json selected: turns bill at the 4× custom-agent quota rate on agy 1.5.17+ and this is not a Google-documented integration path (google-antigravity/antigravity-cli#1890).";
+	return "stream-json selected: turns bill as custom-agent requests and this is not a Google-documented integration path (google-antigravity/antigravity-cli#1890).";
 }
 
 /** The saveConfig patch for an engine choice that went through the gate: the

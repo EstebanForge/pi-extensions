@@ -72,7 +72,7 @@ import { createAgySetupOffer } from "../src/agy-setup.js";
 import { ensureQueuedMessagesDefaults } from "../src/queued-messages.js";
 import type { TurnDriver, TurnOutcome } from "../src/driver-types.js";
 import { configPath, configWarningsMessage, loadConfig, logsDir, MAX_TURN_CAP_MIN, migrateStaleDigestDefault, parseCapMinutes, removeLegacyAcpBin, saveConfig, type AcpConfig, type AgyMode, type BridgeTools, type Engine, type ThinkingTier } from "../src/config.js";
-import { agyMissingMessage, ENGINE_SETTINGS_ROW_ID, engineSettingsRow, isAgyInstalled, savedEngineMessage, shouldOfferEnginePicker, shouldWarnStreamJson, showEnginePicker, showStreamJsonWarning, streamJsonKeptMessage, streamJsonSavePatch } from "../src/engine-picker.js";
+import { agyMissingMessage, ENGINE_SETTINGS_ROW_ID, engineSettingsRow, isAgyInstalled, savedEngineMessage, shouldOfferEnginePicker, showEnginePicker } from "../src/engine-picker.js";
 import { agyVersionVerdict, agyUpdateMessage, checkAgyCliVersion, describeAgyVersionCheck, MIN_AGY_ACP_VERSION, MIN_AGY_VERSION, MIN_GEMINI_DIR_VERSION, probeGeminiDirFlag, resolveStreamHomeMode } from "../src/agy-version.js";
 import { isValidAgyAgentName, listAgyAgents } from "../src/agents.js";
 import { formatSubagentRoster, SubagentRoster } from "../src/subagent-roster.js";
@@ -931,63 +931,15 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			try {
 				const picked = await showEnginePicker(ctx.ui);
 				if (picked) {
-					// Consent gate: a first-run stream-json pick gets the same
-					// warning as every other path before it persists anything.
-					let chosen: Engine | undefined = picked;
-					if (picked === "stream-json") {
-						const verdict = await showStreamJsonWarning(ctx.ui);
-						if (verdict === undefined) {
-							// Decide later: nothing persisted, this session runs the
-								// acp default, the picker re-asks next start.
-							ctx.ui.notify("Stream-json not confirmed; this session runs the acp default. Decide later with /agy engine.", "info");
-							chosen = undefined;
-						} else {
-							chosen = verdict === "acp" ? "acp" : "stream-json";
-							if (chosen === "stream-json") ctx.ui.notify(streamJsonKeptMessage(), "warning");
-						}
-					}
-					if (chosen) {
-						setupEngine = chosen;
-						saveConfig(streamJsonSavePatch(chosen, chosen === "stream-json"));
-						ctx.ui.notify(savedEngineMessage(chosen), "info");
-					}
+					setupEngine = picked;
+					saveConfig({ engine: picked });
+					ctx.ui.notify(savedEngineMessage(picked), "info");
 				}
 			} catch (err) {
 				fileLog.log("engine-picker", { error: String(err) }, "warn");
 				console.error(`[antigravity-bridge] engine picker failed: ${String(err)}`);
 			}
 		}
-		// stream-json consent migration (google-antigravity/antigravity-cli#1890):
-		// existing installs resolved to stream-json (the legacy silent fallback or
-		// an old explicit choice) see the warning once; esc re-asks next start,
-		// exactly like the first-run picker. AGY_ENGINE=stream-json skips the
-		// modal: typing the env var is the explicit act. The switch persists for
-		// the next start (drivers wire at load), like /agy engine.
-		try {
-				const cfg = loadConfig();
-				if (
-				(event.reason === "startup" || event.reason === "resume") &&
-					ctx.mode === "tui" &&
-					process.env.AGY_ENGINE === undefined &&
-					shouldWarnStreamJson(cfg.engine, cfg.streamJsonAcknowledged)
-				) {
-					const verdict = await showStreamJsonWarning(ctx.ui);
-					if (verdict === "keep") {
-						saveConfig(streamJsonSavePatch("stream-json", true));
-						ctx.ui.notify(streamJsonKeptMessage(), "warning");
-					} else if (verdict === "acp" && loadConfig().mode !== "plan") {
-						saveConfig(streamJsonSavePatch("acp", true));
-						ctx.ui.notify(savedEngineMessage("acp"), "info");
-					} else if (verdict === "acp") {
-						// Plan mode blocks ACP: refuse without persisting so the
-						// modal re-asks once the mode allows the switch.
-						ctx.ui.notify("mode is plan; provider plan turns are disabled on ACP. /agy mode accept-edits first.", "warning");
-					}
-				}
-			} catch (err) {
-				fileLog.log("streamjson-warning", { error: String(err) }, "warn");
-				console.error(`[antigravity-bridge] stream-json warning failed: ${String(err)}`);
-			}
 		// The retired acp.bin key heals itself in the config file; the env var
 		// lives outside our reach, so it is the only case that still warns.
 		// Independent once-flags: a failed cleanup must never suppress the
@@ -1582,30 +1534,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 						ui?.notify("mode is plan; provider plan turns are disabled on ACP. /agy mode accept-edits first.", "warning");
 						return;
 					}
-					// Consent gate (google-antigravity/antigravity-cli#1890): the
-					// TUI warning modal runs once, before stream-json ever takes
-					// effect. Headless has no modal surface: apply with the
-					// one-line notice instead.
-					let engineChoice: "acp" | "stream-json" = val;
-					let warned = false;
-					if (engineChoice === "stream-json" && shouldWarnStreamJson("stream-json", loadConfig().streamJsonAcknowledged)) {
-						if (!ui || mode !== "tui") {
-							ui?.notify(streamJsonKeptMessage(), "warning");
-						} else {
-							const verdict = await showStreamJsonWarning(ui);
-							if (verdict === undefined) {
-								ui.notify(`engine unchanged: ${loadConfig().engine}.`, "info");
-								return;
-							}
-							if (verdict === "acp" && loadConfig().mode === "plan") {
-								ui.notify("mode is plan; provider plan turns are disabled on ACP. /agy mode accept-edits first.", "warning");
-								return;
-							}
-							engineChoice = verdict === "acp" ? "acp" : "stream-json";
-							warned = true;
-						}
-					}
-					const next = saveConfig(streamJsonSavePatch(engineChoice, warned));
+					const next = saveConfig({ engine: val });
 					if (next.engine !== "acp") {
 						ui?.notify("engine set to stream-json. Takes effect on the next pi start (or /reload).", "info");
 						return;
@@ -2341,7 +2270,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
  *  same semantics: plan blocks acp and restart applies the switch. */
 async function runEngineModal(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promise<void> {
 	const current = loadConfig().engine;
-	let picked = await showEnginePicker(ui);
+	const picked = await showEnginePicker(ui);
 	if (picked === undefined) {
 		ui.notify(`engine unchanged: ${current}.`, "info");
 		return;
@@ -2349,22 +2278,6 @@ async function runEngineModal(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promi
 	if (picked === current) {
 		ui.notify(`engine is already ${current}. Restart applies it if set this session.`, "info");
 		return;
-	}
-	// Consent gate: picking stream-json in the picker resolves only after the
-	// warning; esc lands here as undefined above, so nothing is persisted.
-	if (picked === "stream-json" && shouldWarnStreamJson("stream-json", loadConfig().streamJsonAcknowledged)) {
-		const verdict = await showStreamJsonWarning(ui);
-		if (verdict === undefined) {
-			ui.notify(`engine unchanged: ${current}.`, "info");
-			return;
-		}
-		if (verdict === "keep") {
-			saveConfig({ engine: "stream-json", streamJsonAcknowledged: true });
-			ui.notify(streamJsonKeptMessage(), "warning");
-			ui.notify("Takes effect on the next pi start (or /reload).", "info");
-			return;
-		}
-		picked = "acp";
 	}
 	if (picked === "acp" && loadConfig().mode === "plan") {
 		ui.notify("mode is plan; provider plan turns are disabled on ACP. /agy mode accept-edits first.", "warning");

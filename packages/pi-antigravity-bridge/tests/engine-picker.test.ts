@@ -234,11 +234,12 @@ test("warning gate: switch to acp is the first (recommended) option, keep is exp
 	assert.match(SHOW_STREAM_JSON_WARNING_ITEMS[1]?.label ?? "", /Keep stream-json/i);
 });
 
-test("warning gate: intro carries the 4x custom-agent rate, the upstream issue, and the ToS surface", () => {
+test("warning gate: intro carries the reverted 4x custom-agent rate, the upstream issue, and the ToS surface", () => {
 	assert.match(STREAM_JSON_WARNING_INTRO, /4×/);
-	assert.match(STREAM_JSON_WARNING_INTRO, /custom-agent quota rate/);
+	assert.match(STREAM_JSON_WARNING_INTRO, /custom-agent requests/);
 	assert.match(STREAM_JSON_WARNING_INTRO, /google-antigravity\/antigravity-cli#1890/);
 	assert.match(STREAM_JSON_WARNING_INTRO, /1\.5\.17/);
+	assert.match(STREAM_JSON_WARNING_INTRO, /reverted the change server-side on 2026-11-30/);
 	assert.match(STREAM_JSON_WARNING_INTRO, /not a Google-documented integration path/);
 });
 
@@ -293,7 +294,7 @@ test("warning gate: acknowledgment round-trips through saveConfig/loadConfig", (
 });
 
 test("warning gate: kept-engine toast restates the cost and the issue", () => {
-	assert.match(streamJsonKeptMessage(), /4×/);
+	assert.match(streamJsonKeptMessage(), /custom-agent requests/);
 	assert.match(streamJsonKeptMessage(), /#1890/);
 });
 

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- The stream-json consent modal is paused: no path shows it any more. The warning was built on one fact, and that fact is gone: Google weighted custom-agent turns at 4x Gemini quota per token on agy 1.5.17 and then reverted the change server-side on 2026-11-30, before the modal shipped in 1.17.0. A reproduction on agy 1.5.20 measured the same quota rate for a custom agent and the default agent, and the vendor confirmed the revert. The modal therefore asked users to consent to a cost that was not being charged, on the first-run picker, at session_start, on `/agy engine stream-json` and on the settings row: all four call sites are unwired, and the copy no longer states a 4x rate as current. The gate itself (the modal, the copy, the `streamJsonAcknowledged` config flag) is kept, not deleted: the vendor said it will look for other ways to curb abuse, so a reweighting can return without notice, and the rewire is four call sites plus a copy update. The copy now states the history (weighted on 1.5.17, reverted on 2026-11-30) instead of a live rate, and the docs match. Users on stream-json see no change in behavior; users who had not answered the old modal are not asked again.
+
 ## [1.17.2] - 2026-11-30
 
 ### Fixed

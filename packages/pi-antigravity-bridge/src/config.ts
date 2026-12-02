@@ -146,10 +146,11 @@ export interface AgyConfig {
 	 *  always available. */
 	patchCleanupNotified?: boolean;
 	/** Consent record for the stream-json warning modal (google-antigravity/
-	 *  antigravity-cli#1890: 4x custom-agent quota rate on agy 1.5.17+, and the
-	 *  engine runs outside Google's sanctioned integration surface). Set when
-	 *  the user explicitly keeps stream-json or switches away; absent/false
-	 *  re-asks on the next TUI start. Never set by headless runs. */
+	 *  antigravity-cli#1890: the staged prompt rides `--agent`, so turns bill
+	 *  as custom-agent requests; Google weighted those at 4x quota on agy
+	 *  1.5.17 and reverted it server-side on 2026-11-30). The modal is PAUSED
+	 *  (no call site shows it), so this flag is written by nothing today and
+	 *  kept only for the rewire. */
 	streamJsonAcknowledged?: boolean;
 	/** config.json values that were present but unparseable and fell back or
 	 *  failed closed (issue #23). Surfaced by /agy doctor; undefined when
