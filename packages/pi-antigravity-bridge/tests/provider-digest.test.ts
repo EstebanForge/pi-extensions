@@ -373,3 +373,24 @@ test("digest result: bound-mode skips do not move deliveredFrom", () => {
 	const r = buildContextDigestResult(msgs, 0, { bound: true, maxChars: 8000 });
 	assert.equal(r.deliveredFrom, 0);
 });
+
+test("digest result: a large compaction summary starves the kept tail at 24k; a raised cap preserves it (issue #41)", () => {
+	// The reported shape: keepRecentTokens ~40k leaves a big post-compaction
+	// tail, and the old hardcoded 24k cap spends most of its budget on the
+	// summary, so only the newest ~2 tail turns survive and the model loses
+	// its train of thought after every compaction rotation.
+	const msgs = [
+		compaction("s".repeat(15_000)),
+		...Array.from({ length: 6 }, (_, i) => user(`tail-${i} ${"x".repeat(4_000)}`)),
+	];
+	const starved = buildContextDigestResult(msgs, 0, { bound: false, maxChars: 24_000, includeLast: true });
+	assert.ok(starved.text.includes("pi compaction summary"));
+	assert.ok(starved.text.includes("tail-5"), "newest tail turn must survive the 24k budget");
+	assert.ok(!starved.text.includes("tail-0"), "old kept turns drop under the 24k cap");
+	assert.equal(starved.deliveredFrom, 5, "only tail-4 and tail-5 fit beside the 15k summary");
+
+	const full = buildContextDigestResult(msgs, 0, { bound: false, maxChars: 80_000, includeLast: true });
+	assert.equal(full.deliveredFrom, 1, "raised cap keeps the whole post-compaction tail");
+	assert.ok(full.text.includes("tail-0"));
+	assert.ok(full.text.includes("tail-5"));
+});

@@ -271,6 +271,9 @@ const DEFAULTS: AgyConfig = {
 const MIN_ACP_SESSION_TIMEOUT_MS = 1_000;
 const MAX_ACP_SESSION_TIMEOUT_MS = 300_000;
 
+// issue #41, patch by @pechhe: 120k is the probe-verified extremity-recall
+// ceiling (scripts/probe-acp-context.mjs); below the floor the digest clamps
+// to summary-head-only.
 export const DEFAULT_ACP_DIGEST_MAX_CHARS = 24_000;
 export const MIN_ACP_DIGEST_MAX_CHARS = 4_000;
 export const MAX_ACP_DIGEST_MAX_CHARS = 120_000;

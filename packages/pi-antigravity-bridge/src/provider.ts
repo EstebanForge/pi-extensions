@@ -2869,6 +2869,8 @@ async function runTurnDriver(
 			// continuation (new-user-during-turn) is NOT divergence: the steering
 			// carrier already delivered the steer into this conversation, so the
 			// terminal checkpoint stays correct and warm continuation survives.
+			// issue #40: patch by @rochecompaan, landed with the predicate
+			// narrowed from plan.kind !== resume to this single reason.
 			const divergedContinuation = recon !== undefined && recon.plan.reason === "changed-inflight-prefix";
 			let settleSync: AcpHistorySync;
 			let result: { settled: "terminal" } | { settled: "invalidated"; reason: string };
