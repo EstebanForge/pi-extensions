@@ -489,9 +489,11 @@ runTest("RTK command environment single-quotes hostile temp paths", () => {
 	const previousTmpDir = process.env.TMPDIR;
 	const previousTmp = process.env.TMP;
 	const previousTemp = process.env.TEMP;
+	const previousRtkDbPath = process.env.RTK_DB_PATH;
 	const hostilePath = process.platform === "win32" ? "C:\\Temp\\$(touch owned)`bad`'dir" : "/tmp/$(touch owned)`bad`'dir";
 
 	try {
+		delete process.env.RTK_DB_PATH;
 		process.env.TMPDIR = hostilePath;
 		process.env.TMP = hostilePath;
 		process.env.TEMP = hostilePath;
@@ -502,9 +504,29 @@ runTest("RTK command environment single-quotes hostile temp paths", () => {
 		assert.ok(rewritten.endsWith("; rtk git status"));
 		assert.equal(/^export RTK_DB_PATH=\"/.test(rewritten), false);
 	} finally {
-		process.env.TMPDIR = previousTmpDir;
-		process.env.TMP = previousTmp;
-		process.env.TEMP = previousTemp;
+		// restore with the conditional pattern: assigning undefined coerces to
+		// the literal string "undefined" in process.env and leaks into sibling
+		// tests in this worker
+		if (previousRtkDbPath === undefined) {
+			delete process.env.RTK_DB_PATH;
+		} else {
+			process.env.RTK_DB_PATH = previousRtkDbPath;
+		}
+		if (previousTmpDir === undefined) {
+			delete process.env.TMPDIR;
+		} else {
+			process.env.TMPDIR = previousTmpDir;
+		}
+		if (previousTmp === undefined) {
+			delete process.env.TMP;
+		} else {
+			process.env.TMP = previousTmp;
+		}
+		if (previousTemp === undefined) {
+			delete process.env.TEMP;
+		} else {
+			process.env.TEMP = previousTemp;
+		}
 	}
 });
 
@@ -590,18 +612,31 @@ runTest("rewrite pipeline safety buffers leading pipelines before compound suffi
 });
 
 runTest("rewrite pipeline safety keeps exported RTK_DB_PATH on rewritten producer commands", () => {
-	const envScopedCommand = applyRtkCommandEnvironment("rtk git diff agent/extensions/pi-multi-auth/account-manager.ts | head -200");
-	const rewritten = applyRewrittenCommandShellSafetyFixups(envScopedCommand, "win32");
+	const previousRtkDbPath = process.env.RTK_DB_PATH;
 
-	assert.ok(rewritten.startsWith("export RTK_DB_PATH="));
-	assert.equal(rewritten.startsWith("RTK_DB_PATH="), false);
-	assert.ok(rewritten.includes("; {"));
-	assert.ok(
-		rewritten.includes('rtk git diff agent/extensions/pi-multi-auth/account-manager.ts > "$__pi_rtk_pipe_tmp"'),
-	);
-	assert.ok(rewritten.includes('(head -200) < "$__pi_rtk_pipe_tmp"'));
+	try {
+		// the injection must be observed directly, not via an inherited value
+		delete process.env.RTK_DB_PATH;
 
-	assert.equal(applyRewrittenCommandShellSafetyFixups(envScopedCommand, "linux"), envScopedCommand);
+		const envScopedCommand = applyRtkCommandEnvironment("rtk git diff agent/extensions/pi-multi-auth/account-manager.ts | head -200");
+		const rewritten = applyRewrittenCommandShellSafetyFixups(envScopedCommand, "win32");
+
+		assert.ok(rewritten.startsWith("export RTK_DB_PATH="));
+		assert.equal(rewritten.startsWith("RTK_DB_PATH="), false);
+		assert.ok(rewritten.includes("; {"));
+		assert.ok(
+			rewritten.includes('rtk git diff agent/extensions/pi-multi-auth/account-manager.ts > "$__pi_rtk_pipe_tmp"'),
+		);
+		assert.ok(rewritten.includes('(head -200) < "$__pi_rtk_pipe_tmp"'));
+
+		assert.equal(applyRewrittenCommandShellSafetyFixups(envScopedCommand, "linux"), envScopedCommand);
+	} finally {
+		if (previousRtkDbPath === undefined) {
+			delete process.env.RTK_DB_PATH;
+		} else {
+			process.env.RTK_DB_PATH = previousRtkDbPath;
+		}
+	}
 });
 
 runTest("rewrite pipeline safety buffers explicit RTK_DB_PATH export preludes", () => {
@@ -616,9 +651,21 @@ runTest("rewrite pipeline safety buffers explicit RTK_DB_PATH export preludes", 
 });
 
 runTest("RTK command environment uses export prelude for shell compound commands", () => {
-	const rewritten = applyRtkCommandEnvironment('for d in a b; do echo "$d"; done');
-	assert.ok(/^export RTK_DB_PATH=/.test(rewritten));
-	assert.ok(/; for d in a b; do echo "\$d"; done$/.test(rewritten));
+	const previousRtkDbPath = process.env.RTK_DB_PATH;
+
+	try {
+		delete process.env.RTK_DB_PATH;
+
+		const rewritten = applyRtkCommandEnvironment('for d in a b; do echo "$d"; done');
+		assert.ok(/^export RTK_DB_PATH=/.test(rewritten));
+		assert.ok(/; for d in a b; do echo "\$d"; done$/.test(rewritten));
+	} finally {
+		if (previousRtkDbPath === undefined) {
+			delete process.env.RTK_DB_PATH;
+		} else {
+			process.env.RTK_DB_PATH = previousRtkDbPath;
+		}
+	}
 });
 
 runTest("streaming sanitizer strips ANSI codes and preserves non-text blocks", () => {
