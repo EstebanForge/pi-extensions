@@ -37,7 +37,8 @@ session.
 | `session/close` | works (run 6; per-session, connection survives) |
 | `session/set_mode` | works (run 6; `modeId`; redundant with `set_config_option("mode")`) |
 | `session/request_permission` | observed live (run 6, mode `default` tool probe; agent-to-client REQUEST, once-only options) |
-| `session/list`, `session/resume`, `session/fork`, `session/delete` | advertised; not yet probed |
+| `session/fork` | works on agy 1.5.23 (2026-12-03; `session/fork {sessionId}` -> fresh uuid, context inherited; see its section) |
+| `session/list`, `session/resume`, `session/delete` | advertised; not yet probed |
 | `fs/read_text_file`, `fs/write_text_file`, `terminal/*` | not observed (our client capabilities were `fs:false`, `terminal:false`) |
 
 ## initialize
@@ -280,6 +281,44 @@ An in-flight `session/prompt` CANNOT be stopped over the protocol on this
 build (verified: a 3000-number stream ran to completion after cancel
 returned -32601). Abort fallback candidate: kill the connection and
 `session/load` on the next server (probe pending).
+
+## session/fork
+
+Verified live on agy 1.5.23 (2026-12-03; reproduction script
+`scripts/probe-acp-fork.mjs`, frame log
+`probe-logs/acp-fork-traffic.jsonl`). First shape tried worked; no `_meta`
+wrapper needed:
+
+```jsonc
+// request
+{"jsonrpc":"2.0","id":13,"method":"session/fork","params":{"sessionId":"<parent-uuid>"}}
+// response: a NEW session id; the parent keeps its own
+{"jsonrpc":"2.0","id":13,"result":{"sessionId":"<new-uuid>"}}
+```
+
+Verified semantics:
+
+- Advertised in `initialize` as `agentCapabilities.sessionCapabilities.fork: {}`.
+- The fork is a true clone of a LIVE session: the parent learned a code
+  word in turn 1, and the fork answered it unprompted in turn 2.
+- Both sessions stay usable in the same process; the parent id is
+  unchanged and the fork id is fresh.
+- Neither the parent nor the fork appeared in
+  `~/.gemini/antigravity-cli/brain` or `/conversations` listings at
+  snapshot time (the probe's own `session/new` sessions never appeared
+  there either, so persistence is lazy or lives elsewhere).
+
+Not yet probed: fork of a zero-turn session; fork after the parent's
+`session/close`; `session/load` of the forked id after a process restart
+(persistence across connections); fork of a fork; whether fork works
+against a session owned by a DEAD connection (relevant to the TODO
+branch-rebind plan, where the driver respawns before we could fork).
+Only `sessionId` was sent as a param; a -32602 `loc` correction would be
+the oracle if the server expects more.
+
+ToS guardrail: this method is the ONLY sanctioned fork path. Never clone
+or inject rows into agy's conversation SQLite db (the onprs
+`VACUUM INTO` pattern; rejected, see TODO section 6).
 
 ## Error shapes (verified)
 
