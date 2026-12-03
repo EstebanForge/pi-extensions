@@ -95,21 +95,34 @@ interface TurnScript {
 	failure?: string;
 	/** Fire onSessionLoadFailed (ignore its rebuild input) before resolving. */
 	fireLoadFail?: boolean;
+	/** When set, the turn parks on a bridge tool call so the next pass runs as a live continuation. */
+	parkCall?: { id: string; name: string; args?: Record<string, unknown> };
 }
 
-function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): StreamDriver {
+function makeFakeDriver(
+	scripts: TurnScript[],
+	requests: DriverTurnRequest[],
+	roundTripsRef: { current?: ToolRoundTrips },
+): StreamDriver {
 	let idx = 0;
+	let parkedHandle: TurnHandle | null = null;
+	let lastConv: string | undefined;
 	const driver = {
 		get activeHandle() {
-			return null;
+			return parkedHandle;
 		},
 		kickIdle: () => {},
-		reentry: () => null,
-		snapshot: () => ({ state: "ready", conversationId: undefined, stats: {} }),
+		reentry: () => {
+			const h = parkedHandle;
+			parkedHandle = null;
+			return h;
+		},
+		snapshot: () => ({ state: "ready", conversationId: lastConv, stats: {} }),
 		run: async (opts: DriverTurnRequest) => {
 			requests.push(opts);
 			const script = scripts[Math.min(idx, scripts.length - 1)]!;
 			idx += 1;
+			lastConv = script.conversationId;
 			if (script.fireLoadFail) opts.onSessionLoadFailed?.({ sessionId: script.conversationId, error: "session/load failed (fake)" });
 			const outcome: TurnOutcome = script.failure
 				? {
@@ -136,12 +149,21 @@ function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): S
 						promptTerminal: true,
 					};
 			const activities = [...(script.activities ?? [])];
-			return {
+			const external: DriverActivity[] = [];
+			const handle: TurnHandle = {
 				id: `fake-turn-${idx}`,
 				outcome: Promise.resolve(outcome),
-				next: async () => activities.shift() ?? null,
-				pushExternal: () => {},
-			} satisfies TurnHandle as unknown as TurnHandle;
+				next: async () => external.shift() ?? activities.shift() ?? null,
+				pushExternal: (ev: DriverActivity) => {
+					external.push(ev);
+				},
+			} as unknown as TurnHandle;
+			if (script.parkCall) {
+				parkedHandle = handle;
+				const { id, name, args } = script.parkCall;
+				void roundTripsRef.current?.onToolCall(id, name, args ?? {}, new AbortController().signal);
+			}
+			return handle;
 		},
 	};
 	return driver as unknown as StreamDriver;
@@ -172,7 +194,10 @@ interface Harness {
 function harness(scripts: TurnScript[], engine: "acp" | "stream-json" = "acp"): Harness {
 	const requests: DriverTurnRequest[] = [];
 	const logs: Harness["logs"] = [];
-	const driver = makeFakeDriver(scripts, requests);
+	const roundTripsRef: { current?: ToolRoundTrips } = {};
+	const driver = makeFakeDriver(scripts, requests, roundTripsRef);
+	const roundTrips = new ToolRoundTrips(driver);
+	roundTripsRef.current = roundTrips;
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sync-"));
 	const store = new SessionStore(path.join(dir, "sessions.json"));
 	const streamSimple = createStreamSimple({
@@ -180,7 +205,7 @@ function harness(scripts: TurnScript[], engine: "acp" | "stream-json" = "acp"): 
 		store,
 		driver,
 		...(engine === "acp" ? { acpDriver: driver, engine } : { engine }),
-		roundTrips: new ToolRoundTrips(driver),
+		roundTrips,
 		log: (event, data, level) => logs.push({ event, data, level }),
 	});
 	const h: Harness = { requests, logs, store, dir, engine };
@@ -440,6 +465,118 @@ test("an over-sized current prompt fails the dispatch with the budget refusal", 
 			assert.ok(terr && (terr.data as { reason?: string })?.reason === "dispatch-failed", "the dispatch failure logged");
 			assert.ok(String((terr.data as { error?: string })?.error).includes("outbound frame budget"), "the refusal names the budget");
 			assert.ok(!h.requests.length, "the oversized frame never reached the driver");
+		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+function toolUseTurn(callId: string, name: string, ts = 4000): Message {
+	return {
+		role: "assistant",
+		content: [{ type: "toolCall", id: callId, name, arguments: {} }],
+		api: "agy-bridge" as never,
+		provider: "antigravity",
+		model: model.id,
+		usage: zeroUsage(),
+		stopReason: "toolUse",
+		timestamp: ts,
+	} as unknown as Message;
+}
+
+function toolResultMsg(callId: string, toolName: string, text: string, ts = 5000): Message {
+	return {
+		role: "toolResult",
+		toolCallId: callId,
+		toolName,
+		content: [{ type: "text", text }],
+		isError: false,
+		timestamp: ts,
+	} as unknown as Message;
+}
+
+test("sync continuation: prefix trimmed mid-turn invalidates instead of checkpointing stale conversation", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+		const h = harness([
+			{ conversationId: "conv-1", response: "saw alpha" },
+			{ conversationId: "conv-1", response: "saw beta", parkCall: { id: "c1", name: "read", args: { path: "beta.txt" } } },
+			{ conversationId: "conv-2", response: "fresh answer" },
+		]);
+		try {
+			// Turn 1 establishes a warm sync session on conv-1.
+			await runTurn(h, [user("read alpha", 1)], SYS);
+			// Turn 2 parks on a bridge tool call (read beta.txt) inside conv-1.
+			await runTurn(h, [user("read alpha", 1), ownTurn("saw alpha", 2), user("read beta", 3)], SYS);
+
+			// Before the continuation settles, a context-paging extension trims
+			// Turn 1 out of context.messages and inserts a paging notice.
+			const trimmedContinuation: Message[] = [
+				user("[Context paging notice: older turns evicted]", 3500),
+				user("read beta", 3),
+				toolUseTurn("c1", "read", 4000),
+				toolResultMsg("c1", "read", "beta contents", 5000),
+			];
+			await runTurn(h, trimmedContinuation, SYS);
+
+			const settles = h.logs.filter((l) => l.event === "sync-settle");
+			const contSettle = settles[settles.length - 1]?.data as { settled?: string; reason?: string } | undefined;
+			assert.equal(contSettle?.settled, "invalidated", "diverged continuation must invalidate, not terminalize");
+			assert.equal(contSettle?.reason, "changed-inflight-prefix");
+
+			const recAfterCont = await readRecord(h);
+			assert.equal(
+				(recAfterCont.sync as { invalidReason?: string } | undefined)?.invalidReason,
+				"changed-inflight-prefix",
+				"invalidReason persists for the next user turn",
+			);
+
+			// Turn 3 must rebuild a fresh ACP conversation from the trimmed
+			// transcript instead of continuing warm on the stale conv-1.
+			await runTurn(h, [...trimmedContinuation, ownTurn("saw beta", 6000), user("next question", 7000)], SYS);
+
+			assert.equal(h.requests.length, 3, "turn 3 dispatched a fresh run");
+			const turn3Req = h.requests[2]!;
+			assert.equal(turn3Req.conversationId, null, "turn 3 rebuilt a fresh conversation");
+			assert.ok(turn3Req.contextBlock?.text.includes("read beta"), "trimmed history includes beta turn");
+			assert.ok(!turn3Req.contextBlock?.text.includes("read alpha"), "evicted alpha turn is absent from rebuilt history");
+			assert.ok(!h.logs.some((l) => l.event === "sync-churn-fallback"), "changed-inflight-prefix does not trip churn gate");
+
+			const recAfterTurn3 = await readRecord(h);
+			assert.equal(recAfterTurn3.conversationId, "conv-2", "session adopted the rebuilt conversation");
+		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+test("sync continuation: intact prefix still settles terminal and continues warm", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+		const h = harness([
+			{ conversationId: "conv-1", response: "saw alpha" },
+			{ conversationId: "conv-1", response: "saw beta", parkCall: { id: "c1", name: "read", args: { path: "beta.txt" } } },
+			{ conversationId: "conv-1", response: "warm answer" },
+		]);
+		try {
+			await runTurn(h, [user("read alpha", 1)], SYS);
+			await runTurn(h, [user("read alpha", 1), ownTurn("saw alpha", 2), user("read beta", 3)], SYS);
+
+			const intactContinuation: Message[] = [
+				user("read alpha", 1),
+				ownTurn("saw alpha", 2),
+				user("read beta", 3),
+				toolUseTurn("c1", "read", 4000),
+				toolResultMsg("c1", "read", "beta contents", 5000),
+			];
+			await runTurn(h, intactContinuation, SYS);
+
+			const settles = h.logs.filter((l) => l.event === "sync-settle");
+			const contSettle = settles[settles.length - 1]?.data as { settled?: string } | undefined;
+			assert.equal(contSettle?.settled, "terminal", "intact continuation settles terminal");
+
+			await runTurn(h, [...intactContinuation, ownTurn("saw beta", 6000), user("next question", 7000)], SYS);
+
+			assert.equal(h.requests.length, 3);
+			assert.equal(h.requests[2]!.conversationId, "conv-1", "turn 3 continues warm on conv-1");
 		} finally {
 			cleanup(h);
 		}

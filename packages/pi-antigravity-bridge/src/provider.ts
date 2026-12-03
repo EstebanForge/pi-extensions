@@ -2846,32 +2846,51 @@ async function runTurnDriver(
 		(isContinuation && !digestDispatched && !ephemeral && deps.handoffRuntime?.mode.get(key) === "sync");
 	if (syncContract && !ephemeral) {
 		try {
-			const settleSync =
-				syncTurn ??
-				(() => {
-					const recon = new AcpHistorySync(context.messages, existing, {
+			const recon = syncTurn
+				? undefined
+				: new AcpHistorySync(context.messages, existing, {
 						continuation: isContinuation,
 						isBacklogShape: isBacklogUserShape,
 					});
+			const divergedContinuation = recon !== undefined && recon.plan.kind !== "resume";
+			let settleSync: AcpHistorySync;
+			let result: { settled: "terminal" } | { settled: "invalidated"; reason: string };
+			if (divergedContinuation) {
+				// The transcript diverged while the turn was parked (for example,
+				// a context-paging extension trimmed older turns before the
+				// continuation). This continuation still ran on the old ACP
+				// conversation, so stamping a terminal checkpoint for the trimmed
+				// transcript would pin subsequent turns to that stale conversation.
+				// Invalidate instead so the next user turn rebuilds fresh.
+				recon.invalidate(recon.plan.reason);
+				const convId = outcome.conversationId ?? existing?.conversationId ?? null;
+				if (convId) recon.adoptBinding(convId);
+				settleSync = recon;
+				result = { settled: "invalidated", reason: recon.plan.reason };
+			} else {
+				if (recon) {
 					recon.bound(key);
 					recon.dispatching();
-					return recon;
-				})();
-			const result = settleSync.finish(
-				{
-					// A late-start failure leaves the steer undelivered: a terminal
-					// checkpoint would claim it. Invalidate so the next turn re-plans
-					// and the rebuild re-ships the steer as the newest user entry.
-					ok: outcome.status === "OK" && !lateStartFailed,
-					conversationId: outcome.conversationId ?? null,
-					aborted: outcome.aborted,
-					promptAttempted: outcome.promptAttempted,
-					promptTerminal: outcome.promptTerminal,
-				},
-				blocks.partial,
-				context.messages,
-				existing?.conversationId,
-			);
+					settleSync = recon;
+				} else {
+					settleSync = syncTurn!;
+				}
+				result = settleSync.finish(
+					{
+						// A late-start failure leaves the steer undelivered: a terminal
+						// checkpoint would claim it. Invalidate so the next turn re-plans
+						// and the rebuild re-ships the steer as the newest user entry.
+						ok: outcome.status === "OK" && !lateStartFailed,
+						conversationId: outcome.conversationId ?? null,
+						aborted: outcome.aborted,
+						promptAttempted: outcome.promptAttempted,
+						promptTerminal: outcome.promptTerminal,
+					},
+					blocks.partial,
+					context.messages,
+					existing?.conversationId,
+				);
+			}
 			deps.log?.(
 				"sync-settle",
 				{
@@ -2887,7 +2906,7 @@ async function runTurnDriver(
 				store.set(key, { ...record, conversationId: record.conversationId });
 				// A rebuild shipped the compaction summary as history; the one-shot
 				// latch has no second consumer.
-				if (settleSync.freshConversation) deps.pendingCompactionHandoff?.delete(key);
+				if (!divergedContinuation && settleSync.freshConversation) deps.pendingCompactionHandoff?.delete(key);
 			}
 		} catch (err) {
 			// A settle invariant failure must not surface as an unhandled
