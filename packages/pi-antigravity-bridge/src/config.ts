@@ -96,6 +96,13 @@ export interface AcpConfig {
 	 *  recover if the server process itself has a wedged socket.
 	 *  Env AGY_ACP_SESSION_RETRY wins over the file. */
 	sessionRetryOnTimeout: boolean;
+	/** Max characters for ACP context-continuity digests (embeddedContext
+	 *  resource block). Default 24000; valid range 4000..120000 (120k verified
+	 *  by scripts/probe-acp-context.mjs). Raise when sessions keep a large
+	 *  post-compaction tail (e.g. keepRecentTokens >= 40k) so recent turns are
+	 *  not starved after compaction rotation. Env AGY_ACP_DIGEST_MAX_CHARS wins
+	 *  over the file. Stream-json ignores this and keeps its 8k / 25KB cap. */
+	digestMaxChars: number;
 	/** Lean agent mode: spawn the ACP engine with a staged lean agent file
 	 *  (default components excluded) so the model's only tool is the bridge
 	 *  MCP surface. Default false; changing it requires a pi restart (the
@@ -256,6 +263,7 @@ const DEFAULTS: AgyConfig = {
 		usageEstimate: "estimate",
 		sessionTimeoutMs: 20_000,
 		sessionRetryOnTimeout: false,
+		digestMaxChars: 24_000,
 		leanAgent: false,
 	},
 };
@@ -263,11 +271,34 @@ const DEFAULTS: AgyConfig = {
 const MIN_ACP_SESSION_TIMEOUT_MS = 1_000;
 const MAX_ACP_SESSION_TIMEOUT_MS = 300_000;
 
+export const DEFAULT_ACP_DIGEST_MAX_CHARS = 24_000;
+export const MIN_ACP_DIGEST_MAX_CHARS = 4_000;
+export const MAX_ACP_DIGEST_MAX_CHARS = 120_000;
+
 function parseSessionTimeoutMs(raw: unknown, fallback: number): number {
 	if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
 	const n = typeof raw === "number" ? raw : Number(String(raw).trim());
 	if (!Number.isSafeInteger(n)) return fallback;
 	return n >= MIN_ACP_SESSION_TIMEOUT_MS && n <= MAX_ACP_SESSION_TIMEOUT_MS ? n : fallback;
+}
+
+function parseAcpDigestMaxChars(
+	raw: unknown,
+	fallback: number,
+	label?: string,
+	warnings?: string[],
+): number {
+	if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return fallback;
+	const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : Number.NaN;
+	if (Number.isSafeInteger(n) && n >= MIN_ACP_DIGEST_MAX_CHARS && n <= MAX_ACP_DIGEST_MAX_CHARS) {
+		return n;
+	}
+	if (label && warnings) {
+		warnings.push(
+			`${label}: ${JSON.stringify(raw)} is not an integer in ${MIN_ACP_DIGEST_MAX_CHARS}..${MAX_ACP_DIGEST_MAX_CHARS}; using default ${fallback}`,
+		);
+	}
+	return fallback;
 }
 
 /** Hard ceiling for a free-typed turn cap: one day, in minutes. */
@@ -531,6 +562,11 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 	const sessionRetryOnTimeout = envSessionRetry !== undefined
 		? ["1", "true", "on"].includes(envSessionRetry.toLowerCase())
 		: parseBoolish(fileAcp.sessionRetryOnTimeout, "acp.sessionRetryOnTimeout", DEFAULTS.acp.sessionRetryOnTimeout, parseWarnings);
+	const envDigestMax = process.env.AGY_ACP_DIGEST_MAX_CHARS;
+	const digestMaxChars =
+		envDigestMax !== undefined
+			? parseAcpDigestMaxChars(envDigestMax, DEFAULTS.acp.digestMaxChars, "AGY_ACP_DIGEST_MAX_CHARS", parseWarnings)
+			: parseAcpDigestMaxChars(fileAcp.digestMaxChars, DEFAULTS.acp.digestMaxChars, "acp.digestMaxChars", parseWarnings);
 	const envLeanRaw = process.env.AGY_ACP_LEAN_AGENT;
 	const leanAgent =
 		envLeanRaw === undefined
@@ -540,7 +576,7 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 				parseWarnings.push(`AGY_ACP_LEAN_AGENT: ${JSON.stringify(envLeanRaw)} is not a recognized boolean (true/false, on/off, 1/0); using default ${DEFAULTS.acp.leanAgent}`);
 				return DEFAULTS.acp.leanAgent;
 			})());
-	const acp: AcpConfig = { usageEstimate, sessionTimeoutMs, sessionRetryOnTimeout, leanAgent };
+	const acp: AcpConfig = { usageEstimate, sessionTimeoutMs, sessionRetryOnTimeout, digestMaxChars, leanAgent };
 
 	// Custom agent for stream-json turns (--agent). Env wins over the file
 	// (same pattern as mode). Normalized (trim/cap/control-strip); an empty
@@ -616,6 +652,10 @@ export function saveConfig(patch: ConfigPatch, configFile: string = configPath()
 			patchAcp?.sessionRetryOnTimeout
 				?? parseBoolishLiteral(fileAcp.sessionRetryOnTimeout)
 				?? DEFAULTS.acp.sessionRetryOnTimeout,
+		digestMaxChars: parseAcpDigestMaxChars(
+			patchAcp?.digestMaxChars ?? fileAcp.digestMaxChars,
+			DEFAULTS.acp.digestMaxChars,
+		),
 		leanAgent:
 			patchAcp?.leanAgent
 				?? parseBoolishLiteral(fileAcp.leanAgent)

@@ -33,9 +33,10 @@ test("engine defaults to acp (stream-json is the fallback)", () => {
 	try {
 		const c = loadConfig(p);
 		assert.equal(c.engine, "acp");
-		assert.deepEqual(Object.keys(c.acp), ["usageEstimate", "sessionTimeoutMs", "sessionRetryOnTimeout", "leanAgent"]);
+		assert.deepEqual(Object.keys(c.acp), ["usageEstimate", "sessionTimeoutMs", "sessionRetryOnTimeout", "digestMaxChars", "leanAgent"]);
 		assert.equal(c.acp.sessionTimeoutMs, 20_000);
 		assert.equal(c.acp.sessionRetryOnTimeout, false);
+		assert.equal(c.acp.digestMaxChars, 24_000);
 	} finally {
 		rm(p);
 	}
@@ -353,6 +354,49 @@ test("acp.sessionTimeoutMs defaults to 20000; valid overrides persist and invali
 	} finally {
 		if (prev === undefined) delete process.env.AGY_ACP_SESSION_TIMEOUT_MS;
 		else process.env.AGY_ACP_SESSION_TIMEOUT_MS = prev;
+		rm(p);
+	}
+});
+
+test("acp.digestMaxChars defaults to 24000; file and AGY_ACP_DIGEST_MAX_CHARS overrides work and invalid values warn", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_ACP_DIGEST_MAX_CHARS;
+	delete process.env.AGY_ACP_DIGEST_MAX_CHARS;
+	try {
+		assert.equal(loadConfig(p).acp.digestMaxChars, 24_000);
+		saveConfig({ acp: { digestMaxChars: 80_000 } }, p);
+		assert.equal(loadConfig(p).acp.digestMaxChars, 80_000);
+		// Unrelated save preserves digestMaxChars.
+		saveConfig({ digest: true }, p);
+		assert.equal(loadConfig(p).acp.digestMaxChars, 80_000);
+
+		const raw = JSON.parse(fs.readFileSync(p, "utf8")) as { acp: Record<string, unknown> };
+		for (const bad of [0, 3_999, 120_001, 24_000.5, "nope", true]) {
+			raw.acp.digestMaxChars = bad;
+			fs.writeFileSync(p, JSON.stringify(raw));
+			const loaded = loadConfig(p);
+			assert.equal(loaded.acp.digestMaxChars, 24_000);
+			assert.ok(
+				loaded.parseWarnings?.some((w) => w.startsWith("acp.digestMaxChars:")),
+				`expected parse warning for ${JSON.stringify(bad)}`,
+			);
+		}
+
+		// Valid file restored, then env wins without baking into disk on saveConfig.
+		saveConfig({ acp: { digestMaxChars: 64_000 } }, p);
+		process.env.AGY_ACP_DIGEST_MAX_CHARS = "96000";
+		assert.equal(loadConfig(p).acp.digestMaxChars, 96_000);
+		saveConfig({ mode: "plan" }, p);
+		delete process.env.AGY_ACP_DIGEST_MAX_CHARS;
+		assert.equal(loadConfig(p).acp.digestMaxChars, 64_000);
+
+		process.env.AGY_ACP_DIGEST_MAX_CHARS = "999999";
+		const envBad = loadConfig(p);
+		assert.equal(envBad.acp.digestMaxChars, 24_000);
+		assert.ok(envBad.parseWarnings?.some((w) => w.startsWith("AGY_ACP_DIGEST_MAX_CHARS:")));
+	} finally {
+		if (prev === undefined) delete process.env.AGY_ACP_DIGEST_MAX_CHARS;
+		else process.env.AGY_ACP_DIGEST_MAX_CHARS = prev;
 		rm(p);
 	}
 });
