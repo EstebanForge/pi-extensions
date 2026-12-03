@@ -317,6 +317,8 @@ test("digestMaxCharsForEngine: acp uncapped by the prompt, stream-json byte-budg
 	// 2026-11-24): the transport accepted it and the model recalled needles at
 	// both block extremities exactly.
 	assert.equal(digestMaxCharsForEngine("acp", 90_000), 24_000);
+	assert.equal(digestMaxCharsForEngine("acp", 90_000, 80_000), 80_000);
+	assert.equal(digestMaxCharsForEngine("stream-json", 0, 80_000), 8000);
 	assert.equal(digestMaxCharsForEngine("stream-json", 0), 8000);
 	// Budget from bytes: 25000 - 5000 - 4096 = 15904 -> capped at 8000.
 	assert.equal(digestMaxCharsForEngine("stream-json", 5000), 8000);

@@ -299,6 +299,34 @@ test("partial digest render advances but logs the skipped span", async () => {
 	});
 });
 
+test("AGY_ACP_DIGEST_MAX_CHARS expands primary and fresh-fallback ACP digest budgets", async () => {
+	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "off", AGY_ACP_DIGEST_MAX_CHARS: "60000" }, async () => {
+		const h = harness(["conv-a", "conv-a"]);
+		try {
+			const big = "h".repeat(25_000);
+			await runTurn(h, [user(big, 1), ownTurn("kept tail", 2), user("s".repeat(20), 3)]);
+			const req = h.requests[0]!;
+			assert.ok(req.contextBlock?.text, "expanded digest ships");
+			assert.ok(req.contextBlock!.text.includes(big), "full 25k message fits under 60k cap");
+			assert.ok(req.contextBlock!.text.includes("kept tail"));
+			const ev = h.logs.find((l) => l.event === "digest");
+			assert.ok(ev, "digest telemetry event expected");
+			const data = ev.data as { shipped?: boolean; deliveredFrom?: number; windowStart?: number };
+			assert.equal(data.shipped, true);
+			assert.equal(data.deliveredFrom, 0);
+			assert.equal(data.windowStart, 0);
+
+			// Bound turn carries a fresh-mode fallback that also honors the expanded cap.
+			await runTurn(h, [user(big, 1), ownTurn("kept tail", 2), user("s".repeat(20), 3), ownTurn("reply", 4), user("follow-up", 5)]);
+			const fb = h.requests[1]?.fallback;
+			assert.ok(fb?.contextBlock?.text, "fallback digest ships");
+			assert.ok(fb!.contextBlock!.text.includes(big), "fallback fresh digest also fits under 60k cap");
+		} finally {
+			fs.rmSync(h.dir, { recursive: true, force: true });
+		}
+	});
+});
+
 test("empty delta still advances the watermark (nothing owed)", async () => {
 	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "off" }, async () => {
 		const h = harness(["conv-a", "conv-a"]);

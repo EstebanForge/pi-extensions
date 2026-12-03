@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Configurable ACP context-digest character cap (`acp.digestMaxChars` / `AGY_ACP_DIGEST_MAX_CHARS`, valid range `4000`-`120000`, default `24000`): applies to both primary ACP context digests and fresh-rebuild fallback digests (`stream-json` keeps its inline `8000` / `25KB` prompt cap). Lets sessions with large post-compaction tails (such as `keepRecentTokens >= 40000`) preserve recent kept turns after compaction rotation within the `120000`-char `embeddedContext` envelope verified by `scripts/probe-acp-context.mjs`. Invalid or out-of-range values fall back to `24000` with a `parseWarnings` entry.
+
 ## [1.19.1] - 2026-12-03
 
 ### Fixed

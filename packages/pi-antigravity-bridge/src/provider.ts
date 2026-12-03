@@ -44,7 +44,7 @@ import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js"
 import { SessionStore } from "./sessions.js";
 import { detectQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
 import { redactText } from "./redact.js";
-import { loadConfig } from "./config.js";
+import { DEFAULT_ACP_DIGEST_MAX_CHARS, loadConfig } from "./config.js";
 import { GATE_MARKER, mapNativeToShadow, stripMarkerFields } from "./approval-gate.js";
 import type { ApprovalDecision, ApprovalPayload, ApprovalParkApi } from "./mcp-server.js";
 import path from "node:path";
@@ -404,7 +404,7 @@ const DIGEST_MAX_CHARS = 8000;
  *  (scripts/probe-acp-context.mjs, 2026-11-24), so 24k is transport-safe
  *  and shrinks the newest-first partial-render hole. stream-json keeps
  *  DIGEST_MAX_CHARS: its digest rides inline under the prompt byte cap. */
-const ACP_DIGEST_MAX_CHARS = 24_000;
+const ACP_DIGEST_MAX_CHARS = DEFAULT_ACP_DIGEST_MAX_CHARS;
 
 /** stream-json single-prompt silent-drop cap (issue #2, probed 2026-09-30):
  *  the CLI drops any prompt past ~25KB with SUCCESS and an empty response,
@@ -419,8 +419,12 @@ export const STREAM_JSON_PROMPT_MARGIN = 4_096;
 	the silent-drop budget alongside the user's own prompt bytes. Returns
 	null when the budget is already exhausted (ship nothing rather than a
 	digest that would push the turn over the drop cap). */
-export function digestMaxCharsForEngine(engine: string, promptLength: number): number | null {
-	if (engine === "acp") return ACP_DIGEST_MAX_CHARS;
+export function digestMaxCharsForEngine(
+	engine: string,
+	promptLength: number,
+	acpMaxChars: number = ACP_DIGEST_MAX_CHARS,
+): number | null {
+	if (engine === "acp") return acpMaxChars;
 	const budget = STREAM_JSON_PROMPT_CAP - promptLength - STREAM_JSON_PROMPT_MARGIN;
 	return budget > 0 ? Math.min(DIGEST_MAX_CHARS, budget) : null;
 }
@@ -2407,7 +2411,7 @@ async function runTurnDriver(
 		// marker-only digest beside a sliced prompt is noise that also breaks
 		// agy's server-side prompt cache.
 		const wantDigest = (config.digest || compactionHandoff || compactionResume) && !runTruncated;
-		const maxChars = digestMaxCharsForEngine(engine, promptBytes);
+		const maxChars = digestMaxCharsForEngine(engine, promptBytes, config.acp.digestMaxChars);
 		// A late delivery into a conversation agy already holds stays digest-less
 		// (the digest would re-send context agy has); into a fresh conversation
 		// (post-preempt rotation, #33) the late prompt is the FIRST thing agy
@@ -2545,7 +2549,7 @@ async function runTurnDriver(
 						const freshDigest = wantDigest
 							? buildContextDigestResult(context.messages, 0, {
 									bound: false,
-									maxChars: ACP_DIGEST_MAX_CHARS,
+									maxChars: config.acp.digestMaxChars,
 									end: run.runStart,
 									includeLast: compactionResume,
 								})
