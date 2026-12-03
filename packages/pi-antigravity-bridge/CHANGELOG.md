@@ -2,11 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.19.0] - 2026-12-02
 
 ### Added
 
-- Steering cut-in for the ACP engine (issue #38): a message the user sends while a bridge tool round-trip is parked now reaches the model at the next tool boundary instead of after the whole turn ends. With a bound conversation and a live turn, the steer rides the parked call's still-open MCP HTTP response as extra content blocks — a `[pi]`-framed text block stating it supersedes the pre-park plan, plus image blocks when the steer carries images — so agy reads it as a mid-turn user message, not tool output. The last non-escalated bridge result of the batch carries; escalated, approval and rt entries have no model-facing response body and keep the end-of-turn delivery, as do dead turns, unbound records and the stream-json engine (byte-identical there). The carry counts as delivered when the HTTP response is written; if the turn fails afterwards, the pre-turn record holds and the digest re-offers the steer, so nothing is lost pi-side. Requires a live probe before relying on it in the wild: confirm agy 1.5.22 acts on an appended text block in a tool result (the framing instructs it to answer the steer first).
+- Steering cut-in for the ACP engine (issue #38): a message the user sends while a bridge tool round-trip is parked now reaches the model at the next tool boundary instead of after the whole turn ends. With a bound conversation and a live turn, the steer rides the parked call's still-open MCP HTTP response as extra content blocks — a `[pi]`-framed text block stating it supersedes the pre-park plan, plus image blocks when the steer carries images — so agy reads it as a mid-turn user message, not tool output. The last non-escalated bridge result of the batch carries; escalated, approval and rt entries have no model-facing response body and keep the end-of-turn delivery, as do dead turns, unbound records and the stream-json engine (byte-identical there). The carry counts as delivered when the HTTP response is written; if the turn fails afterwards, the pre-turn record holds and the digest re-offers the steer, so nothing is lost pi-side. Verified live on agy 1.5.22 with `scripts/smoke-steering.mjs`: a steered round-trip delivered the carried block and the model answered it at the next boundary, with no duplicate delivery. Lean agent sessions are not live-verified for the carrier (the smoke runs the default agent); under lean the block is plain MCP content and should arrive intact.
 
 ### Fixed
 
