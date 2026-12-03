@@ -14,6 +14,13 @@
 // dispatch when the parked turn is already gone; oversized steers are
 // visibly truncated on stream-json (issue #2 silent drop).
 //
+// Issue #38: on ACP the steer prefers the CARRIER - it rides the parked
+// call's HTTP response as extra content blocks, so the model sees it at its
+// next inference. Escalated entries, stream-json, dead turns and unbound
+// records fall back to the late delivery above. A steer that ships inside a
+// fresh dispatch (own prompt or joined with stranded results) must ship
+// exactly once: the post-outcome sweep stays off.
+//
 // Run: npm test
 
 import assert from "node:assert/strict";
@@ -31,6 +38,7 @@ import {
 } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
 import type { StreamDriver, DriverActivity, DriverTurnRequest } from "../src/driver.js";
+import type { TurnDriver } from "../src/driver-types.js";
 
 const model: Model<Api> = {
 	id: "gemini-flash",
@@ -60,7 +68,10 @@ function stream(rtx: ToolRoundTrips, driver: StreamDriver, store: SessionStore, 
 		store,
 		driver,
 		roundTrips: rtx,
-		...(engine ? { engine } : {}),
+		// The runtime engine label comes from selected === acpDriver, so an
+		// "acp" test must mount the fake AS the acpDriver or deps.engine reads
+		// stream-json and the carrier gate stays off.
+		...(engine === "acp" ? { acpDriver: driver as unknown as TurnDriver, engine } : engine ? { engine } : {}),
 	});
 }
 
@@ -72,13 +83,14 @@ class RecordingDriver {
 	runCalls = 0;
 	liveReentry = false;
 	failRun = false;
+	outcomeError = false;
 	outcomeConv = "conv-fake";
 	#handle() {
 		return {
 			id: "fake-turn",
 			outcome: Promise.resolve().then(() => ({
-				status: "OK" as const,
-				response: "ok",
+				status: this.outcomeError ? ("ERROR" as const) : ("OK" as const),
+				...(this.outcomeError ? { error: "boom" } : { response: "ok" }),
 				finished: true,
 				aborted: false,
 				conversationId: this.outcomeConv,
@@ -362,5 +374,324 @@ test("steering: an oversized steer is visibly truncated on stream-json", async (
 	const prompt = d.seen.opts?.prompt ?? "";
 	assert.match(prompt, /^\[truncated\]/);
 	assert.ok(Buffer.byteLength(prompt, "utf8") <= STREAM_JSON_PROMPT_CAP - STREAM_JSON_PROMPT_MARGIN);
+	assert.equal(errors.length, 0);
+});
+
+function seedBound(store: SessionStore, key: string, conversation: string): void {
+	// ACP tests pass the engine-scoped key (`${key}@acp`): sessionKey scopes
+	// store records per engine, so an unsuffixed seed is invisible to an
+	// acp-engine pass.
+	store.set(key, { conversationId: conversation, lastStepIdx: -1, lastMessageCount: 1 });
+}
+
+function contentTexts(response: unknown): string[] {
+	const blocks = (response as { content: Array<{ type: string; text?: string }> }).content;
+	return blocks.filter((b) => b.type === "text").map((b) => b.text ?? "");
+}
+
+function contentImages(response: unknown): Array<{ data: string; mimeType: string }> {
+	const blocks = (response as { content: Array<{ type: string; data?: string; mimeType?: string }> }).content;
+	return blocks.filter((b) => b.type === "image").map((b) => ({ data: b.data ?? "", mimeType: b.mimeType ?? "" }));
+}
+
+test("steering: ACP carries the steer inside the resolved tool result", async () => {
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d);
+	const parked1 = rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "pushed to origin"), userMessage(STEER)],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	// The live turn absorbs the steer through the parked call's HTTP response:
+	// no late run, and the settle claims the tail.
+	assert.equal(d.runCalls, 0);
+	const texts = contentTexts(await parked1);
+	assert.equal(texts.length, 2);
+	assert.equal(texts[0], "pushed to origin");
+	assert.match(texts[1], /supersedes/);
+	assert.match(texts[1], new RegExp(STEER));
+	assert.equal(store.get(`${key}@acp`)?.lastMessageCount, 2);
+	assert.equal(errors.length, 0);
+});
+
+test("steering: carrier joins several steers on the last carriable result of a batch", async () => {
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d);
+	const parked1 = rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+	const parked2 = rt.onToolCall("c2", "bash", {}, new AbortController().signal);
+
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "first"), toolResultMessage("c2", "second"), userMessage("note one"), userMessage(STEER)],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	assert.equal(d.runCalls, 0);
+	// c1's response is untouched; c2 (the last carriable result) carries both
+	// steers joined in one block.
+	assert.deepEqual(contentTexts(await parked1), ["first"]);
+	const texts = contentTexts(await parked2);
+	assert.equal(texts.length, 2);
+	assert.match(texts[1], /note one/);
+	assert.match(texts[1], new RegExp(STEER));
+	assert.equal(errors.length, 0);
+});
+
+test("steering: carrier rides steer image blocks on ACP", async () => {
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d);
+	const parked1 = rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+	const IMG = { data: "aWNvbg==", mimeType: "image/png" };
+
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "pushed"), userMessage(STEER, [IMG])],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	assert.equal(d.runCalls, 0);
+	const response = await parked1;
+	assert.deepEqual(contentImages(response), [IMG]);
+	const texts = contentTexts(response);
+	assert.equal(texts.length, 2);
+	assert.match(texts[1], new RegExp(STEER));
+	assert.equal(errors.length, 0);
+});
+
+test("steering: an escalated-only batch never carries; the steer falls back to late delivery", async () => {
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d, 30);
+	const escalated = rt.onToolCall("c1", "ask_user_question", {}, new AbortController().signal);
+	assert.deepEqual(await escalated, { escalated: true, callId: "c1", name: "ask_user_question" });
+	rt.stampConversation("conv-b");
+
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "USER ANSWER"), userMessage(STEER)],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	// Escalated entries settle through the poll registry: their HTTP response
+	// was answered with the poll handle long ago, so the steer must arrive via
+	// the late run, once.
+	assert.equal(d.runCalls, 1);
+	const prompt = d.seen.opts?.prompt ?? "";
+	assert.match(prompt, /Late tool delivery/);
+	assert.match(prompt, new RegExp(STEER));
+	assert.equal(errors.length, 0);
+});
+
+test("steering: no bound conversation, no carry", async () => {
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeConv = "conv-b";
+	const { cwd } = tmpWorkspace();
+	const rt = rtFor(d);
+	const parked1 = rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+	rt.stampConversation("conv-b");
+
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "pushed"), userMessage(STEER)],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, new SessionStore(path.join(cwd, "sessions.json")), cwd, "acp"), context, cwd);
+	assert.deepEqual(contentTexts(await parked1), ["pushed"]);
+	assert.equal(d.runCalls, 1);
+	assert.equal(d.seen.opts?.prompt, STEER);
+	assert.equal(errors.length, 0);
+});
+
+test("steering: a steer that is not the last message does not carry", async () => {
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d);
+	const parked1 = rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+	const parked2 = rt.onToolCall("c2", "bash", {}, new AbortController().signal);
+
+	// The steer landed while the SECOND tool still ran: the transcript tail is
+	// c2's result, not the steer, so the pass must not cut in ahead of it.
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "first"), userMessage(STEER), toolResultMessage("c2", "second")],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	assert.deepEqual(contentTexts(await parked1), ["first"]);
+	assert.deepEqual(contentTexts(await parked2), ["second"]);
+	assert.equal(d.runCalls, 1);
+	assert.equal(d.seen.opts?.prompt, STEER);
+	assert.equal(errors.length, 0);
+});
+
+test("steering: stream-json never carries the steer in the tool result", async () => {
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d);
+	const parked1 = rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+	rt.stampConversation("conv-b");
+
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "pushed"), userMessage(STEER)],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "stream-json"), context, cwd);
+	assert.deepEqual(contentTexts(await parked1), ["pushed"]);
+	assert.equal(d.runCalls, 1);
+	assert.equal(d.seen.opts?.prompt, STEER);
+	assert.equal(errors.length, 0);
+});
+
+test("steering: a steer leading a fresh dispatch with stranded results ships exactly once", async () => {
+	const d = new RecordingDriver();
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d, 30);
+	const escalated = rt.onToolCall("c1", "ask_user_question", {}, new AbortController().signal);
+	assert.deepEqual(await escalated, { escalated: true, callId: "c1", name: "ask_user_question" });
+	rt.stampConversation("conv-b");
+
+	// Dead parked turn + a stranded escalated result + a steer: the dispatch
+	// prompt joins both, and the post-outcome sweep must not repeat the steer.
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "USER ANSWER"), userMessage(STEER)],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	assert.equal(d.runCalls, 1);
+	const prompt = d.seen.opts?.prompt ?? "";
+	assert.match(prompt, /Late tool delivery/);
+	assert.match(prompt, /USER ANSWER/);
+	assert.equal((prompt.match(new RegExp(STEER, "g")) ?? []).length, 1);
+	assert.equal(d.seen.opts?.conversationId, "conv-b");
+	assert.equal(store.get(`${key}@acp`)?.lastMessageCount, 2);
+	assert.equal(errors.length, 0);
+});
+
+test("steering: an image-only steer ships once when the turn is already gone", async () => {
+	const d = new RecordingDriver();
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d);
+	rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+	const IMG = { data: "aWNvbg==", mimeType: "image/png" };
+
+	// The dispatch carries the image itself (prompt null, images non-empty):
+	// the sweep must stay off or the same pixels ship twice.
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "pushed"), userMessage("", [IMG])],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	assert.equal(d.runCalls, 1);
+	assert.deepEqual(d.seen.opts?.images, [IMG]);
+	assert.equal(errors.length, 0);
+});
+
+test("steering: an earlier steer outside the trailing run still delivers", async () => {
+	const d = new RecordingDriver();
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d);
+	rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+	rt.onToolCall("c2", "bash", {}, new AbortController().signal);
+	const EARLY = "first: stop the server";
+
+	// The watermark trim puts runStart at the LAST steer; the earlier one
+	// sits outside the run, so the sweep must stay on and deliver it.
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [
+			toolUseMessage("c1"),
+			toolResultMessage("c1", "done"),
+			userMessage(EARLY),
+			toolUseMessage("c2"),
+			toolResultMessage("c2", "done again"),
+			userMessage(STEER),
+		],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	assert.equal(d.runCalls, 2);
+	const sweepPrompt = d.seen.opts?.prompt ?? "";
+	assert.match(sweepPrompt, new RegExp(EARLY));
+	assert.equal((sweepPrompt.match(new RegExp(EARLY, "g")) ?? []).length, 1);
+	assert.equal(errors.length, 0);
+});
+
+test("steering: carry followed by an error holds the watermark", async () => {
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeError = true;
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d);
+	const parked1 = rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "pushed"), userMessage(STEER)],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	// The steer reached the HTTP response, but the turn failed: the record
+	// stays pre-turn so the digest re-offers the steer next turn.
+	assert.deepEqual(contentTexts(await parked1).length, 2);
+	assert.equal(d.runCalls, 0);
+	const rec = store.get(`${key}@acp`);
+	assert.ok(rec);
+	assert.equal(rec.lastMessageCount, 1);
+	assert.equal(errors.length, 1);
+});
+
+test("steering: an rt-kind pending park never carries", async () => {
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeConv = "conv-b";
+	const { cwd, key } = tmpWorkspace();
+	const store = new SessionStore(path.join(cwd, "sessions.json"));
+	seedBound(store, `${key}@acp`, "conv-b");
+	const rt = rtFor(d);
+	rt.track("c1", "bash");
+
+	const context: TranscriptContext = normalizeContext({
+		systemPrompt: undefined,
+		messages: [toolResultMessage("c1", "pushed"), userMessage(STEER)],
+	});
+	const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+	// No model-facing response body to carry on: the sweep keeps delivery.
+	assert.equal(d.runCalls, 1);
+	assert.equal(d.seen.opts?.prompt, STEER);
 	assert.equal(errors.length, 0);
 });

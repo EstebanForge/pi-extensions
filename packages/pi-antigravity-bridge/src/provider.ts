@@ -1166,6 +1166,15 @@ export class ToolRoundTrips {
 		return [...this.#pending.keys()];
 	}
 
+	/** True while the call holds an unescalated bridge park: its HTTP response
+	 *  is still open and can carry extra content blocks (steering carrier).
+	 *  Escalated entries answered with a poll handle long ago; "rt" and
+	 *  "approval" entries have no model-facing response body at all. */
+	canCarry(toolCallId: string): boolean {
+		const entry = this.#pending.get(toolCallId);
+		return entry?.kind === "bridge" && entry.escalated !== true;
+	}
+
 	/** Call ids whose park already failed (tombstones). */
 	get deadIds(): string[] {
 		return [...this.#dead.keys()];
@@ -1411,6 +1420,7 @@ export class ToolRoundTrips {
 		text: string,
 		isError: boolean,
 		images: Array<{ data: string; mimeType: string }> = [],
+		steer?: { text: string; images: Array<{ data: string; mimeType: string }> },
 	): boolean {
 		const entry = this.#pending.get(toolCallId);
 		if (!entry) return false;
@@ -1460,6 +1470,8 @@ export class ToolRoundTrips {
 				content: [
 					...images.map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType })),
 					{ type: "text", text },
+					...(steer ? steer.images.map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType })) : []),
+					...(steer ? [{ type: "text", text: buildSteerCarryText(steer.text) }] : []),
 				],
 				isError,
 			});
@@ -1570,6 +1582,15 @@ export function collectSteeredUserMessages(messages: Message[], pendingIds: read
 		out.push({ index: i, text: parts.text ?? "", images: parts.images });
 	}
 	return out;
+}
+
+/** Frame a steer carried inside a tool result so agy reads it as the user's
+ *  mid-turn message, not as tool output: it supersedes the pre-park plan.
+ *  Image-only steers get the variant so the block never dangles empty. */
+export function buildSteerCarryText(text: string): string {
+	return text
+		? `[pi] The user sent this message while the tool ran; it supersedes the current plan. Answer it first:\n${text}`
+		: "[pi] The user sent an image while this tool ran; it supersedes the current plan.";
 }
 
 /** Frame late tool results so agy treats them as the results its bridge calls
@@ -1917,16 +1938,16 @@ async function runTurnDriver(
 	// cursor when one exists (dispatch length + delivered-through), else the
 	// first-pending-toolResult anchor fallback.
 	const steerCursor = steerCursors.get(key);
-	const steered = ephemeral
+	let steered = ephemeral
 		? []
 		: collectSteeredUserMessages(
 				context.messages,
 				deps.roundTrips.pendingIds,
 				steerCursor ? Math.max(steerCursor.dispatchedAt, steerCursor.deliveredThrough) : undefined,
 		  );
-	// Set when a steer leads the dead-turn fallback into a fresh dispatch: the
-	// steer shipped as that dispatch's own prompt, so the post-outcome sweep
-	// must stay off (and its stranded-claim re-sweep with it).
+	// Set when a steer ships inside the dead-turn dispatch's prompt (its own
+	// trailing run, or joined with late strands): the post-outcome sweep must
+	// stay off (and its stranded-claim re-sweep with it).
 	let steerLedFresh = false;
 	// Escalated calls answer through bridge_poll_result, not through an agy
 	// turn waiting on the park, so note them before resolving.
@@ -1940,8 +1961,55 @@ async function runTurnDriver(
 	// text-only: image blocks ride driver.run images instead, so both
 	// engines deliver them (ACP native prompt blocks; stream-json staged
 	// files).
-	for (const r of results)
-		deps.roundTrips.resolve(r.toolCallId, r.text, r.isError, r.images);
+	// Steering carrier (issue #38): on ACP a steer that landed while a bridge
+	// park was pending rides that call's still-open HTTP response as extra
+	// content blocks, so the model sees it at its next inference instead of
+	// after the whole turn ends. The last carriable result of the batch
+	// carries; escalated entries settled through the poll registry and dead
+	// turns have no socket to carry on. Needs the record's bound conversation:
+	// on a post-carry failure the held watermark re-offers the steer through
+	// the digest instead of losing it. stream-json keeps late-only delivery.
+	// The carry counts as delivered when the HTTP response is written; a
+	// socket dying right after is not detectable here, and pi's retry-resume
+	// path skips the digest - a steer agy never absorbed is lost in that one
+	// narrow tail. Accepted: verifying absorption would need a protocol
+	// round-trip the bridge does not have.
+	const engine = deps.engine ?? config.engine;
+	const steerText = steered.map((s) => s.text).filter(Boolean).join("\n\n");
+	const steerImages = steered.flatMap((s) => s.images);
+	const willCarrySteer =
+		!ephemeral &&
+		isContinuation &&
+		steered.length > 0 &&
+		engine === "acp" &&
+		Boolean(existing?.conversationId) &&
+		context.messages[context.messages.length - 1]?.role === "user" &&
+		// reentry(), not activeHandle: it is the exact live-turn signal the
+		// continuation branch consults below, so the carry can never ride a
+		// socket the branch is about to declare dead.
+		deps.driver.reentry() !== null;
+	const carrierId = willCarrySteer
+		? [...results].reverse().find((r) => deps.roundTrips.canCarry(r.toolCallId))?.toolCallId
+		: undefined;
+	let steerCarried = false;
+	for (const r of results) {
+		const settled = deps.roundTrips.resolve(
+			r.toolCallId,
+			r.text,
+			r.isError,
+			r.images,
+			r.toolCallId === carrierId ? { text: steerText, images: steerImages } : undefined,
+		);
+		if (r.toolCallId === carrierId) steerCarried = settled;
+	}
+	if (steerCarried) {
+		// Same accounting as an accepted late run: the cursor must claim the
+		// steer or the next park of the chain would carry it again.
+		const cursor = steerCursors.get(key);
+		if (cursor) cursor.deliveredThrough = steered[steered.length - 1].index + 1;
+		deps.log?.("steer-carried", { callId: carrierId, count: steered.length }, "info");
+		steered = [];
+	}
 
 	// Late delivery: a toolResult whose park already failed (the abort/timeout
 	// path failed the park while the pi tool kept running). The work is done,
@@ -2086,7 +2154,6 @@ async function runTurnDriver(
 		// message is answered rather than dropped or left to the digest window.
 		// The sweep below must not re-deliver what that dispatch just shipped.
 		const steerCanLead = steered.length > 0 && Boolean(existing?.conversationId);
-		if (isContinuation && late.length === 0 && steerCanLead) steerLedFresh = true;
 		if (isContinuation && late.length === 0 && !steerCanLead) {
 			if (escalatedNames.length === 0) {
 				deps.log?.("turn-error", { reason: "tool-result-no-active-turn" }, "warn");
@@ -2129,6 +2196,25 @@ async function runTurnDriver(
 		const run = extractTrailingUserRun(context.messages, watermark, boundaryTrusted);
 		const userPrompt = run.prompt;
 		const images = run.images;
+		// Set only when the steer actually ships inside THIS dispatch: a
+		// trailing user run carries it (own prompt or images, or joined with
+		// late strands by the late-delivery framing). Image-only runs ship with
+		// prompt null, so the run counts by images too. Every collected steer
+		// must sit inside the run - a steer stranded before runStart (watermark
+		// trim, untrusted-boundary fallback) would be lost when the settle
+		// advances the watermark past it, so the sweep stays its deliverer and
+		// the in-run steer duplicates instead (one duplicate beats a loss).
+		// Gating on the run, not on late.length, keeps the sweep off when
+		// stranded results ship beside the steer, and keeps it on for
+		// late-only synthetic dispatches where the sweep is the steer's only
+		// delivery window.
+		if (
+			isContinuation &&
+			steerCanLead &&
+			(run.prompt !== null || run.images.length > 0) &&
+			steered[0].index >= run.runStart
+		)
+			steerLedFresh = true;
 		// Resume pass (issue #8): pi's retry dropped the failed attempt from the
 		// projected context, so the transcript ends in a toolResult or assistant
 		// message and there is no user prompt, no pending park, and nothing
@@ -2177,7 +2263,6 @@ async function runTurnDriver(
 		// Post-compaction handoff / compactionResume always ships the digest
 		// once even if config.digest is false, because the old agy conversation
 		// was rotated and the fresh conversation has no prior history.
-		const engine = deps.engine ?? config.engine;
 		// A joined run can outgrow the stream-json silent-drop cap on its own
 		// (issue #24): the digest budget used to absorb these bytes. Truncate
 		// oldest-first, keeping the newest run members; synthetic resume
@@ -2217,8 +2302,10 @@ async function runTurnDriver(
 		// everything up to here is the prompt the turn carries, so mid-park
 		// steers must land strictly after this index. Synthetic prompts (late
 		// strands, resume, compaction seeding) do NOT open one - their context
-		// may still hold undelivered steers.
-		if (!resume && !compactionResume && late.length === 0) {
+		// may still hold undelivered steers. A steerLedFresh dispatch joins the
+		// steer into its prompt even with strands, so it owns a window too:
+		// the sweep that would normally claim the steer stays off.
+		if ((!resume && !compactionResume && late.length === 0) || steerLedFresh) {
 			steerCursors.set(key, { dispatchedAt: messageCount, deliveredThrough: 0 });
 		}
 		const handoffRuntime = deps.handoffRuntime;

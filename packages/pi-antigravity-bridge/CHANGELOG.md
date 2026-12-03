@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Steering cut-in for the ACP engine (issue #38): a message the user sends while a bridge tool round-trip is parked now reaches the model at the next tool boundary instead of after the whole turn ends. With a bound conversation and a live turn, the steer rides the parked call's still-open MCP HTTP response as extra content blocks — a `[pi]`-framed text block stating it supersedes the pre-park plan, plus image blocks when the steer carries images — so agy reads it as a mid-turn user message, not tool output. The last non-escalated bridge result of the batch carries; escalated, approval and rt entries have no model-facing response body and keep the end-of-turn delivery, as do dead turns, unbound records and the stream-json engine (byte-identical there). The carry counts as delivered when the HTTP response is written; if the turn fails afterwards, the pre-turn record holds and the digest re-offers the steer, so nothing is lost pi-side. Requires a live probe before relying on it in the wild: confirm agy 1.5.22 acts on an appended text block in a tool result (the framing instructs it to answer the steer first).
+
+### Fixed
+
+- A steer (or any trailing user run) over a dead parked turn with stranded escalated results shipped twice: once joined into the redelivery prompt, then again through the post-outcome sweep, because `steerLedFresh` required `late` to be empty before trusting the dispatch. The flag now fires only when the dispatch actually carries every collected steer — trailing-run prompt or images, each steer at or after `runStart` — so a steer joined with stranded results ships once, an image-only steer no longer duplicates (prompt-null runs count by images), and a steer stranded before the run's start stays with the sweep as its deliverer, duplicating the in-run one instead of losing the other. The fresh steering window also opens for such dispatches, since the sweep that used to claim the steer stays off. Pinned by the reworked orphaned-escalation redelivery test (4 requests → 3) and new steering cases.
+
 ## [1.18.0] - 2026-12-02
 
 ### Added

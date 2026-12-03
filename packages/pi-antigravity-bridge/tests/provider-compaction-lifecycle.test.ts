@@ -1233,11 +1233,14 @@ test.each(["stream-json", "acp"] as const)(`[%s] orphaned escalation redelivers 
 			),
 			);
 		assert.equal(terminal.type, "done");
-		// Both dispatches are side trips into the conversation where the
-		// escalated question was asked; the fresh binding must survive.
-		assert.equal(requests.length, 4);
+		// One side trip into the conversation where the escalated question was
+		// asked: the strand and the user run ship together in one prompt, and
+		// the sweep must not repeat the user text the dispatch already carried.
+		assert.equal(requests.length, 3);
 		assert.equal(requests[2]?.conversationId, "conv-old");
-		assert.equal(requests[3]?.conversationId, "conv-old");
+		const redeliveryPrompt = requests[2]?.prompt ?? "";
+		assert.match(redeliveryPrompt, /Late tool delivery/);
+		assert.equal((redeliveryPrompt.match(/now do the next step/g) ?? []).length, 1);
 		assert.equal(store.get(key)?.conversationId, "conv-fresh");
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
