@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- The shared-quota notice was never detected as a quota exhaustion (issue #39, thanks to @hectormr206 for the report and the fix diagnosis): its prefix word before "quota reached" is hyphenated ("Third-party"), which the detection pattern's `[a-z]+` word class could not match, so the ACP turn settled as a normal reply with no errorMessage and provider failover / model fallback chains never fired — the session kept answering with the notice until the reset. The optional prefix word now allows internal hyphens (`[a-z][a-z-]*`) while staying letter-initial, so a leading dash still cannot open it; the start anchor, the 400-character cap and the retryable errorMessage classification are unchanged, pinned by seven new cases in the quota-notice tests.
+
 ## [1.19.0] - 2026-12-02
 
 ### Added

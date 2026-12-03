@@ -16,6 +16,9 @@ import { detectQuotaNotice, quotaErrorMessage } from "../src/quota-notice.js";
 const ISSUE_NOTICE =
 	"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 153h38m14s";
 
+const THIRD_PARTY_NOTICE =
+	"⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 40h2m16s.";
+
 function errorOf(errorMessage: string): AssistantMessage {
 	return { stopReason: "error", errorMessage } as AssistantMessage;
 }
@@ -49,6 +52,44 @@ test("detectQuotaNotice: long answer mentioning quota does not match", () => {
 
 test("detectQuotaNotice: mid-sentence quota mention does not match", () => {
 	assert.equal(detectQuotaNotice("The quota resets every week; here is how to check it."), undefined);
+});
+
+test("detectQuotaNotice: hyphenated third-party notice from issue #39", () => {
+	const notice = detectQuotaNotice(THIRD_PARTY_NOTICE);
+	assert.ok(notice);
+	assert.equal(notice.resetsIn, "40h2m16s");
+});
+
+test("detectQuotaNotice: hyphenated prefix without reset clause", () => {
+	const notice = detectQuotaNotice("Third-party quota reached.");
+	assert.ok(notice);
+	assert.equal(notice.resetsIn, undefined);
+});
+
+test("detectQuotaNotice: uppercase hyphenated prefix, no emoji", () => {
+	assert.ok(detectQuotaNotice("THIRD-PARTY QUOTA EXHAUSTED"));
+});
+
+test("detectQuotaNotice: hyphenated word mid-sentence does not match", () => {
+	assert.equal(detectQuotaNotice("The third-party quota resets every week; here is how to check it."), undefined);
+});
+
+test("detectQuotaNotice: hyphen cannot open the prefix word", () => {
+	assert.equal(detectQuotaNotice("-- quota reached"), undefined);
+});
+
+test("detectQuotaNotice: long third-party answer stays rejected", () => {
+	const body = `${"Third-party quota discussion. ".repeat(30)}⚠ Third-party quota reached. Resets in 40h2m16s`;
+	assert.equal(detectQuotaNotice(body), undefined);
+});
+
+test("quotaErrorMessage: third-party notice stays retryable and unechoed", () => {
+	const notice = detectQuotaNotice(THIRD_PARTY_NOTICE);
+	assert.ok(notice);
+	const message = quotaErrorMessage(notice);
+	assert.equal(isRetryableAssistantError(errorOf(message)), true);
+	assert.match(message, /40h2m16s/);
+	assert.equal(message.includes("Third-party"), false);
 });
 
 test("detectQuotaNotice: empty response", () => {

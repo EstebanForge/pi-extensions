@@ -17,8 +17,10 @@ export interface QuotaNotice {
 
 // Anchored at the start and length-capped so only a notice-shaped
 // (near-)whole response reclassifies; a long answer that merely discusses
-// quota must never match.
-const NOTICE_PATTERN = /^\s*(?:⚠\s*)?(?:[a-z]+\s+)?quota\s+(?:reached|exhausted|exceeded|limit reached)/i;
+// quota must never match. The optional prefix word may be hyphenated
+// ("Third-party quota reached", issue #39) but stays letter-initial, so a
+// leading dash cannot open it.
+const NOTICE_PATTERN = /^\s*(?:⚠\s*)?(?:[a-z][a-z-]*\s+)?quota\s+(?:reached|exhausted|exceeded|limit reached)/i;
 const RESET_PATTERN = /resets?\s+in\s+((?:\d+h)?(?:\d+m)?(?:\d+s))/i;
 const NOTICE_MAX_CHARS = 400;
 
