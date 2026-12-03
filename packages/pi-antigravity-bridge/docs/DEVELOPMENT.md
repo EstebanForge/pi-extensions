@@ -49,6 +49,14 @@ AGY_ACP_LIVE=1 npx tsx scripts/smoke-acp-bridge.mjs
 # deferred tool mid-round-trip, and the next pi toolUse executes it.
 AGY_ACP_LIVE=1 npx tsx scripts/smoke-deferred-mcp.mjs
 
+# Live smoke for the #38 steering carrier: a real pi session parks a bridge
+# round-trip on a slow MCP tool, a steering message enters mid-park via
+# session.steer(), and the parked HTTP response resolves with the steer as
+# extra content blocks. The reply must name BOTH the tool result's marker
+# and the steer's word; the daily log must show steer-carried and no
+# steered-redelivery-turn (exactly once).
+AGY_ACP_LIVE=1 npx tsx scripts/smoke-steering.mjs
+
 # Live smoke for image prompts on the ACP engine: builds a 64x64 two-tone PNG
 # in-process and asserts the model identifies both halves through the full
 # driver stack.

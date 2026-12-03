@@ -45,7 +45,7 @@ Stack: **TypeScript / Node.js (ESNext / ES2022, ESM module)** targeting Node.js 
 | Build (typecheck) | `npm run build` |
 | In-pi smoke | `npm run smoke:pi` |
 | Live stream-json smoke | `AGY_LIVE=1 node --experimental-strip-types scripts/smoke-stream-json.mjs` (spends quota) |
-| Live ACP smokes (bridge e2e, image, deferred-MCP #34) | `AGY_ACP_LIVE=1 npx tsx scripts/smoke-acp-bridge.mjs` / `smoke-acp-image.mjs` / `smoke-deferred-mcp.mjs` |
+| Live ACP smokes (bridge e2e, image, deferred-MCP #34, steering #38) | `AGY_ACP_LIVE=1 npx tsx scripts/smoke-acp-bridge.mjs` / `smoke-acp-image.mjs` / `smoke-deferred-mcp.mjs` / `smoke-steering.mjs` |
 | Live parity (both engines) | `AGY_ACP_LIVE=1 npx tsx scripts/parity-live.mjs` (7 scenarios × 2 engines) |
 
 ## CODING STANDARDS
