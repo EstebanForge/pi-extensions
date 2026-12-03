@@ -2854,32 +2854,56 @@ async function runTurnDriver(
 		(isContinuation && !digestDispatched && !ephemeral && deps.handoffRuntime?.mode.get(key) === "sync");
 	if (syncContract && !ephemeral) {
 		try {
-			const settleSync =
-				syncTurn ??
-				(() => {
-					const recon = new AcpHistorySync(context.messages, existing, {
+			const recon = syncTurn
+				? undefined
+				: new AcpHistorySync(context.messages, existing, {
 						continuation: isContinuation,
 						isBacklogShape: isBacklogUserShape,
 					});
+			// Only a moved prefix (context-hook rewrite mid-park) means the old
+			// conversation can no longer match the transcript. A steered
+			// continuation (new-user-during-turn) is NOT divergence: the steering
+			// carrier already delivered the steer into this conversation, so the
+			// terminal checkpoint stays correct and warm continuation survives.
+			const divergedContinuation = recon !== undefined && recon.plan.reason === "changed-inflight-prefix";
+			let settleSync: AcpHistorySync;
+			let result: { settled: "terminal" } | { settled: "invalidated"; reason: string };
+			if (divergedContinuation) {
+				// The transcript diverged while the turn was parked (for example,
+				// a context-paging extension trimmed older turns before the
+				// continuation). This continuation still ran on the old ACP
+				// conversation, so stamping a terminal checkpoint for the trimmed
+				// transcript would pin subsequent turns to that stale conversation.
+				// Invalidate instead so the next user turn rebuilds fresh.
+				recon.invalidate(recon.plan.reason);
+				const convId = outcome.conversationId ?? existing?.conversationId ?? null;
+				if (convId) recon.adoptBinding(convId);
+				settleSync = recon;
+				result = { settled: "invalidated", reason: recon.plan.reason };
+			} else {
+				if (recon) {
 					recon.bound(key);
 					recon.dispatching();
-					return recon;
-				})();
-			const result = settleSync.finish(
-				{
-					// A late-start failure leaves the steer undelivered: a terminal
-					// checkpoint would claim it. Invalidate so the next turn re-plans
-					// and the rebuild re-ships the steer as the newest user entry.
-					ok: outcome.status === "OK" && !lateStartFailed,
-					conversationId: outcome.conversationId ?? null,
-					aborted: outcome.aborted,
-					promptAttempted: outcome.promptAttempted,
-					promptTerminal: outcome.promptTerminal,
-				},
-				blocks.partial,
-				context.messages,
-				existing?.conversationId,
-			);
+					settleSync = recon;
+				} else {
+					settleSync = syncTurn!;
+				}
+				result = settleSync.finish(
+					{
+						// A late-start failure leaves the steer undelivered: a terminal
+						// checkpoint would claim it. Invalidate so the next turn re-plans
+						// and the rebuild re-ships the steer as the newest user entry.
+						ok: outcome.status === "OK" && !lateStartFailed,
+						conversationId: outcome.conversationId ?? null,
+						aborted: outcome.aborted,
+						promptAttempted: outcome.promptAttempted,
+						promptTerminal: outcome.promptTerminal,
+					},
+					blocks.partial,
+					context.messages,
+					existing?.conversationId,
+				);
+			}
 			deps.log?.(
 				"sync-settle",
 				{
