@@ -11,7 +11,7 @@
  * deterministic compiler, mandatory mechanical import removal, per-chunk
  * abridging with a content-addressed cache, and first-parent merge rendering.
  */
-import type { ExtensionAPI, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ThemeColor, UsageRecord } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { StringEnum } from "./string-enum.js";
 import type { Model } from "@earendil-works/pi-ai/compat";
@@ -228,7 +228,7 @@ async function abridge(
 	model: unknown,
 	modelId: string,
 	signal: AbortSignal | undefined,
-): Promise<{ result: CompileResult; chunks: number; cached: boolean }> {
+): Promise<{ result: CompileResult; chunks: number; cached: boolean; usage: UsageRecord[] }> {
 	const chunkTexts = sizeOk(diff) ? [diff] : splitForChunking(diff);
 	if (chunkTexts.length > MAX_CHUNKS) {
 		throw new Error(
@@ -237,6 +237,7 @@ async function abridge(
 	}
 	const parts: CompileResult[] = [];
 	let allCached = true;
+	const subagentUsage: UsageRecord[] = [];
 	for (const chunk of chunkTexts) {
 		const key = chunkCacheKey(modelId, chunk);
 		const hit = readCache(key);
@@ -253,16 +254,21 @@ async function abridge(
 			totalLines: lines.length,
 			model: model as Model<any> | undefined,
 			signal,
+			onUsage: (record) => subagentUsage.push(record),
 		});
 		const compiled = compilePlan(chunk, plan);
 		writeCache(key, compiled);
 		parts.push(compiled);
 	}
 	const result = parts.length === 1 ? parts[0]! : mergeResults(parts);
-	return { result, chunks: chunkTexts.length, cached: allCached };
+	return { result, chunks: chunkTexts.length, cached: allCached, usage: subagentUsage };
 }
 
 export default function (pi: ExtensionAPI) {
+	// pi < 1.8.0 lacks appendUsage; skip accounting rather than fail the tool.
+	const recordUsage = (record: UsageRecord) => {
+		if (typeof pi.appendUsage === "function") pi.appendUsage(record);
+	};
 	// Inline chat renderer: the reading diff is shown as its own entry in the
 	// chat stream (not collapsed inside the tool block). Custom entries are
 	// display-only and do NOT enter LLM context, so the tool's `content` (which
@@ -454,6 +460,7 @@ export default function (pi: ExtensionAPI) {
 				compiled = out.result;
 				chunks = out.chunks;
 				cached = out.cached;
+				for (const record of out.usage) recordUsage(record);
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
 				if (signal?.aborted) {
@@ -554,6 +561,7 @@ export default function (pi: ExtensionAPI) {
 					return { empty: true };
 				}
 				const out = await abridge(diff, process.cwd(), ctx.model, modelId, ctx.signal);
+			for (const record of out.usage) recordUsage(record);
 				pi.appendEntry<MeatEntryData>("meat-reading-diff", {
 					summary: out.result.summary || "(no summary)",
 					manifest: manifestLine(out.result),

@@ -16,8 +16,9 @@ import {
 	createAgentSession,
 	SessionManager,
 	type ToolDefinition,
+	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-import type { Model } from "@earendil-works/pi-ai/compat";
+import type { Model, Usage } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 
 import { compilePlan, type Submission, type LineRange, type LineReplacement, type LineFold } from "./compiler.js";
@@ -39,6 +40,8 @@ export interface AbridgeOptions {
 	model: Model<any> | undefined;
 	thinkingLevel?: ThinkingLevel;
 	signal?: AbortSignal;
+	/** Receives the child's total usage before disposal, so the parent's cost stats can count it. */
+	onUsage?: (record: UsageRecord) => void;
 }
 
 /** Normalize a model-emitted range to {start,end}, tolerating [s,e] tuples. */
@@ -51,6 +54,50 @@ function asRange(r: { start: number; end: number } | [number, number]): LineRang
  * if the sub-agent finishes without submitting a valid plan, times out, or if no
  * model/auth is configured.
  */
+function addUsage(total: Usage, add: Usage): void {
+	total.input += add.input;
+	total.output += add.output;
+	total.cacheRead += add.cacheRead;
+	total.cacheWrite += add.cacheWrite;
+	if (add.reasoning !== undefined) total.reasoning = (total.reasoning ?? 0) + add.reasoning;
+	total.totalTokens += add.totalTokens;
+	total.cost.input += add.cost.input;
+	total.cost.output += add.cost.output;
+	total.cost.cacheRead += add.cost.cacheRead;
+	total.cost.cacheWrite += add.cost.cacheWrite;
+	total.cost.total += add.cost.total;
+	if (add.cost.totalFromProvider !== undefined) total.cost.totalFromProvider = add.cost.totalFromProvider;
+}
+
+function collectUsageRecord(session: { sessionManager: { getBranch(): unknown[] } }): UsageRecord | null {
+	const total: Usage = {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+	let lastAssistant: { provider: string; model: string; responseModel?: string } | null = null;
+	for (const entry of session.sessionManager.getBranch()) {
+		const e = entry as { type: string; message?: { role: string; provider: string; model: string; responseModel?: string; usage?: Usage }; usage?: Usage };
+		if (e.type === "message" && e.message?.role === "assistant" && e.message.usage) {
+			addUsage(total, e.message.usage);
+			lastAssistant = e.message;
+		} else if (e.type === "usage" && e.usage) {
+			addUsage(total, e.usage);
+		}
+	}
+	if (!lastAssistant) return null;
+	return {
+		kind: "subagent",
+		provider: lastAssistant.provider,
+		model: lastAssistant.responseModel ?? lastAssistant.model,
+		usage: total,
+		note: "meat",
+	};
+}
+
 export async function abridgeViaSubagent(opts: AbridgeOptions): Promise<Submission> {
 	const { cwd, rawDiff, numberedDiff, totalLines, model, thinkingLevel, signal } = opts;
 
@@ -206,6 +253,11 @@ export async function abridgeViaSubagent(opts: AbridgeOptions): Promise<Submissi
 		if (timeoutHandle) clearTimeout(timeoutHandle);
 		unsubscribe();
 		if (signal) signal.removeEventListener("abort", onAbort);
+		// Failed and aborted runs still burned tokens; collect before dispose.
+		if (opts.onUsage) {
+			const record = collectUsageRecord(session);
+			if (record) opts.onUsage(record);
+		}
 		session.dispose();
 	}
 

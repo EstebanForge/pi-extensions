@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Sub-agent token usage now lands in the parent session's cost stats.** The child runs in its own in-memory session, so its tokens were invisible to the footer. `pi.appendUsage()` (pi 1.8.0) records the child's summed usage (all assistant turns plus explicit usage entries) under `kind: "subagent"`; hosts older than 1.8.0 skip accounting silently. The `pi-coding-agent` peer floor rises to `^1.8.0` accordingly.
+
 ## 1.0.4 — 2026-11-20
 
 ### Fixed
