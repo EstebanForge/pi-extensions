@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Auth-state detection with zero credential reads: agy's logged-out and expired-session failures used to surface as raw driver error text with no actionable guidance. A new auth-state module classifies the evidenced auth error wording in driver/spawn error strings and start-anchored notice text a settled turn may carry (same conservative shape as the quota notice: start anchor, 400-character cap), and reclassifies both into a fixed actionable errorMessage ("run `agy acp --login`") that pi-ai classifies as fail-fast — no retry loop, no provider failover, and the raw upstream text is never echoed, so copy drift cannot poison the classification. The module also watches the five known agy credential files by stat metadata only (size/mtime/inode, never a content read, keeping credentials inside the official runtime per Antigravity ToS §6), and session startup now emits a soft once-per-process hint when no credential marker exists anywhere — hedged, because keyring-only logins may legitimately leave none; on agy 1.5.22 the live marker is ~/.config/antigravity/credential-user-scope. Pinned by tests/auth-state.test.ts (10 cases, including the fail-fast classification asserted against pi-ai's real isRetryableAssistantError).
+
 ## [1.19.1] - 2026-12-03
 
 ### Fixed

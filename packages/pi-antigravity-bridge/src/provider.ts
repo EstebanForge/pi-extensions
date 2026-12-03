@@ -43,6 +43,7 @@ import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
 import { SessionStore } from "./sessions.js";
 import { detectQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
+import { authErrorMessage, detectAuthNotice, isAuthErrorMessage } from "./auth-state.js";
 import { redactText } from "./redact.js";
 import { loadConfig } from "./config.js";
 import { GATE_MARKER, mapNativeToShadow, stripMarkerFields } from "./approval-gate.js";
@@ -2398,7 +2399,7 @@ async function runTurnDriver(
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
 				deps.log?.("turn-error", { reason: "dispatch-failed", error: msg }, "error");
-				finalize(stream, blocks, "error", err instanceof OutboundFrameBudgetError ? msg : `agy failed to start: ${msg}`);
+				finalize(stream, blocks, "error", err instanceof OutboundFrameBudgetError ? msg : isAuthErrorMessage(msg) ? authErrorMessage() : `agy failed to start: ${msg}`);
 				return;
 			}
 		}
@@ -2605,7 +2606,7 @@ async function runTurnDriver(
 				// callId and stay consumed, as before).
 				for (const l of late) if (l.callId) deps.roundTrips.unclaim(l.callId);
 				deps.log?.("turn-error", { reason: "driver-start-failed", error: msg }, "error");
-				finalize(stream, blocks, "error", `agy failed to start: ${msg}`);
+				finalize(stream, blocks, "error", isAuthErrorMessage(msg) ? authErrorMessage() : `agy failed to start: ${msg}`);
 				return;
 			}
 		}
@@ -2742,6 +2743,13 @@ async function runTurnDriver(
 		if (quota) {
 			deps.log?.("turn-error", { reason: "quota-exhausted", resetsIn: quota.resetsIn ?? null }, "error");
 			finalize(stream, blocks, "error", quotaErrorMessage(quota));
+			return;
+		}
+		// Same strand as the quota notice: agy can settle a logged-out account
+		// as notice text with end_turn instead of a driver error.
+		if (detectAuthNotice(outcome.response)) {
+			deps.log?.("turn-error", { reason: "auth-expired" }, "error");
+			finalize(stream, blocks, "error", authErrorMessage());
 			return;
 		}
 	}
@@ -2942,7 +2950,7 @@ async function runTurnDriver(
 		return;
 	}
 	if (outcome.status === "ERROR") {
-		finalize(stream, blocks, "error", outcome.error ?? "agy turn failed");
+		finalize(stream, blocks, "error", (outcome.error && isAuthErrorMessage(outcome.error)) ? authErrorMessage() : outcome.error ?? "agy turn failed");
 		return;
 	}
 	if (blocks.textIdx === null && outcome.response) {

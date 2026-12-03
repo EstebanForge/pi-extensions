@@ -51,6 +51,7 @@ import {
 	type NativeDisplayEvent,
 } from "../src/provider.js";
 import { handoffToast } from "../src/handoff-toast.js";
+import { hasAntigravityAuthMetadata } from "../src/auth-state.js";
 import { collectNativeFileOps } from "../src/native-fileops.js";
 import { preemptParkedTurnForCompaction } from "../src/compaction-preempt.js";
 import { PollRunFolder, type PollRunData } from "../src/poll-fold.js";
@@ -251,6 +252,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let agySetupOffer: (() => Promise<void>) | null = null;
 	let agyMissingWarned = false;
 	let agyVersionWarned = false;
+	let agyAuthHintWarned = false;
 	let agyVersionMessage = "";
 	// Two turn engines behind one contract: `agy acp` (default for new
 	// installs) and the stream-json `agy` CLI
@@ -920,6 +922,15 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				return;
 			}
 			const rawCheck = await checkAgyCliVersion(binary);
+			// Soft, once-per-process login hint: newer agy keeps tokens in the OS
+			// credential store, so marker-file absence is a hint, not proof.
+			if (!agyAuthHintWarned && !hasAntigravityAuthMetadata()) {
+				agyAuthHintWarned = true;
+				const authHint = "No Antigravity credentials found on this machine. Run `agy acp --login` before selecting an antigravity model (a keyring-only login may leave no credential files, in which case ignore this).";
+				fileLog.log("auth-metadata", { found: false }, "warn");
+				if (ctx.mode === "tui") ctx.ui.notify(authHint, "warning");
+				else console.error(`[antigravity-bridge] ${authHint}`);
+			}
 			const floor = selectedEngine === "acp" ? MIN_AGY_ACP_VERSION : MIN_AGY_VERSION;
 			const check = agyVersionVerdict(rawCheck.raw, floor);
 			if (check.status !== "unsupported") return;
