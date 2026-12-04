@@ -120,7 +120,8 @@ async function defaultSpawnRaw(
 	capBytes: number,
 ): Promise<string> {
 	return new Promise<string>((resolve, reject) => {
-		const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+		// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
+		const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
 		let out = "";
 		let settled = false;
 		const done = (fn: () => void) => {

@@ -105,7 +105,8 @@ export function checkAgyCliVersion(binary: string = "agy"): Promise<AgyVersionCh
 		};
 		let proc: ReturnType<typeof spawn>;
 		try {
-			proc = spawn(binary, ["--version"], { stdio: ["ignore", "pipe", "ignore"], shell: false });
+			// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
+			proc = spawn(binary, ["--version"], { stdio: ["ignore", "pipe", "ignore"], shell: false, windowsHide: true });
 		} catch {
 			finish({ status: "unavailable", raw: "" });
 			return;
@@ -236,6 +237,7 @@ export function probeGeminiDirFlag(binary: string = "agy", opts: ProbeGeminiDirO
 			proc = spawn(binary, ["--gemini_dir", tmp, "--version"], {
 				stdio: ["ignore", "pipe", "pipe"],
 				shell: false,
+				windowsHide: true,
 				env: opts.env ? { ...process.env, ...opts.env } : process.env,
 			});
 		} catch {

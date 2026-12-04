@@ -252,6 +252,8 @@ async function runAgyProcess(o: {
 				stdio: ["ignore", "pipe", "pipe"],
 				shell: false,
 				detached: true,
+				// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
+				windowsHide: true,
 			});
 			proc.stdout?.setEncoding("utf8");
 			proc.stderr?.setEncoding("utf8");

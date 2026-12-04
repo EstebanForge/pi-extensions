@@ -38,6 +38,8 @@ export function createExecGitOps(): GitOps {
 				cwd,
 				encoding: "utf-8",
 				stdio: ["ignore", "pipe", "ignore"],
+				// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
+				windowsHide: true,
 			});
 		} catch {
 			return null;

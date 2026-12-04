@@ -144,6 +144,8 @@ export async function spawnAgyRaw(
 			const proc = spawn(binary, args, {
 				stdio: ["ignore", "pipe", "ignore"],
 				shell: false,
+				// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
+				windowsHide: true,
 			});
 			proc.stdout?.setEncoding("utf8");
 			let out = "";

@@ -288,7 +288,8 @@ function candidateFromResolve(): string | null {
 /** Candidate from `npm root -g`. */
 function candidateFromNpmGlobal(): string | null {
 	try {
-		const root = execSync("npm root -g", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+		// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
+		const root = execSync("npm root -g", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
 		return path.join(root, PACKAGE_NAME);
 	} catch {
 		return null;

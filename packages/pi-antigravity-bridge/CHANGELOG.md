@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Child process spawns on Windows no longer flash a visible `conhost` console window when running under console-less hosts such as `pi-web` (issue #42, thanks to @JsonSong89 for the report and diagnosis): added `windowsHide: true` to all remaining `spawn`, `execSync`, and `execFileSync` calls across [models.ts](src/models.ts), [agy-version.ts](src/agy-version.ts), [tasks.ts](src/tasks.ts), [ask-tool.ts](src/ask-tool.ts), [patch-cleanup.ts](src/patch-cleanup.ts), [diff-render.ts](src/diff-render.ts), and [extensions/index.ts](extensions/index.ts), pinned by a contract test in [tests/windows-hide.test.ts](tests/windows-hide.test.ts).
+
 ## [1.20.0] - 2026-12-03
 
 ### Fixed
