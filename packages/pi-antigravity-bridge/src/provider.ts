@@ -42,8 +42,8 @@ import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
 import { SessionStore } from "./sessions.js";
-import { detectQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
-import { authErrorMessage, detectAuthNotice, isAuthErrorMessage } from "./auth-state.js";
+import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
+import { authErrorMessage, detectAuthNotice, detectStrictAuthNotice, isAuthErrorMessage } from "./auth-state.js";
 import { redactText } from "./redact.js";
 import { DEFAULT_ACP_DIGEST_MAX_CHARS, loadConfig } from "./config.js";
 import { GATE_MARKER, mapNativeToShadow, stripMarkerFields } from "./approval-gate.js";
@@ -2630,8 +2630,11 @@ async function runTurnDriver(
 	// the cumulative task dir never re-reports older turns' logs.
 	const turnStartMs = Date.now();
 	let nativeBackgroundSeen = false;
-	// Issue #16 guard: quota reclassification applies to text-only turns only.
+	// Issue #16 guard: after thought/tool activity only the strict agy notice
+	// signature reclassifies, checked against the text emitted after the last
+	// non-text activity (tailText); text-only turns keep the loose detection.
 	let sawToolOrThought = false;
+	let tailText = "";
 	const feats: ActivityFeatures = {
 		replay: deps.replay,
 		nativeActive: deps.nativeActive,
@@ -2649,7 +2652,12 @@ async function runTurnDriver(
 		for (;;) {
 			const activity = await h.next();
 			if (!activity) break;
-			if (activity.type !== "text" && activity.type !== "usage") sawToolOrThought = true;
+			if (activity.type === "text") {
+				tailText += activity.delta;
+			} else if (activity.type !== "usage") {
+				sawToolOrThought = true;
+				tailText = "";
+			}
 			if (consumeActivity(stream, blocks, activity, diffCtx, cwd, feats) === "parked") return "parked";
 		}
 	};
@@ -2740,18 +2748,31 @@ async function runTurnDriver(
 	}
 	// Issue #16: agy streams the account quota notice as agent text and ends
 	// the turn OK; settle it as a retryable error so provider failover fires.
-	// Text-only turns only, and the binding is untouched below: the
-	// conversation itself is healthy, unlike the silentDrop signature above.
-	if (outcome.status === "OK" && !outcome.aborted && !sawToolOrThought) {
-		const quota = detectQuotaNotice(outcome.response);
+	// Loose detection on text-only turns, strict signature after thought/tool
+	// activity; the full response backs up tailText when a stray activity
+	// wiped it. Accepted limit: a notice preceded by prose on the same
+	// post-activity text run leaves the start anchor unmet and stays a reply
+	// (scanning for the signature anywhere would reclassify real quota
+	// prose). The binding is untouched below: the conversation itself is
+	// healthy, unlike the silentDrop signature above.
+	if (outcome.status === "OK" && !outcome.aborted) {
+		const quota = sawToolOrThought
+			? detectStrictQuotaNotice(tailText) || detectStrictQuotaNotice(outcome.response)
+			: detectQuotaNotice(outcome.response);
 		if (quota) {
 			deps.log?.("turn-error", { reason: "quota-exhausted", resetsIn: quota.resetsIn ?? null }, "error");
 			finalize(stream, blocks, "error", quotaErrorMessage(quota));
 			return;
 		}
 		// Same strand as the quota notice: agy can settle a logged-out account
-		// as notice text with end_turn instead of a driver error.
-		if (detectAuthNotice(outcome.response)) {
+		// as notice text with end_turn instead of a driver error. Post-activity
+		// detection adds a vendor-marker gate (work reports legitimately start
+		// with the same phrases); auth settles fail-fast (login is a human
+		// action, no failover).
+		const auth = sawToolOrThought
+			? detectStrictAuthNotice(tailText) || detectStrictAuthNotice(outcome.response)
+			: detectAuthNotice(outcome.response);
+		if (auth) {
 			deps.log?.("turn-error", { reason: "auth-expired" }, "error");
 			finalize(stream, blocks, "error", authErrorMessage());
 			return;

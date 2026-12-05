@@ -98,6 +98,16 @@ export function detectAuthNotice(response: string): boolean {
 	return AUTH_NOTICE_PATTERN.test(trimmed);
 }
 
+// Post-activity second gate: short work reports start with the same phrases
+// ("The token expired, so I refreshed it"), and evidenced notices name the
+// vendor or its login command.
+const AUTH_NOTICE_MARKER = /\b(?:agy|antigravity)\b/i;
+
+/** Strict variant for turns that ran tools or thinking: the shape gate plus a vendor reference. */
+export function detectStrictAuthNotice(response: string): boolean {
+	return detectAuthNotice(response) && AUTH_NOTICE_MARKER.test(response);
+}
+
 /** Retryability-relevant pi errorMessage for a detected auth failure. */
 export function authErrorMessage(): string {
 	return "Antigravity login missing or expired. Run `agy acp --login` in a terminal, then retry this turn.";

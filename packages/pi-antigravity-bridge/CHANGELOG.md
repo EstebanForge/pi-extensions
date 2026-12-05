@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- agy's quota and auth notices no longer settle as successful replies when the turn also ran thinking or tool calls (issue #43, reported and first patched by @hectormr206): the settle-path guard previously applied to text-only turns only, so a subagent with thinking enabled received `⚠ Individual quota reached. ... Resets in 3h41m42s.` as its final answer and pi provider failover never fired. After thought/tool activity, detection now reclassifies a start-anchored notice (<= 400 chars) emitted after the last non-text activity: quota requires the agy signature ("upgrade your subscription to increase your limits"; Individual and Third-party copies) and settles retryable for failover, while auth additionally requires a vendor reference ("agy" or "Antigravity", because work reports legitimately start with the same auth phrases) and settles fail-fast like all auth errors (login is a human action: no retry loop, no failover); the full settled response backs up the post-activity text when a later activity wiped it. Loose notices after activity, answers that merely discuss quota/auth wording, and the session binding keep their previous behavior ([src/quota-notice.ts](src/quota-notice.ts), [src/auth-state.ts](src/auth-state.ts), [src/provider.ts](src/provider.ts)).
+
 ## [1.20.1] - 2026-12-04
 
 ### Fixed

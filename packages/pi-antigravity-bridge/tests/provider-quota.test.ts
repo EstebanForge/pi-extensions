@@ -123,6 +123,14 @@ function assertRetryable(terminal: Terminal): void {
 	assert.equal(isRetryableAssistantError(message), true);
 }
 
+// Auth errors are deliberately fail-fast: login is a human action, so no
+// retry loop and no provider failover (see auth-state.test.ts).
+function assertFastFail(terminal: Terminal): void {
+	assert.equal(terminal.type, "error");
+	const message = { stopReason: "error", errorMessage: terminal.message } as AssistantMessage;
+	assert.equal(isRetryableAssistantError(message), false);
+}
+
 test("quota notice settles as a retryable error with the reset interval", async () => {
 	const h = harness([{ outcome: QUOTA_OUTCOME }]);
 	try {
@@ -167,8 +175,17 @@ test("a normal OK reply still settles as done", async () => {
 	}
 });
 
-test("notice text after thinking activity is not reclassified", async () => {
-	const h = harness([{ outcome: QUOTA_OUTCOME, activities: [{ type: "thought", tokens: 12 }] }]);
+const LOOSE_NOTICE = "Daily quota reached for this model. Try again tomorrow.";
+const THIRD_PARTY = "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 40h2m16s.";
+const S1_NOTICE = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h41m42s.";
+const TOOL_ACTIVITIES: DriverActivity[] = [
+	{ type: "tool_start", name: "view_file", args: { file_path: "/tmp/x" } },
+	{ type: "tool_done", name: "view_file", args: { file_path: "/tmp/x" }, output: "x" },
+];
+const AUTH_NOTICE = "⚠ Authentication required. Please run `agy acp --login` and retry.";
+
+test("S3: loose notice after thinking activity is not reclassified", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: LOOSE_NOTICE }, activities: [{ type: "thought", tokens: 12 }] }]);
 	try {
 		assert.equal((await runTurn(h, "hello")).type, "done");
 	} finally {
@@ -176,8 +193,172 @@ test("notice text after thinking activity is not reclassified", async () => {
 	}
 });
 
-test("notice text after a tool activity is not reclassified", async () => {
-	const h = harness([{ outcome: QUOTA_OUTCOME, activities: [{ type: "tool_start", name: "view_file", args: { file_path: "/tmp/x" } }] }]);
+test("S3: loose notice after a tool activity is not reclassified", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: LOOSE_NOTICE }, activities: [{ type: "tool_start", name: "view_file", args: { file_path: "/tmp/x" } }] }]);
+	try {
+		assert.equal((await runTurn(h, "hello")).type, "done");
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("S1: Individual notice after thought activity is a retryable error keeping the reset", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: S1_NOTICE }, activities: [{ type: "thought", tokens: 12 }] }]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertRetryable(t);
+		assert.match(t.message ?? "", /3h41m42s/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("S1: Individual notice after tool activity is a retryable error keeping the reset", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: S1_NOTICE }, activities: TOOL_ACTIVITIES }]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertRetryable(t);
+		assert.match(t.message ?? "", /3h41m42s/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("S2: Third-party notice after tool activity is retryable", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: THIRD_PARTY }, activities: TOOL_ACTIVITIES }]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertRetryable(t);
+		assert.match(t.message ?? "", /40h2m16s/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("S2: notice emitted as text after the last tool activity is detected despite earlier text", async () => {
+	const response = `Let me check that file.${S1_NOTICE}`;
+	const h = harness([
+		{
+			outcome: { ...QUOTA_OUTCOME, response },
+			activities: [
+				{ type: "text", delta: "Let me check that file." },
+				...TOOL_ACTIVITIES,
+				{ type: "text", delta: "⚠ Individual quota reached. " },
+				{ type: "text", delta: "Please upgrade your subscription to increase your limits. Resets in 3h41m42s." },
+			],
+		},
+	]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertRetryable(t);
+		assert.match(t.message ?? "", /3h41m42s/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("S3: a normal answer after tool activity stays done", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: "The file contains x." }, activities: [...TOOL_ACTIVITIES, { type: "text", delta: "The file contains x." }] }]);
+	try {
+		assert.equal((await runTurn(h, "hello")).type, "done");
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("notice as text followed by a stray tool activity falls back to the full response", async () => {
+	const h = harness([
+		{
+			outcome: { ...QUOTA_OUTCOME, response: S1_NOTICE },
+			activities: [{ type: "text", delta: S1_NOTICE }, { type: "tool_done", name: "view_file", args: { file_path: "/tmp/x" }, output: "x" }],
+		},
+	]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertRetryable(t);
+		assert.match(t.message ?? "", /3h41m42s/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("usage activity does not reset the post-activity text", async () => {
+	const response = `Finished the edits.${S1_NOTICE}`;
+	const h = harness([
+		{
+			outcome: { ...QUOTA_OUTCOME, response },
+			activities: [
+				{ type: "tool_done", name: "view_file", args: { file_path: "/tmp/x" }, output: "x" },
+				{ type: "text", delta: S1_NOTICE },
+				{ type: "usage", usage: { total_tokens: 42 } },
+			],
+		},
+	]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertRetryable(t);
+		assert.match(t.message ?? "", /3h41m42s/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("auth notice on a text-only turn settles as a fail-fast error", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: AUTH_NOTICE } }]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertFastFail(t);
+		assert.match(t.message ?? "", /agy acp --login/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("auth notice after thinking activity settles as a fail-fast error", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: AUTH_NOTICE }, activities: [{ type: "thought", tokens: 12 }] }]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertFastFail(t);
+		assert.match(t.message ?? "", /agy acp --login/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("auth notice after tool activity settles as a fail-fast error", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: AUTH_NOTICE }, activities: TOOL_ACTIVITIES }]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertFastFail(t);
+		assert.match(t.message ?? "", /agy acp --login/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("an answer that merely mentions auth errors after tool activity stays done", async () => {
+	const response = "I hit an authentication required error mid-task, retried once, and the job completed.";
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response }, activities: [...TOOL_ACTIVITIES, { type: "text", delta: response }] }]);
+	try {
+		assert.equal((await runTurn(h, "hello")).type, "done");
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("a work report starting with token expired after tool activity stays done", async () => {
+	const response = "The token expired, so I refreshed it and reran the tests.";
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response }, activities: [...TOOL_ACTIVITIES, { type: "text", delta: response }] }]);
+	try {
+		assert.equal((await runTurn(h, "hello")).type, "done");
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("a work report starting with authentication required after tools stays done", async () => {
+	const response = "Authentication required for that endpoint; I added middleware.";
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response }, activities: [...TOOL_ACTIVITIES, { type: "text", delta: response }] }]);
 	try {
 		assert.equal((await runTurn(h, "hello")).type, "done");
 	} finally {

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { detectQuotaNotice, quotaErrorMessage } from "../src/quota-notice.js";
+import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "../src/quota-notice.js";
 
 const ISSUE_NOTICE =
 	"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 153h38m14s";
@@ -115,4 +115,15 @@ test("quotaErrorMessage: omits the reset clause when absent", () => {
 	const message = quotaErrorMessage(notice);
 	assert.equal(isRetryableAssistantError(errorOf(message)), true);
 	assert.equal(message.includes("resets in"), false);
+});
+
+test("detectStrictQuotaNotice: both known agy copies match", () => {
+	assert.equal(detectStrictQuotaNotice(ISSUE_NOTICE)?.resetsIn, "153h38m14s");
+	assert.equal(detectStrictQuotaNotice(THIRD_PARTY_NOTICE)?.resetsIn, "40h2m16s");
+});
+
+test("detectStrictQuotaNotice: loose notice, long and mid-sentence texts do not match", () => {
+	assert.equal(detectStrictQuotaNotice("Daily quota reached for this model. Try again tomorrow."), undefined);
+	assert.equal(detectStrictQuotaNotice(`The API said: ${ISSUE_NOTICE}`), undefined);
+	assert.equal(detectStrictQuotaNotice(`${ISSUE_NOTICE} ${"x".repeat(400)}`), undefined);
 });
