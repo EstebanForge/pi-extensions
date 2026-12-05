@@ -37,7 +37,7 @@ export interface SyncInput {
 
 export type SyncFinishResult = { settled: "terminal" } | { settled: "invalidated"; reason: string };
 
-const HISTORY_URI = "urn:pi-bridge:history:v1";
+export const HISTORY_URI = "urn:pi-bridge:history:v1";
 const FRAME_MARGIN_BYTES = 2048;
 // The engine ACCEPTS outbound frames past ~3.8MiB but silently truncates
 // the resource there (probe-acp-frame 2026-11-24: "truncated at 4002908

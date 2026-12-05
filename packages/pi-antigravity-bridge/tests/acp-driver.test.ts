@@ -790,6 +790,43 @@ describe("acp/driver timers", () => {
 		run.cleanup();
 	});
 
+	test("sync replay sends the live request ahead of the history resource", async () => {
+		const history = "synthetic history\n".repeat(35_000);
+		const uri = "urn:pi-bridge:history:v1";
+		const text = "Reply with exactly ORDER-TEST-7PW6-K2.";
+		const run = await tracked("happy", { prompt: text, contextBlock: { uri, title: "history", text: history } });
+		try {
+			assert.equal((await run.handle.outcome).status, "OK");
+			const request = sentRequests(run._logPath).find((r) => r.method === "session/prompt") as {
+				params: { prompt: Array<Record<string, unknown>> };
+			};
+			assert.deepEqual(request.params.prompt.map((block) => block.type), ["text", "resource"]);
+			assert.deepEqual(request.params.prompt[0], { type: "text", text });
+			assert.deepEqual(request.params.prompt[1], {
+				type: "resource",
+				resource: { uri, mimeType: "text/markdown", text: history },
+			});
+		} finally {
+			run.cleanup();
+		}
+	});
+
+	test("digest context blocks keep the question after the resource", async () => {
+		const run = await tracked("happy", {
+			prompt: "Reply with exactly DIGEST-ORDER-1.",
+			contextBlock: { uri: "urn:pi-bridge:context-digest/3", title: "digest", text: "digest body" },
+		});
+		try {
+			assert.equal((await run.handle.outcome).status, "OK");
+			const request = sentRequests(run._logPath).find((r) => r.method === "session/prompt") as {
+				params: { prompt: Array<Record<string, unknown>> };
+			};
+			assert.deepEqual(request.params.prompt.map((block) => block.type), ["resource", "text"]);
+		} finally {
+			run.cleanup();
+		}
+	});
+
 	test("run-6 shapes: diff from the pending tool_call lands on tool_done", async () => {
 		// Supersede quirk: the completed update arrives under a different id
 		// with no diff; the diff captured at tool_start must still ride.

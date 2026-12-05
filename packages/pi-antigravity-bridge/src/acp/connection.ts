@@ -16,6 +16,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { frameCarriesUsage } from "./events.js";
+import { HISTORY_URI } from "./history-sync.js";
 import type { AgyUsage } from "../driver-types.js";
 import { redactText } from "../redact.js";
 import { JsonRpcResponseError, JsonRpcSession, JsonRpcTimeoutError } from "./jsonrpc.js";
@@ -386,13 +387,19 @@ export class AcpConnection {
 		images: Array<{ data: string; mimeType: string }> = [],
 		contextBlock?: { uri: string; text: string },
 	): Promise<{ stopReason: string; usage?: AgyUsage }> {
-		// Block order: images, then the embedded-context resource (pi-side
-		// digest), then the text question last (it refers to everything before
+		// Two block orders. Sync replays ship up to megabytes of framed history
+		// as the embedded resource; a trailing request after it was received by
+		// the engine but lost by the model (issue #44), so the request goes
+		// first for history replays. Everything else (digest resources, plain
+		// prompts) keeps the question last (it refers to everything before
 		// it). Shapes per the ACP v1 content-block schema; embeddedContext is
 		// advertised in promptCapabilities (verified run 5).
+		const requestFirst = contextBlock?.uri === HISTORY_URI;
+		const requestBlock: Record<string, unknown> = { type: "text", text };
 		const blocks: Array<Record<string, unknown>> = [
 			...images.map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType })),
 		];
+		if (requestFirst) blocks.push(requestBlock);
 		if (contextBlock) {
 			blocks.push({
 				type: "resource",
@@ -403,7 +410,7 @@ export class AcpConnection {
 				},
 			});
 		}
-		blocks.push({ type: "text", text });
+		if (!requestFirst) blocks.push(requestBlock);
 		const result = (await this.request("session/prompt", {
 			sessionId,
 			prompt: blocks,
