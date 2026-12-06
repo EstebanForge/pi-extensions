@@ -180,6 +180,118 @@ test("a growing log never settles on liveness-unknown alone; cap catches it", as
 	assert.match(wakes[0]!, /gave up|stopped watching/);
 });
 
+test("a finished sync-command log present at poll 1 never wakes; the settled twin still lands", async () => {
+	const clock = makeClock();
+	const wakes: string[] = [];
+	const settles: Array<{ outcome: string; taskIds: number[] }> = [];
+	const scanner: Scanner = async () => [task({ active: false, livenessKnown: true, bytes: 100, modifiedMs: 0 })];
+	const watch = armBackgroundWatch({
+		...makeOpts(clock, scanner, (c) => wakes.push(c)),
+		onSettle: (r) => settles.push(r),
+	});
+	for (let i = 0; i < 12 && !watch.stopped; i++) {
+		await clock.sleep(5_000);
+	}
+	await tick();
+	assert.equal(watch.stopped, true);
+	assert.equal(wakes.length, 0);
+	assert.deepEqual(settles, [{ outcome: "settled", taskIds: [] }]);
+});
+
+test("mixed turn: the finished sync log is skipped, the live background task still wakes", async () => {
+	const clock = makeClock();
+	const wakes: string[] = [];
+	const settles: Array<{ outcome: string; taskIds: number[] }> = [];
+	let polls = 0;
+	const scanner: Scanner = async () => {
+		polls += 1;
+		return [
+			task({ id: 2, active: false, livenessKnown: true, bytes: 100, modifiedMs: 0 }),
+			task({ id: 3, logPath: "/brain/conv/.system_generated/tasks/task-3.log", active: polls <= 6, bytes: 50, modifiedMs: 1_000 }),
+		];
+	};
+	const watch = armBackgroundWatch({
+		...makeOpts(clock, scanner, (c) => wakes.push(c)),
+		onSettle: (r) => settles.push(r),
+	});
+	for (let i = 0; i < 40 && !watch.stopped; i++) {
+		await clock.sleep(5_000);
+	}
+	await tick();
+	assert.equal(watch.stopped, true);
+	assert.equal(wakes.length, 1);
+	assert.match(wakes[0]!, /task-3/);
+	assert.doesNotMatch(wakes[0]!, /task-2/);
+	assert.deepEqual(settles, [{ outcome: "settled", taskIds: [3] }]);
+});
+
+test("a poll-1 finished log that grows later re-enters the watch and wakes", async () => {
+	const clock = makeClock();
+	const wakes: string[] = [];
+	let polls = 0;
+	// The virtual clock interleaves driver and watcher sleeps, so polls land
+	// at t=0/15s/30s; growth at poll 2 is the first poll inside the 30s
+	// quiet window (real runtime polls every 5s).
+	const scanner: Scanner = async () => {
+		polls += 1;
+		return [task({ active: false, livenessKnown: true, bytes: polls <= 1 ? 100 : 200, modifiedMs: 0 })];
+	};
+	const watch = armBackgroundWatch(makeOpts(clock, scanner, (c) => wakes.push(c)));
+	for (let i = 0; i < 40 && !watch.stopped; i++) {
+		await clock.sleep(5_000);
+	}
+	await tick();
+	assert.equal(watch.stopped, true);
+	assert.equal(wakes.length, 1);
+	assert.match(wakes[0]!, /task-2/);
+});
+
+test("a watch whose task vanishes before settle still lands the settled twin at the cap", async () => {
+	const clock = makeClock();
+	const wakes: string[] = [];
+	const settles: Array<{ outcome: string; taskIds: number[] }> = [];
+	let polls = 0;
+	const scanner: Scanner = async () => {
+		polls += 1;
+		return polls <= 2 ? [task({ id: 4, active: true, bytes: 10, modifiedMs: 0 })] : [];
+	};
+	const watch = armBackgroundWatch({
+		...makeOpts(clock, scanner, (c) => wakes.push(c)),
+		capMs: 60_000,
+		onSettle: (r) => settles.push(r),
+	});
+	for (let i = 0; i < 40 && !watch.stopped; i++) {
+		await clock.sleep(5_000);
+	}
+	await tick();
+	assert.equal(watch.stopped, true);
+	assert.equal(wakes.length, 0);
+	assert.deepEqual(settles, [{ outcome: "gaveup", taskIds: [] }]);
+});
+
+test("a one-poll lsof outage on a baselined finished log does not resurrect a wake", async () => {
+	const clock = makeClock();
+	const wakes: string[] = [];
+	const settles: Array<{ outcome: string; taskIds: number[] }> = [];
+	let polls = 0;
+	const scanner: Scanner = async () => {
+		polls += 1;
+		return [task({ active: false, livenessKnown: polls !== 2, bytes: 100, modifiedMs: 0 })];
+	};
+	const watch = armBackgroundWatch({
+		...makeOpts(clock, scanner, (c) => wakes.push(c)),
+		capMs: 45_000,
+		onSettle: (r) => settles.push(r),
+	});
+	for (let i = 0; i < 40 && !watch.stopped; i++) {
+		await clock.sleep(5_000);
+	}
+	await tick();
+	assert.equal(watch.stopped, true);
+	assert.equal(wakes.length, 0);
+	assert.deepEqual(settles, [{ outcome: "gaveup", taskIds: [] }]);
+});
+
 test("rearmPlansFromEntries plans only armed-without-settled records", () => {
 	const plans = rearmPlansFromEntries([
 		{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "c1", turnStartMs: 10, armedAt: 100 } },

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Synchronous `run_command` calls no longer trigger spurious `agy-background-task` wakes 30s after their turn ends, and `/reload`/`/resume` no longer re-sweep their historical task logs (issue #46, reported and first patched by @shiyang07ca): the agy schema forces a positive `WaitMsBeforeAsync` onto foreground runs, so every sync command armed the watcher, and a log already idle with a known `lsof` reading at poll 1 is finished work from a turn that has since ended. The watcher now baselines poll-1 idle liveness-known logs and skips them until their (bytes, mtime) key changes — later growth re-enters the wake path, a one-poll lsof outage drops the skip and fails toward waking, and mixed turns keep waking for genuinely active tasks. The silent-settle path and the empty-view finish path now persist the settled twin entry with empty `taskIds`, so reload recovery can never re-arm those watches. Trade-off: a background task that completes during a `/reload` now stays silent, because the re-armed watcher sees an already-idle log it cannot distinguish from a finished sync command; tasks still running at reload wake as before ([src/background-watch.ts](src/background-watch.ts), [tests/background-watch.test.ts](tests/background-watch.test.ts)).
+
 ## [1.21.0] - 2026-12-05
 
 ### Added

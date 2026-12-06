@@ -11,8 +11,9 @@
 //   says "no writer observed", never "finished".
 // - Task-log tails are arbitrary process output and ride the wake at
 //   user-role authority: always wrapped in the shared untrusted banner.
-// - A watch that never saw any task log settles silently (spurious arming),
-//   so a foreground-shaped call can never produce a noise wake.
+// - A watch that never saw watchable work (no log, or logs already idle with
+//   a known liveness reading at poll 1) settles silently, so foreground-shaped
+//   calls and sync run_command logs can never produce a noise wake.
 
 import type { AgyTask } from "./tasks.js";
 import { UNTRUSTED_BANNER } from "@estebanforge/pi-ask-shared";
@@ -99,6 +100,14 @@ export function armBackgroundWatch(opts: BackgroundWatchOptions): BackgroundWatc
 
 	const loop = async (): Promise<void> => {
 		const tracked = new Map<number, TrackedTask>();
+		// Poll-1 baseline: a log already idle with a known liveness reading
+		// finished while its turn still ran (sync run_command is forced to a
+		// positive WaitMsBeforeAsync), so it is not watchable background work.
+		// Skipped until its (bytes, modifiedMs) key changes; a lsof outage or
+		// new activity drops the skip and fails toward waking.
+		const baseline = new Map<number, string>();
+		const keyOf = (t: AgyTask): string => `${t.bytes}:${t.modifiedMs}`;
+		let firstPoll = true;
 		let everSeen = false;
 		while (!stopped) {
 			if (now() - startedAt >= capMs) {
@@ -112,7 +121,15 @@ export function armBackgroundWatch(opts: BackgroundWatchOptions): BackgroundWatc
 				opts.log?.("background-watch-scan-error", { conversationId: opts.conversationId, error: err instanceof Error ? err.message : String(err) }, "warn");
 				tasks = [];
 			}
-			const current = tasks.filter((t) => t.modifiedMs >= opts.turnStartMs);
+			if (firstPoll) {
+				for (const t of tasks) {
+					if (t.modifiedMs >= opts.turnStartMs && t.livenessKnown && !t.active) baseline.set(t.id, keyOf(t));
+				}
+				firstPoll = false;
+			}
+			const current = tasks.filter(
+				(t) => t.modifiedMs >= opts.turnStartMs && !(t.livenessKnown && !t.active && baseline.get(t.id) === keyOf(t)),
+			);
 			if (current.length > 0) everSeen = true;
 			const seen = new Set<number>();
 			for (const t of current) {
@@ -129,8 +146,10 @@ export function armBackgroundWatch(opts: BackgroundWatchOptions): BackgroundWatc
 			}
 			if (!everSeen) {
 				if (now() - startedAt >= quietMs) {
-					// Spurious arm: the flagged call left no task log (foreground or
-					// instant completion). Silent stop, no wake.
+					// Spurious arm: no watchable log (foreground-shaped call, or a sync
+					// command already finished at poll 1). Silent stop, no wake; the
+					// settled twin still lands so reload never re-arms this watch.
+					opts.onSettle?.({ outcome: "settled", taskIds: [] });
 					opts.log?.("background-watch-spurious", { conversationId: opts.conversationId }, "info");
 					stopped = true;
 					return;
@@ -160,7 +179,12 @@ export function armBackgroundWatch(opts: BackgroundWatchOptions): BackgroundWatc
 			}
 			views.push({ id: t.task.id, logPath: t.task.logPath, tailText });
 		}
-		if (views.length === 0) return;
+		if (views.length === 0) {
+			// Nothing wakeable left (vanished logs, empty tracking): persist the
+			// settled twin anyway so reload recovery never re-arms this watch.
+			opts.onSettle?.({ outcome, taskIds: [] });
+			return;
+		}
 		const elapsedS = Math.round((now() - startedAt) / 1000);
 		opts.onSettle?.({ outcome, taskIds: views.map((v) => v.id) });
 		opts.log?.("background-watch-wake", { conversationId: opts.conversationId, outcome, tasks: views.map((v) => v.id), elapsedS }, "info");
