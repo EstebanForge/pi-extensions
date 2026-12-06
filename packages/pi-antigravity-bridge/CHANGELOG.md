@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Lean agent codemode bodies no longer invent a callable tool surface (issue #48, reported and first patched by @choisunwoo715-alt): the hard-coded paragraph named the seven pi builtins plus "every extension tool" as script-callable, which fails the moment pi's active set differs — under `codemode.mode: "only"` a script calling an inactive name dies with `TypeError: tools.ls does not exist`, and each failed script costs a full extra inference over growing context. `leanAgentBody` now embeds the bridge catalog's codemode description verbatim (pi builds it where the active tool set is known, so it is the only truthful surface) plus one behavioral line: batch steps into one script, compute and filter inside it, return only what the answer needs. Without a description the fallback teaches the script grammar and the ALL_TOOLS/searchTools/describeTool discovery path and still names no tools. Trade-off: the static description carries no per-tool call shapes, so a guessed argument can still cost one pi-side describeTool lookup or a failed script where pi's full per-request description would have prevented it ([src/lean-agent.ts](src/lean-agent.ts), [tests/lean-agent.test.ts](tests/lean-agent.test.ts)).
+
 ## [1.21.1] - 2026-12-06
 
 ### Fixed

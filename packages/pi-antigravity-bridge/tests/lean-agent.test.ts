@@ -39,17 +39,40 @@ describe("lean-agent body", () => {
 		assert.doesNotMatch(body, /tools\.read/);
 	});
 
-	test("codemode catalog: teaches the script path instead of direct calls", () => {
-		const body = leanAgentBody({ tools: [{ name: "codemode" }, { name: "builtin_mcp_probe" }] });
+	test("codemode catalog: pi's own description rides verbatim, no invented tool list", () => {
+		const body = leanAgentBody({
+			tools: [
+				{
+					name: "codemode",
+					description: "PI-CODEMODE-DESCRIPTION\n\nNested tools: `tools.example(args)` resolves to a string.",
+				},
+				{ name: "builtin_mcp_probe" },
+			],
+		});
 		assert.match(body, /ToolName "codemode"/);
 		assert.match(body, /"code"/);
-		assert.match(body, /tools\.read/);
-		assert.match(body, /ALL_TOOLS/);
-		assert.match(body, /searchTools/);
-		// No direct list when the defaults are not bridged.
+		assert.match(body, /PI-CODEMODE-DESCRIPTION/);
+		assert.match(body, /`tools\.example\(args\)` resolves to a string\./);
+		// The body must not invent a callable surface (issue #48): only pi's
+		// own description names the tools a script may call.
+		assert.doesNotMatch(body, /tools\.read/);
+		assert.match(body, /return only what the answer needs/);
 		assert.doesNotMatch(body, /Direct pi tools/);
 		assert.match(body, /bridge_tool_info/);
 		assert.match(body, /bridge_poll_result/);
+	});
+
+	test("codemode without description: fallback keeps discovery pointers, still no tool list", () => {
+		const body = leanAgentBody({ tools: [{ name: "codemode" }, { name: "builtin_mcp_probe" }] });
+		assert.match(body, /ToolName "codemode"/);
+		assert.match(body, /tools\.<name>\(args\)/);
+		assert.match(body, /ALL_TOOLS/);
+		assert.match(body, /searchTools/);
+		assert.match(body, /describeTool/);
+		assert.match(body, /return only what the answer needs/);
+		assert.doesNotMatch(body, /tools\.read/);
+		assert.doesNotMatch(body, /tools\.bash/);
+		assert.doesNotMatch(body, /Direct pi tools/);
 	});
 
 	test("empty catalog: pair-only body still teaches the protocol", () => {

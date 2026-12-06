@@ -47,9 +47,17 @@ export function leanAgentBody({ tools }: { tools: ReadonlyArray<LeanAgentTool> }
 		parts.push(`Direct pi tools, call by ToolName with their arguments: ${direct.join(", ")}.`);
 	}
 	if (available.has("codemode")) {
-		parts.push(
-			'All pi tool work runs through ToolName "codemode": Arguments {"code": "<JavaScript source>"}. Scripts run pi-side as the body of an async function: top-level await and return work; call pi tools as tools.<name>(args) (tools.read, tools.bash, tools.edit, tools.write, tools.grep, tools.find, tools.ls, plus every extension tool); ALL_TOOLS lists every callable tool and searchTools("<query>") ranks them. Batch related steps into one script instead of many calls.',
-		);
+		// pi's codemode description is the only truthful script surface (issue
+		// #48): it is built where the active tool set is known, so the body
+		// must not invent a callable-tool list the scripts cannot resolve.
+		parts.push('All pi tool work runs through ToolName "codemode": Arguments {"code": "<JavaScript source>"}.');
+		const cm = tools.find((t) => t.name === "codemode");
+		if (cm?.description) parts.push(cm.description);
+		else
+			parts.push(
+				'Scripts run pi-side as the body of an async function: top-level await and return work; call pi tools as tools.<name>(args). ALL_TOOLS lists every callable tool, searchTools("<query>") ranks them, and describeTool("<name>") shows a call shape before you use it.',
+			);
+		parts.push("Batch related steps into one script; compute and filter inside the script and return only what the answer needs.");
 	}
 	parts.push(
 		'Other pi tools (extensions) are not advertised by name: call ToolName "bridge_tool_info" with Arguments {"names":["*"]} to list them, or {"names":["<tool>"]} for one tool\'s schema, then run the tool by its ToolName.',
