@@ -196,3 +196,25 @@ test("SessionStore: a malformed sync field drops the field but keeps the entry",
 	const raw = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, { sync?: { invalidReason?: string } }>;
 	assert.equal(raw.s1?.sync?.invalidReason, "invalid-sync-state");
 });
+
+test("SessionStore: system prompt hash + update count survive a reload (issue #45)", async () => {
+	const p = tmpStorePath();
+	const store = new SessionStore(p);
+	store.set("s1", { conversationId: "conv-1", lastStepIdx: 0, systemPromptHash: "cafe".repeat(16), systemPromptUpdates: 3 });
+	assert.deepEqual(store.get("s1"), { conversationId: "conv-1", lastStepIdx: 0, lastMessageCount: 0, systemPromptHash: "cafe".repeat(16), systemPromptUpdates: 3 });
+	await store.flush();
+	const reloaded = new SessionStore(p);
+	assert.equal(reloaded.get("s1")?.systemPromptHash, "cafe".repeat(16));
+	assert.equal(reloaded.get("s1")?.systemPromptUpdates, 3);
+});
+
+test("SessionStore: malformed system prompt fields drop, the entry stays", () => {
+	const p = tmpStorePath();
+	fs.writeFileSync(p, JSON.stringify({
+		badHash: { conversationId: "c1", lastStepIdx: 0, systemPromptHash: 42, systemPromptUpdates: "many" },
+		good: { conversationId: "c2", lastStepIdx: 0 },
+	}));
+	const store = new SessionStore(p);
+	assert.deepEqual(store.get("badHash"), { conversationId: "c1", lastStepIdx: 0, lastMessageCount: 0 });
+	assert.ok(store.get("good"));
+});

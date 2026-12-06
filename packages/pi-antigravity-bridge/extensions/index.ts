@@ -2037,7 +2037,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					const next = saveConfig({ systemPrompt: val === "on" });
 					ui?.notify(
 						next.systemPrompt
-							? "system-prompt on. pi's system prompt (incl. global and project AGENTS.md) is prepended to the first prompt of each new agy conversation. Existing conversations keep the version they started with."
+							? "system-prompt on. pi's system prompt (incl. global and project AGENTS.md) is prepended to the first prompt of each new agy conversation; on ACP a mid-session prompt change ships one update block to the bound conversation. stream-json conversations keep the version they started with (the staged agent file is per process)."
 							: "system-prompt off. agy runs on its own system prompt; pi instructions and AGENTS.md files are not sent.",
 						"info",
 					);
@@ -2190,7 +2190,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "system-prompt",
 			label: "System prompt",
 			description:
-				"Prepend pi's system prompt (incl. AGENTS.md files) to the first prompt of each new agy conversation.",
+				"Prepend pi's system prompt (incl. AGENTS.md files) to new agy conversations; on ACP, mid-session changes ship as update blocks.",
 			currentValue: config.systemPrompt ? "on" : "off",
 			values: ["on", "off"],
 		},

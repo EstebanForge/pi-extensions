@@ -31,6 +31,7 @@ import {
 	type TranscriptContext,
 	type Usage,
 } from "@earendil-works/pi-ai";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { Api } from "@earendil-works/pi-ai";
 import type { DriverActivity, TurnDriver, TurnHandle } from "./driver-types.js";
@@ -41,7 +42,7 @@ import { mapAgyToolToNative } from "./native-tools.js";
 import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
-import { SessionStore } from "./sessions.js";
+import { SessionStore, type AgySession } from "./sessions.js";
 import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
 import { authErrorMessage, detectAuthNotice, detectStrictAuthNotice, isAuthErrorMessage } from "./auth-state.js";
 import { redactText } from "./redact.js";
@@ -89,6 +90,11 @@ export function _resetObservationalMemoryWarnedForTesting(): void {
  *  staging (one dir per body) keeps sibling conversations from overwriting
  *  each other's files. */
 const stagedAgentByConversation = new Map<string, string>();
+// Update-cap churn warns once per session key (a warn toasts in the pi UI).
+// Never cleared: a compaction rotation keeps the same key, so a second churn
+// episode in the rotated conversation stays silent (the first warn already
+// told the user the prompt is churning).
+const sysCapWarned = new Set<string>();
 
 /** Per-session mid-park steering cursor: the context length the current turn
  *  was dispatched with, and the transcript index past the last steer actually
@@ -237,11 +243,72 @@ export const DIGEST_PREAMBLE =
 // machine-level or project-level instructions. agy has no system-prompt flag
 // (verified against `agy --help`), so the only delivery path is the prompt
 // text. We prepend it as a delimited block on the FIRST prompt of a fresh
-// conversation only: agy keeps its own history, the block stays byte-identical
-// afterwards, and agy's server-side prompt cache keeps hitting.
+// conversation; on ACP a bound conversation whose prompt CHANGED mid-session
+// (plan-mode switches, context-hook rewrites, issue #45) ships one update
+// block, hashed on the session record so each change delivers exactly once.
+// agy history is append-only, so the update leaves the server-side prompt
+// cache prefix intact; stream-json keeps the fresh-only gate (its delivery is
+// a staged agent file fixed per process, and an inline block risks the
+// ~25KB silent drop).
 
 export const SYSTEM_PROMPT_PREAMBLE =
 	"[The following is the system prompt of the pi session that spawned this conversation: operating instructions plus project context (AGENTS.md files). Apply it for this whole conversation.]";
+
+export const SYSTEM_PROMPT_UPDATE_PREAMBLE =
+	"[The pi session's system prompt has changed. The block below supersedes every earlier pi system prompt block in this conversation: replace all previously stated pi operating instructions and project context with the block below and apply it from now on.]";
+
+/** Update-block ceiling per conversation. Guards a prompt that changes every
+ *  turn (timestamp lines, memory-injecting extensions): each update costs N
+ *  tokens of permanent context until compaction rotates the conversation, so
+ *  past the cap the conversation stays stale (the pre-#45 behavior) and the
+ *  churn warns once. */
+export const SYS_PROMPT_UPDATE_CAP = 8;
+
+export interface SysPromptPlanInput {
+	/** config.systemPrompt. */
+	enabled: boolean;
+	/** Updates ride prompt text: ACP only. */
+	engineIsAcp: boolean;
+	/** getCurrentSystemPrompt() for this turn; undefined = none. */
+	current: string | undefined;
+	/** A conversation is already bound to this session. */
+	bound: boolean;
+	storedHash: string | undefined;
+	storedUpdates: number | undefined;
+	/** Plain user-prompt dispatch (late strands, resume seeds and other
+	 *  synthetic prompts defer the update to the next plain turn). */
+	plain: boolean;
+}
+
+export interface SysPromptPlan {
+	ship: "fresh" | "update" | null;
+	capped: boolean;
+	/** Values to write on a delivered (settled OK / parked) turn; a null ship
+	 *  preserves the stored values, a legacy record adopts the baseline. */
+	claimHash: string | undefined;
+	claimUpdates: number | undefined;
+}
+
+export const hashSysPrompt = (sys: string): string => createHash("sha256").update(sys).digest("hex");
+
+/** Pure mid-session system-prompt decision table (issue #45). The digest and
+ *  sync paths both call this per turn; the claims land only on delivery
+ *  proof (settle OK / park), so a failed update turn re-ships next turn. */
+export function planSystemPrompt(i: SysPromptPlanInput, cap: number = SYS_PROMPT_UPDATE_CAP): SysPromptPlan {
+	const preserved: SysPromptPlan = { ship: null, capped: false, claimHash: i.storedHash, claimUpdates: i.storedUpdates };
+	if (!i.enabled || !i.current) return preserved;
+	const hash = hashSysPrompt(i.current);
+	if (!i.bound) return { ship: "fresh", capped: false, claimHash: hash, claimUpdates: 0 };
+	if (!i.engineIsAcp) return preserved;
+	// Record predates the field: adopt the current prompt as the baseline
+	// (at most one missed change from before the upgrade) instead of
+	// re-shipping the block to every existing conversation at once.
+	if (i.storedHash === undefined) return { ship: null, capped: false, claimHash: hash, claimUpdates: 0 };
+	if (hash === i.storedHash) return preserved;
+	if (!i.plain) return preserved;
+	if ((i.storedUpdates ?? 0) >= cap) return { ship: null, capped: true, claimHash: i.storedHash, claimUpdates: i.storedUpdates };
+	return { ship: "update", capped: false, claimHash: hash, claimUpdates: (i.storedUpdates ?? 0) + 1 };
+}
 
 export const SYSTEM_PROMPT_END = "[END SYSTEM PROMPT]";
 
@@ -278,15 +345,16 @@ export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; lean?: boolean },
+	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; lean?: boolean; sysPromptUpdate?: boolean },
 ): string {
 	const parts: string[] = [];
 	if (systemPrompt) {
+		const preamble = options?.sysPromptUpdate ? SYSTEM_PROMPT_UPDATE_PREAMBLE : SYSTEM_PROMPT_PREAMBLE;
 		const notes = toolNotes(options);
 		parts.push(
 			notes.length > 0
-				? `${SYSTEM_PROMPT_PREAMBLE}\n\n${systemPrompt}\n\n${notes}\n\n${SYSTEM_PROMPT_END}`
-				: `${SYSTEM_PROMPT_PREAMBLE}\n\n${systemPrompt}\n\n${SYSTEM_PROMPT_END}`,
+				? `${preamble}\n\n${systemPrompt}\n\n${notes}\n\n${SYSTEM_PROMPT_END}`
+				: `${preamble}\n\n${systemPrompt}\n\n${SYSTEM_PROMPT_END}`,
 		);
 	}
 	if (digest) {
@@ -2142,6 +2210,22 @@ async function runTurnDriver(
 	// settle (and the park persist) sit outside the fresh-pass block, so the
 	// binding is function-level (the round-1 settle scope trap).
 	let syncTurn: AcpHistorySync | undefined;
+	// The mid-session system-prompt decision for THIS dispatching pass (issue
+	// #45). Set by the sync gate or the digest gate below; read by the settle
+	// and park writes, which claim hash+count only on delivery proof.
+	let sysPlan: SysPromptPlan | undefined;
+	// Record fields for the settle/park writes: plan claims on delivery proof,
+	// otherwise preserve whatever the record holds (store.set replaces the
+	// whole record - dropping the fields would silently reset the baseline
+	// and the update count on turns that never read them, e.g. continuations).
+	const sysRecordFields = (delivered: boolean): Pick<AgySession, "systemPromptHash" | "systemPromptUpdates"> => {
+		const hash = delivered && sysPlan?.claimHash !== undefined ? sysPlan.claimHash : existing?.systemPromptHash;
+		const updates = delivered && sysPlan?.claimUpdates !== undefined ? sysPlan.claimUpdates : existing?.systemPromptUpdates;
+		return {
+			...(hash !== undefined ? { systemPromptHash: hash } : {}),
+			...(updates !== undefined ? { systemPromptUpdates: updates } : {}),
+		};
+	};
 	// Name of the carrier agent staged for THIS turn's fresh conversation, if
 	// any. Recorded into stagedAgentByConversation once the outcome binds the
 	// conversation id, so later gate-closed turns pass the same agent.
@@ -2347,15 +2431,30 @@ async function runTurnDriver(
 			} else if (turn.plan.kind !== "rebuild") {
 				handoffRuntime?.rebuildStreak.delete(key);
 			}
-			const gateOpen = Boolean(config.systemPrompt) && turn.freshConversation;
-			const sys = gateOpen ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
+			// Sync dispatches are always plain (the gate above excludes late,
+			// resume and compaction passes): the update decision is final here.
+			const syncSys = config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
+			sysPlan = planSystemPrompt({
+				enabled: Boolean(config.systemPrompt),
+				engineIsAcp: true,
+				current: syncSys,
+				bound: !turn.freshConversation,
+				storedHash: existing?.systemPromptHash,
+				storedUpdates: existing?.systemPromptUpdates,
+				plain: true,
+			});
+			if (sysPlan.capped && !sysCapWarned.has(key)) {
+				sysCapWarned.add(key);
+				deps.log?.("sysprompt-update-capped", { key, updates: existing?.systemPromptUpdates }, "warn");
+			}
+			const sys = sysPlan.ship === "fresh" || sysPlan.ship === "update" ? syncSys : undefined;
 			const syncImages = [...images, ...late.flatMap((l) => l.images ?? [])];
 			try {
 				// inputFor hard-fails past the outbound frame budget and the
 				// coordinator calls throw on invariants: both must fail the turn
 				// visibly, not surface as an unhandled rejection.
 				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, lean }) + stageImageNote(syncImages),
+					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, lean, sysPromptUpdate: sysPlan.ship === "update" }) + stageImageNote(syncImages),
 					images: syncImages,
 				});
 				turn.bound(key);
@@ -2377,12 +2476,26 @@ async function runTurnDriver(
 						turn.adoptBinding(sessionId);
 						if (!rotationGuardArmed()) {
 							const rec = turn.record();
-							if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId });
+							if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId, ...sysRecordFields(false) });
 						}
 					},
 					onSessionLoadFailed: () => {
 						// session/load died: re-plan as a rebuild and ship the whole
 						// history to a fresh conversation; the gate re-opens there.
+						// The swap prompt is a fresh block into a NEW conversation:
+						// re-plan so the settle claims that decision. Keeping the
+						// bound plan would land the dead binding's update claim on
+						// the new conversation (inflated update count, or a capped
+						// plan pinning the new conversation to the old hash).
+						sysPlan = planSystemPrompt({
+							enabled: Boolean(config.systemPrompt),
+							engineIsAcp: true,
+							current: syncSys,
+							bound: false,
+							storedHash: undefined,
+							storedUpdates: undefined,
+							plain: true,
+						});
 						const fresh = turn.loadFailed({
 							prompt:
 								buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, lean }) +
@@ -2485,20 +2598,36 @@ async function runTurnDriver(
 		// The uri is suffixed per turn so a deduping server cannot serve stale
 		// content on turn 2+.
 		const embeddedDigest = deps.engine === "acp" && digestFinal ? digestFinal : undefined;
-		// G10, fresh conversations only (bound conversations ride agy's own
-		// history; re-sending would bloat every prompt and bust the cache).
-		// stream-json delivery is a staged agent file, NOT prompt text: agy's
-		// stream-json path silently drops any turn past a ~25KB input cap and
-		// the dropped turn leaves the conversation permanently unresponsive
-		// (issue #2, probed 2026-09-30), and the block routinely crossed it.
-		// ACP keeps the inline block (JSON-RPC transport; --agent is a CLI
-		// feature). A user-configured agent always wins: never clobber it.
-		const gateOpen = config.systemPrompt && !existing?.conversationId;
-		const rawSysPrompt = gateOpen ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
-		let sysPrompt = rawSysPrompt;
+		// G10: fresh conversations ship the block; on ACP a bound conversation
+		// whose prompt changed mid-session ships one update block (issue #45).
+		// stream-json stays fresh-only: its delivery is a staged agent file
+		// fixed per process, and an inline block risks the ~25KB silent drop
+		// that leaves a conversation permanently unresponsive (issue #2, probed
+		// 2026-09-30). ACP keeps the inline block (JSON-RPC transport; --agent
+		// is a CLI feature). A user-configured agent always wins: never clobber.
+		const rawSysPrompt = config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
+		if (!syncTurn) {
+			sysPlan = planSystemPrompt({
+				enabled: Boolean(config.systemPrompt),
+				engineIsAcp: deps.engine === "acp",
+				current: rawSysPrompt,
+				bound: Boolean(existing?.conversationId),
+				storedHash: existing?.systemPromptHash,
+				storedUpdates: existing?.systemPromptUpdates,
+				// Late strands, resume seeds and compaction tails are synthetic
+				// prompts: the update waits for the next plain user turn.
+				plain: !resume && !compactionResume && late.length === 0,
+			});
+			if (sysPlan.capped && !sysCapWarned.has(key)) {
+				sysCapWarned.add(key);
+				deps.log?.("sysprompt-update-capped", { key, updates: existing?.systemPromptUpdates }, "warn");
+			}
+		}
+		const shipSys = sysPlan !== undefined && (sysPlan.ship === "fresh" || sysPlan.ship === "update");
+		let sysPrompt = shipSys ? rawSysPrompt : undefined;
 		let agent = config.agent;
 		if (deps.engine !== "acp") {
-			if (rawSysPrompt && !config.agent) {
+			if (sysPrompt && !config.agent) {
 				const stagedBody = [
 					SYSTEM_PROMPT_PREAMBLE,
 					rawSysPrompt,
@@ -2516,14 +2645,14 @@ async function runTurnDriver(
 				}
 				// Staging failed: inline fallback. The silent-drop guard below
 				// keeps the resulting cap failure visible instead of quiet.
-			} else if (rawSysPrompt && config.agent && !warnedUserAgentConflict) {
+			} else if (sysPrompt && config.agent && !warnedUserAgentConflict) {
 				warnedUserAgentConflict = true;
 				deps.log?.(
 					"sysprompt-agent-conflict",
 					{ agent: config.agent, effect: "system prompt ships inline in the prompt (over-cap drop risk)" },
 					"warn",
 				);
-			} else if (!rawSysPrompt && !config.agent && existing?.conversationId) {
+			} else if (!sysPrompt && !config.agent && existing?.conversationId) {
 				// Gate closed (bound conversation): pass the carrier staged for
 				// THIS conversation, if any, so the driver profile never drifts on
 				// "agent" and a respawned process reloads its own instructions.
@@ -2575,8 +2704,14 @@ async function runTurnDriver(
 		const fullPrompt =
 			(late.length > 0 && !freshLate
 				? buildLateResultPrompt(late, deliveredPrompt || undefined)
-				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, lean }) +
-					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : "")) +
+				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, {
+						codemodeOnly: codemodeNote,
+						acpToolsDirect,
+						lean,
+						// Inert unless sysPrompt is set (update ship): the preamble
+						// swap only applies inside a shipped block.
+						sysPromptUpdate: sysPlan?.ship === "update",
+					}) + (freshLate ? `\n\n${buildLateResultPrompt(late)}` : "")) +
 			stageImageNote(runImages);
 		if (!syncTurn) {
 			try {
@@ -2669,8 +2804,10 @@ async function runTurnDriver(
 		// into. Only when no record exists: an unbound run() cannot have
 		// recreated a conversation, so the snapshot id is the real one, and
 		// the staged agent must move with the binding or a stream-json resume
-		// re-runs without its carrier-agent profile.
-		if (!ephemeral && !rotationGuardArmed() && (syncTurn || !existing)) {
+		// re-runs without its carrier-agent profile. A bound ACP turn that
+		// shipped an update block also claims its hash here: the park proves
+		// the prompt reached the conversation (issue #45).
+		if (!ephemeral && !rotationGuardArmed()) {
 			const parkedConv = deps.driver.snapshot().conversationId;
 			if (parkedConv) {
 				if (syncTurn) {
@@ -2679,18 +2816,23 @@ async function runTurnDriver(
 					// as history, so the latch has no second consumer.
 					syncTurn.adoptBinding(parkedConv);
 					const rec = syncTurn.record();
-					if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId });
+					if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId, ...sysRecordFields(true) });
 					if (syncTurn.freshConversation) deps.pendingCompactionHandoff?.delete(key);
-				} else {
+				} else if (!existing) {
 					store.set(key, {
 						conversationId: parkedConv,
 						lastStepIdx: -1,
 						lastMessageCount: nextCount,
 						digestBoundary: nextBoundary,
 						digestSummaryId: settleSummaryId,
+						...sysRecordFields(true),
 					});
 					deps.pendingCompactionHandoff?.delete(key);
 					if (stagedAgentName) stagedAgentByConversation.set(parkedConv, stagedAgentName);
+				} else if (sysPlan?.ship === "update" && parkedConv === existing.conversationId) {
+					// A park proves the prompt reached the conversation: claim the
+					// update so the continuation settle never re-ships it.
+					store.set(key, { ...existing, conversationId: parkedConv, ...sysRecordFields(true) });
 				}
 			}
 		}
@@ -2943,7 +3085,7 @@ async function runTurnDriver(
 			);
 			const record = settleSync.record();
 			if (record.conversationId && !rotationGuardArmed()) {
-				store.set(key, { ...record, conversationId: record.conversationId });
+				store.set(key, { ...record, conversationId: record.conversationId, ...sysRecordFields(outcome.status === "OK" && !outcome.aborted) });
 				// A rebuild shipped the compaction summary as history; the one-shot
 				// latch has no second consumer.
 				if (settleSync.freshConversation) deps.pendingCompactionHandoff?.delete(key);
@@ -2981,6 +3123,7 @@ async function runTurnDriver(
 					lastMessageCount: nextCount,
 					digestBoundary: nextBoundary,
 					digestSummaryId: settleSummaryId,
+					...sysRecordFields(true),
 					// The churn latch must survive digest turns (store.set
 					// replaces the record), or the gate re-opens next turn and
 					// the session alternates rebuild/digest forever.

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- ACP conversations now receive mid-session pi system-prompt changes (issue #45, reported by @sevenc-nanashi with a PoC): extensions that rewrite the system prompt inside one pi session (plan-mode switches, context-hook rewrites) ship exactly one update block to the bound agy conversation instead of being ignored until the next fresh conversation. A sha256 of the last delivered prompt plus an update count ride the session record (`systemPromptHash`/`systemPromptUpdates`), so each change delivers once across restarts; claims land only on delivery proof (settle OK or park), a failed update turn re-ships, late strands/resume seeds defer to the next plain turn, a churning prompt (changes every turn) caps at 8 updates per conversation with a single warn and then stays stale like before, and records written before this feature adopt the current prompt as their baseline instead of re-shipping to every existing session. stream-json keeps the fresh-only gate (its carrier is a staged agent file fixed per process; an inline block risks the ~25KB silent drop) and the `/agy system-prompt` copy now says so ([src/provider.ts](src/provider.ts), [src/sessions.ts](src/sessions.ts), [extensions/index.ts](extensions/index.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts), [tests/provider-sync.test.ts](tests/provider-sync.test.ts), [tests/sessions.test.ts](tests/sessions.test.ts)).
+
 ## [1.20.2] - 2026-12-05
 
 ### Fixed

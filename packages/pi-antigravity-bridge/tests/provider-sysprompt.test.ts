@@ -5,24 +5,31 @@
 // conversation. Pure function: no I/O. Run: npm test
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
-import { normalizeContext, type Api, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import { normalizeContext, type Api, type Message, type Model, type SimpleStreamOptions, type TranscriptContext, type Usage } from "@earendil-works/pi-ai";
 import {
 	ACP_TOOL_NOTE,
 	CODEMODE_NOTE,
+	SYS_PROMPT_UPDATE_CAP,
 	SYSTEM_PROMPT_END,
 	SYSTEM_PROMPT_PREAMBLE,
+	SYSTEM_PROMPT_UPDATE_PREAMBLE,
 	TOOL_PRIORITY_NOTE,
 	ToolRoundTrips,
 	buildFullPrompt,
 	createStreamSimple,
+	planSystemPrompt,
+	rotateSessionOnCompaction,
+	sessionKey,
 } from "../src/provider.js";
 import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.js";
 import { SessionStore } from "../src/sessions.js";
 import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
+import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
 
 const SYS = "You are pi. Follow AGENTS.md.";
 
@@ -429,4 +436,542 @@ test("codemode note rides the gate only when requested", () => {
 	assert.ok(cm.indexOf("codemode configuration") < cm.indexOf(SYSTEM_PROMPT_END), "it stays inside the delimited block");
 	// No system prompt, no note either (same gate as the priority note).
 	assert.equal(buildFullPrompt(undefined, "", "hello", { codemodeOnly: true }).includes("codemode configuration"), false);
+});
+
+// --- Mid-session system prompt updates (issue #45) ---------------------------
+// The digest path re-reads pi's CURRENT system prompt every turn; a bound
+// conversation whose prompt changed ships one update block (ACP only).
+// planSystemPrompt is the pure decision; the tests below pin its table, the
+// update block shape, and the end-to-end delivery/claim behavior.
+
+const sha = (t: string): string => createHash("sha256").update(t).digest("hex");
+const SYS2 = "You are pi in plan mode. Read-only until the plan is approved.";
+
+interface PlanInput {
+	enabled?: boolean;
+	engineIsAcp?: boolean;
+	current?: string;
+	bound?: boolean;
+	storedHash?: string;
+	storedUpdates?: number;
+	plain?: boolean;
+}
+
+const plan = (i: PlanInput = {}) =>
+	planSystemPrompt({
+		enabled: i.enabled ?? true,
+		engineIsAcp: i.engineIsAcp ?? true,
+		current: i.current,
+		bound: i.bound ?? false,
+		storedHash: i.storedHash,
+		storedUpdates: i.storedUpdates,
+		plain: i.plain ?? true,
+	});
+
+test("planner: disabled config ships nothing and preserves the record", () => {
+	assert.deepEqual(plan({ enabled: false, current: SYS, bound: true, storedHash: sha(SYS), storedUpdates: 2 }), {
+		ship: null,
+		capped: false,
+		claimHash: sha(SYS),
+		claimUpdates: 2,
+	});
+	// Nothing stored: nothing claimed.
+	assert.deepEqual(plan({ enabled: false, current: SYS }), { ship: null, capped: false, claimHash: undefined, claimUpdates: undefined });
+});
+
+test("planner: fresh conversation ships the block and zeroes the count", () => {
+	assert.deepEqual(plan({ current: SYS }), { ship: "fresh", capped: false, claimHash: sha(SYS), claimUpdates: 0 });
+});
+
+test("planner: bound conversation with an unchanged prompt ships nothing", () => {
+	assert.deepEqual(plan({ current: SYS, bound: true, storedHash: sha(SYS), storedUpdates: 3 }), {
+		ship: null,
+		capped: false,
+		claimHash: sha(SYS),
+		claimUpdates: 3,
+	});
+});
+
+test("planner: bound conversation with a changed prompt ships one update", () => {
+	assert.deepEqual(plan({ current: SYS2, bound: true, storedHash: sha(SYS), storedUpdates: 1 }), {
+		ship: "update",
+		capped: false,
+		claimHash: sha(SYS2),
+		claimUpdates: 2,
+	});
+	// A -> B -> A toggles ship again: the hash compares against the LAST
+	// delivered prompt, not the conversation's first.
+	assert.deepEqual(plan({ current: SYS, bound: true, storedHash: sha(SYS2), storedUpdates: 2 }).ship, "update");
+});
+
+test("planner: legacy bound record (no stored hash) adopts the baseline without shipping", () => {
+	// A record written before this feature carries no hash. Re-shipping the
+	// block to every existing conversation would fire once per session on
+	// upgrade; adopting the current prompt as baseline costs at most one
+	// missed change made while pi was down.
+	assert.deepEqual(plan({ current: SYS, bound: true }), { ship: null, capped: false, claimHash: sha(SYS), claimUpdates: 0 });
+});
+
+test("planner: removed or empty prompt ships nothing", () => {
+	// Nothing to replace with; the old block stays agy's latest instruction.
+	assert.deepEqual(plan({ bound: true, storedHash: sha(SYS), storedUpdates: 1 }), {
+		ship: null,
+		capped: false,
+		claimHash: sha(SYS),
+		claimUpdates: 1,
+	});
+});
+
+test("planner: stream-json never ships updates (staged agent carrier is per process)", () => {
+	assert.deepEqual(plan({ current: SYS2, bound: true, storedHash: sha(SYS), storedUpdates: 0, engineIsAcp: false }), {
+		ship: null,
+		capped: false,
+		claimHash: sha(SYS),
+		claimUpdates: 0,
+	});
+});
+
+test("planner: non-plain turns (resume, late redelivery) defer the update", () => {
+	// The hash stays unclaimed so the next plain turn re-detects and ships.
+	assert.deepEqual(plan({ current: SYS2, bound: true, storedHash: sha(SYS), storedUpdates: 0, plain: false }), {
+		ship: null,
+		capped: false,
+		claimHash: sha(SYS),
+		claimUpdates: 0,
+	});
+});
+
+test(`planner: churning prompts stop at the cap (${SYS_PROMPT_UPDATE_CAP} updates)`, () => {
+	const below = plan({ current: "P", bound: true, storedHash: sha("O"), storedUpdates: SYS_PROMPT_UPDATE_CAP - 1 });
+	assert.equal(below.ship, "update");
+	const at = plan({ current: "P", bound: true, storedHash: sha("O"), storedUpdates: SYS_PROMPT_UPDATE_CAP });
+	assert.deepEqual(at, { ship: null, capped: true, claimHash: sha("O"), claimUpdates: SYS_PROMPT_UPDATE_CAP });
+});
+
+test("buildFullPrompt: the update flag swaps the preamble, keeps the block shape", () => {
+	const out = buildFullPrompt(SYS2, "", "hello", { sysPromptUpdate: true });
+	assert.ok(out.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE));
+	assert.ok(out.includes(SYS2));
+	assert.ok(out.endsWith(`${SYSTEM_PROMPT_END}\n\n---\n\nhello`));
+	assert.equal(out.includes(SYSTEM_PROMPT_PREAMBLE), false, "the fresh preamble must not coexist with the update preamble");
+	assert.equal(out.split(SYSTEM_PROMPT_END).length, 2, "exactly one delimited block");
+	// Notes stay inside the block (same composition as the fresh block).
+	const noted = buildFullPrompt(SYS2, "", "hello", { sysPromptUpdate: true, acpToolsDirect: true });
+	assert.ok(noted.indexOf(ACP_TOOL_NOTE) < noted.indexOf(SYSTEM_PROMPT_END));
+});
+
+test("buildFullPrompt: update flag without a prompt is a plain passthrough", () => {
+	assert.equal(buildFullPrompt(undefined, "", "hello", { sysPromptUpdate: true }), "hello");
+});
+
+// --- ACP delivery + claim integration (fake driver, real store) --------------
+
+function zeroUsage(): Usage {
+	return {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+}
+
+function ownTurn(text: string, ts = 2000): Message {
+	return {
+		role: "assistant",
+		content: [{ type: "text", text }],
+		api: "agy-bridge" as never,
+		provider: "antigravity",
+		model: "gemini-flash",
+		usage: zeroUsage(),
+		stopReason: "stop",
+		timestamp: ts,
+	};
+}
+
+interface TurnScript {
+	conversationId: string;
+	outcome?: TurnOutcome;
+	activities?: DriverActivity[];
+	parkCall?: { id: string; name: string; args?: Record<string, unknown> };
+}
+
+function okOutcome(conversationId: string, opts: { aborted?: boolean } = {}): TurnOutcome {
+	return {
+		status: "OK",
+		response: "ok",
+		finished: true,
+		aborted: opts.aborted ?? false,
+		conversationId,
+		modelOutputSeen: true,
+		sawResult: true,
+	};
+}
+
+const errorOutcome = (conversationId: string): TurnOutcome => ({
+	status: "ERROR",
+	response: "",
+	finished: true,
+	aborted: false,
+	conversationId,
+	modelOutputSeen: false,
+	sawResult: true,
+	promptAttempted: true,
+	promptTerminal: true,
+	error: "fake failure",
+});
+
+interface SysHarness {
+	requests: DriverTurnRequest[];
+	logs: Array<{ event: string; data?: unknown; level?: string }>;
+	store: SessionStore;
+	dir: string;
+	rt?: ToolRoundTrips;
+	parks: Array<Promise<unknown>>;
+	handoff: Set<string>;
+	key: string;
+}
+
+function sysHarness(scripts: TurnScript[]): SysHarness {
+	const requests: DriverTurnRequest[] = [];
+	const logs: SysHarness["logs"] = [];
+	let idx = 0;
+	const parks: Array<Promise<unknown>> = [];
+	const roundTripsRef: { current?: ToolRoundTrips } = {};
+	// Always-available handle (RecordingDriver style): park creation needs one,
+	// and strands are built between passes on it without a live stream.
+	// pushExternal queues (provider.ts feeds the bridge_call activity through
+	// it at park creation), so scripted parkCall turns actually park.
+	const stubExternal: DriverActivity[] = [];
+	const stubHandle: TurnHandle = {
+		id: "fake-turn",
+		outcome: Promise.resolve({ status: "OK", response: "ok", finished: true, aborted: false, conversationId: "conv-1" }),
+		next: async () => stubExternal.shift() ?? null,
+		pushExternal: (ev: DriverActivity) => {
+			stubExternal.push(ev);
+		},
+	} as unknown as TurnHandle;
+	// activeHandle tracks the LIVE script handle once a turn runs (provider-sync
+	// pattern): park creation must push the bridge_call activity into the queue
+	// the provider's drain actually reads, or the turn never parks. The stub
+	// covers strand creation between passes.
+	let currentHandle: TurnHandle | null = null;
+	const driver = {
+		get activeHandle() {
+			return currentHandle ?? stubHandle;
+		},
+		kickIdle: () => {},
+		reentry: () => null,
+		snapshot: () => ({ state: "ready", conversationId: scripts[Math.min(idx, scripts.length - 1)]?.conversationId, stats: {} }),
+		run: async (opts: DriverTurnRequest) => {
+			requests.push(opts);
+			const script = scripts[Math.min(idx, scripts.length - 1)]!;
+			idx += 1;
+			const activities = [...(script.activities ?? [])];
+			const external: DriverActivity[] = [];
+			const handle: TurnHandle = {
+				id: `fake-turn-${idx}`,
+				outcome: Promise.resolve(script.outcome ?? okOutcome(script.conversationId)),
+				next: async () => external.shift() ?? activities.shift() ?? null,
+				pushExternal: (ev: DriverActivity) => {
+					external.push(ev);
+				},
+			} as unknown as TurnHandle;
+			currentHandle = handle;
+			if (script.parkCall) {
+				const { id, name, args } = script.parkCall;
+				parks.push(roundTripsRef.current!.onToolCall(id, name, args ?? {}, new AbortController().signal));
+			}
+			return handle;
+		},
+	} as unknown as StreamDriver;
+	const roundTrips = new ToolRoundTrips(driver, undefined, { escalateAfterMs: 30 });
+	roundTripsRef.current = roundTrips;
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sysupdate-"));
+	const store = new SessionStore(path.join(dir, "sessions.json"));
+	const handoff = new Set<string>();
+	const streamSimple = createStreamSimple({
+		entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+		store,
+		driver,
+		acpDriver: driver,
+		engine: "acp",
+		roundTrips,
+		pendingCompactionHandoff: handoff,
+		log: (event, data, level) => logs.push({ event, data, level }),
+	});
+	const h: SysHarness = {
+		requests,
+		logs,
+		store,
+		dir,
+		rt: roundTrips,
+		parks,
+		handoff,
+		key: sessionKey({ cwd: dir, sessionId: "s-1" } as unknown as Parameters<typeof sessionKey>[0], dir, "acp"),
+	};
+	(h as SysHarness & { stream: unknown }).stream = streamSimple;
+	return h;
+}
+
+async function sysRunTurn(h: SysHarness, prompt: string, systemPrompt?: string): Promise<void> {
+	return sysRunMessages(h, [{ role: "user", content: prompt, timestamp: Date.now() }], systemPrompt);
+}
+
+async function sysRunMessages(h: SysHarness, messages: Message[], systemPrompt?: string): Promise<void> {
+	const streamFn = (h as SysHarness & { stream: ReturnType<typeof createStreamSimple> }).stream;
+	const ctx = normalizeContext({ systemPrompt, messages });
+	const stream = streamFn(model, ctx, { cwd: h.dir, sessionId: "s-1" } as unknown as SimpleStreamOptions);
+	for await (const ev of stream) void ev;
+}
+
+async function sysRecord(h: SysHarness): Promise<Record<string, unknown>> {
+	await h.store.flush();
+	const raw = fs.readFileSync(path.join(h.dir, "sessions.json"), "utf8");
+	const all = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+	return all[Object.keys(all)[0]!]!;
+}
+
+const sysCleanup = (h: SysHarness): void => fs.rmSync(h.dir, { recursive: true, force: true });
+
+test("ACP: fresh ships the inline block, same-prompt turn ships nothing, changed turn ships one update", async () => {
+	const h = sysHarness([{ conversationId: "conv-1" }, { conversationId: "conv-1" }, { conversationId: "conv-1" }, { conversationId: "conv-1" }]);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "hello", SYS);
+			await sysRunTurn(h, "turn two", SYS);
+			await sysRunTurn(h, "turn three", SYS2);
+			await sysRunTurn(h, "turn four", SYS2);
+			assert.ok(h.requests[0]!.prompt.startsWith(SYSTEM_PROMPT_PREAMBLE), "fresh conversation ships the block inline");
+			assert.equal(h.requests[1]!.prompt, "turn two", "unchanged prompt rides bare");
+			const upd = h.requests[2]!.prompt;
+			assert.ok(upd.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE), "the changed prompt ships exactly one update block");
+			assert.ok(upd.includes(SYS2));
+			assert.equal(upd.split(SYSTEM_PROMPT_END).length, 2);
+			assert.equal(h.requests[3]!.prompt, "turn four", "the update claims its hash: no re-ship");
+			const rec = await sysRecord(h);
+			assert.equal(rec.systemPromptHash, sha(SYS2));
+			assert.equal(rec.systemPromptUpdates, 1);
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
+
+test("ACP: a failed or aborted update turn leaves the hash unclaimed and re-ships", async () => {
+	const h = sysHarness([
+		{ conversationId: "conv-1" },
+		{ conversationId: "conv-1", outcome: errorOutcome("conv-1") },
+		{ conversationId: "conv-1", outcome: okOutcome("conv-1", { aborted: true }) },
+		{ conversationId: "conv-1" },
+	]);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "hello", SYS); // fresh block
+			await sysRunTurn(h, "turn two", SYS2); // ships update, turn fails
+			await sysRunTurn(h, "turn three", SYS2); // ships again, turn aborts
+			await sysRunTurn(h, "turn four", SYS2); // ships once more, settles
+			assert.ok(h.requests[1]!.prompt.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE));
+			assert.ok(h.requests[2]!.prompt.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE), "a failed delivery re-ships; a duplicate replace block is safe");
+			assert.ok(h.requests[3]!.prompt.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE));
+			const rec = await sysRecord(h);
+			assert.equal(rec.systemPromptHash, sha(SYS2), "only the settled OK turn claims");
+			assert.equal(rec.systemPromptUpdates, 1, "failed attempts do not count toward the cap");
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
+
+test(`ACP: a churning prompt stops after ${SYS_PROMPT_UPDATE_CAP} updates with one warn`, async () => {
+	const scripts = Array.from({ length: SYS_PROMPT_UPDATE_CAP + 2 }, (_, i) => ({ conversationId: "conv-1" }));
+	const h = sysHarness(scripts);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
+			resetSyspromptAgentForTests();
+			for (let i = 0; i < SYS_PROMPT_UPDATE_CAP + 2; i++) {
+				await sysRunTurn(h, `turn ${i}`, `prompt v${i}`);
+			}
+			// turn 1 fresh + CAP updates; the last turn is over the cap.
+			assert.ok(h.requests[SYS_PROMPT_UPDATE_CAP]!.prompt.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE), "the last allowed update ships");
+			assert.equal(h.requests[SYS_PROMPT_UPDATE_CAP + 1]!.prompt, `turn ${SYS_PROMPT_UPDATE_CAP + 1}`, "past the cap the conversation stays stale (today's behavior)");
+			const warns = h.logs.filter((l) => l.event === "sysprompt-update-capped");
+			assert.equal(warns.length, 1, "the cap warns exactly once");
+			assert.equal(warns[0]!.level, "warn");
+			const rec = await sysRecord(h);
+			assert.equal(rec.systemPromptUpdates, SYS_PROMPT_UPDATE_CAP);
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
+
+test("ACP: a late strand redelivery never carries the update", async () => {
+	const h = sysHarness([{ conversationId: "conv-1" }, { conversationId: "conv-1" }]);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "hello", SYS);
+			// A bridge call parks after the turn, escalates in 30ms and settles
+			// unpolled: a done-undelivered strand the next pass sweeps as a late
+			// redelivery.
+			const park = h.rt!.onToolCall("c1", "ask_user_question", {}, new AbortController().signal);
+			await park; // escalation sentinel
+			h.rt!.resolve("c1", "late result text", false);
+			// Turn 2 sweeps the strand AND carries a changed prompt: a redelivery
+			// prompt is synthetic, so the update waits for a plain turn.
+			await sysRunTurn(h, "turn two", SYS2);
+			const late = h.requests[1]!.prompt;
+			assert.ok(late.includes("settled after your turn ended"), "the strand is the redelivery prompt");
+			assert.equal(late.includes(SYS2), false, "no update block on a late turn");
+			const rec = await sysRecord(h);
+			assert.equal(rec.systemPromptHash, sha(SYS), "the deferral keeps the old hash so a plain turn re-ships");
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
+
+test("ACP: systemPrompt off ships nothing on any turn", async () => {
+	const h = sysHarness([{ conversationId: "conv-1" }, { conversationId: "conv-1" }]);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "off", AGY_AGENT: undefined }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "hello", SYS);
+			await sysRunTurn(h, "turn two", SYS2);
+			assert.equal(h.requests[0]!.prompt, "hello");
+			assert.equal(h.requests[1]!.prompt, "turn two");
+			const rec = await sysRecord(h);
+			assert.equal(rec.systemPromptHash, undefined);
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
+
+test("stream-json: a bound conversation with a changed prompt stays untouched (carrier agent is per process)", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-agents-"));
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, AGY_AGENTS_ROOT: root }, async () => {
+		resetSyspromptAgentForTests();
+		const h = gateHarness();
+		try {
+			await runTurn(h, "hello", SYS);
+			await runTurn(h, "turn two", SYS2);
+			// The staged carrier must not restage mid-conversation: the profile is
+			// fixed at spawn and an inline block risks the ~25KB silent drop.
+			assert.equal(h.seen.opts?.prompt, "turn two");
+			const agent = h.seen.opts?.agent ?? "";
+			assert.ok(agent.startsWith("pi-bridge-sys-"), "the turn-one carrier stays");
+			assert.equal(fs.readdirSync(root).filter((n) => n.startsWith("pi-bridge-sys-")).length, 1, "exactly one staged agent");
+		} finally {
+			fs.rmSync(h.dir, { recursive: true, force: true });
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+});
+
+test("ACP: a parked update claims its hash at the park, not only at settle", async () => {
+	const h = sysHarness([
+		{ conversationId: "conv-1" },
+		{ conversationId: "conv-1", parkCall: { id: "c1", name: "ask_user_question", args: { question: "?" } } },
+		{ conversationId: "conv-1" },
+	]);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "hello", SYS);
+			let rec = await sysRecord(h);
+			assert.equal(rec.systemPromptHash, sha(SYS));
+			assert.equal(rec.systemPromptUpdates, 0);
+			// The update turn parks on a bridge call: the park proves the
+			// prompt reached the conversation, so the claim lands at park
+			// time - without it, every parked toggle re-ships the block once.
+			await sysRunTurn(h, "turn two", SYS2);
+			assert.ok(h.requests[1]!.prompt.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE), "the update block leads turn 2");
+			await Promise.allSettled(h.parks);
+			rec = await sysRecord(h);
+			assert.equal(rec.conversationId, "conv-1");
+			assert.equal(rec.systemPromptHash, sha(SYS2), "the park claimed the update hash");
+			assert.equal(rec.systemPromptUpdates, 1, "the park claimed the update count");
+			await sysRunTurn(h, "turn three", SYS2);
+			assert.equal(h.requests[2]!.prompt, "turn three", "the matched hash ships no block");
+			rec = await sysRecord(h);
+			assert.equal(rec.systemPromptUpdates, 1, "the count stays at one");
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
+
+test("ACP: a resume turn defers the update to the next plain turn", async () => {
+	const h = sysHarness([{ conversationId: "conv-1" }, { conversationId: "conv-1" }]);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "hello", SYS);
+			// Retry-dropped attempt: a toolResult tail with no user prompt
+			// resumes the bound conversation. The synthetic resume prompt
+			// defers the update even though the prompt changed underneath.
+			await sysRunMessages(
+				h,
+				[
+					{ role: "user", content: "do the task", timestamp: 1000 },
+					ownTurn("half answer before the drop", 2000),
+					{
+						role: "toolResult",
+						toolCallId: "call-x",
+						content: [{ type: "text", text: "OUT" }],
+						isError: false,
+						timestamp: 3000,
+					} as unknown as Message,
+				],
+				SYS2,
+			);
+			const res = h.requests[1]!.prompt;
+			assert.match(res, /previous attempt of this turn failed and was discarded/);
+			assert.equal(res.includes(SYS2), false, "no update block on a resume turn");
+			const rec = await sysRecord(h);
+			assert.equal(rec.systemPromptHash, sha(SYS), "the deferral keeps the old hash");
+			assert.equal(rec.systemPromptUpdates, 0);
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
+
+test("ACP: a compaction rotation ships fresh and resets the update count", async () => {
+	const h = sysHarness([{ conversationId: "conv-old" }, { conversationId: "conv-fresh" }]);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
+			resetSyspromptAgentForTests();
+			await sysRunTurn(h, "hello", SYS);
+			// Near the cap on the old conversation, then pi compacts.
+			const rec0 = await sysRecord(h);
+			await h.store.set(h.key, { ...rec0, systemPromptHash: sha("old"), systemPromptUpdates: 7 } as Parameters<SessionStore["set"]>[1]);
+			await h.store.flush();
+			assert.equal(rotateSessionOnCompaction(h.store, h.key, h.handoff), "conv-old");
+			assert.equal(h.handoff.has(h.key), true, "the one-shot handoff armed");
+			const summary = "The conversation history before this point was compacted into the following summary:\n\n<summary>\nkept sqlite\n</summary>";
+			await sysRunMessages(
+				h,
+				[summary, "continue task"].map((content, i) => ({ role: "user", content, timestamp: 1000 + i })),
+				SYS2,
+			);
+			const req = h.requests[1]!;
+			assert.equal(req.conversationId, null, "the rotation opens a fresh conversation");
+			assert.ok(req.prompt.startsWith(SYSTEM_PROMPT_PREAMBLE), "the rotated conversation gets a fresh block");
+			assert.ok(req.prompt.includes(SYS2));
+			assert.ok(!req.prompt.includes(SYSTEM_PROMPT_UPDATE_PREAMBLE), "no update block on rotation");
+			const rec = await sysRecord(h);
+			assert.equal(rec.conversationId, "conv-fresh");
+			assert.equal(rec.systemPromptHash, sha(SYS2), "the fresh ship claims the new hash");
+			assert.equal(rec.systemPromptUpdates, 0, "the rotation resets the count");
+			assert.equal(h.handoff.has(h.key), false, "the one-shot handoff consumed");
+		});
+	} finally {
+		sysCleanup(h);
+	}
 });
