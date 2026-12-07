@@ -62,6 +62,7 @@ import {
 	type ImageInfo,
 } from "../lib/redact";
 import { getSettingsPath, loadVisionLockdown, saveVisionLockdown } from "../lib/settings";
+import { ensureHerdrImageProtocol } from "../lib/terminal";
 
 const ENTRY_TYPE = "image-inline";
 const VISION_LOCKDOWN_FLAG = "image-inline-vision-lockdown";
@@ -72,6 +73,8 @@ interface EntryData {
 }
 
 export default function (pi: ExtensionAPI) {
+	ensureHerdrImageProtocol();
+
 	// Flags are in-memory only, so the persisted choice seeds the default and
 	// the CLI flag (--image-inline-vision-lockdown) overrides per session.
 	pi.registerFlag(VISION_LOCKDOWN_FLAG, {
