@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.2] - 2026-12-07
 
 ### Fixed
 - **herdr variants lose inline images.** pi-tui's terminal detection matches `TERM_PROGRAM=herdr` exactly, so herdr surfaces that report other variants (`herdr-mobile`) fall through to `images: null` and every read or capture renders as a text line. At factory load the extension now exports `PI_IMAGE_PROTOCOL=kitty` for `herdr*` terminals when no protocol is configured; detection re-reads the env var at startup and on session replacement, so the setting survives where a capability override call would be replaced. Existing `PI_IMAGE_PROTOCOL` values and pi's `terminal.images` setting always win.
