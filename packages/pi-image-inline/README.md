@@ -45,7 +45,7 @@ in `~/.pi/agent/pi-image-inline.json`, or pass `--image-inline-vision-lockdown` 
 
 ## Terminal requirements
 
-The tmux path needs tmux 3.3+ with `set -g allow-passthrough on` and a terminal that implements kitty Unicode placeholders (kitty >= 0.28, Ghostty). Without that, entries fall back to a text line. `PI_IMAGE_PROTOCOL=kitty` must be set for the graphics path (dotfiles export it over ssh).
+The tmux path needs tmux 3.3+ with `set -g allow-passthrough on` and a terminal that implements kitty Unicode placeholders (kitty >= 0.28, Ghostty). Without that, entries fall back to a text line. On herdr panes (`TERM_PROGRAM=herdr*`) the extension opts itself into the kitty graphics path when no protocol is configured; everywhere else, `PI_IMAGE_PROTOCOL=kitty` (or pi's `terminal.images` setting) selects it.
 
 ## Scope
 
