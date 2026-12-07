@@ -329,9 +329,12 @@ export const TOOL_PRIORITY_NOTE =
 /** Appended after the tool-priority note when the bridge runs in codemode
  *  configuration: the engine's catalog has no direct file tools, so the
  *  note's "use the Pi Bridge tools" instruction must be redirected into
- *  scripts. */
+ *  scripts. Names no concrete tools (issue #48 follow-up): pi's active set
+ *  varies per session and ALL_TOOLS only lists the live one, so any
+ *  enumerated callable list invents tools.<name>() calls that cannot
+ *  resolve. */
 export const CODEMODE_NOTE =
-	"This conversation runs in codemode configuration: the direct Pi file tools (read, ls, grep, find, edit, write, bash) are not in your tool list; call them from inside codemode scripts as tools.read, tools.ls, tools.grep, tools.find, tools.edit, tools.write, tools.bash. Long or multi-step file work belongs in one script, not many tool calls.";
+	"This conversation runs in codemode configuration: pi's direct tools are not in your tool list; call pi tools from inside codemode scripts as tools.<name>(args). Scripts run pi-side as the body of an async function: top-level await and return work. ALL_TOOLS lists the tools your scripts can actually call, searchTools(\"<query>\") ranks them, and describeTool(\"<name>\") shows a call shape before you use one. Long or multi-step work belongs in one script, not many tool calls.";
 
 /** Appended after the tool-priority note when the engine's catalog actually
  *  declares pi's builtins directly (bridgeTools "all" on ACP). On ACP the

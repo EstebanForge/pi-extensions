@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- The codemode system-prompt note no longer hard-codes the callable tool list (issue #48 follow-up, same reporter): `CODEMODE_NOTE` shipped lean-off under `bridgeTools: "codemode"` and told the model to call `tools.read, tools.ls, tools.grep, tools.find, tools.edit, tools.write, tools.bash` — a list that lies whenever pi's active set differs, since `ls` is a builtin the default set omits and `ALL_TOOLS` only lists the live one. Reporter-measured cost of one guessed name: one failed script (`TypeError: tools.ls does not exist`) plus a full extra inference over growing context. The note now names no tools: it redirects pi tool work into scripts via `tools.<name>(args)`, teaches the script grammar, and points at the ALL_TOOLS/searchTools/describeTool discovery surface — the same shape as the lean body's no-description fallback from 1.21.2 ([src/provider.ts](src/provider.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts)).
+
 ## [1.21.2] - 2026-12-06
 
 ### Fixed

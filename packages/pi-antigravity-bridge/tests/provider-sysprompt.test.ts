@@ -142,6 +142,20 @@ test("ACP stall-guard note steers long commands to bridge bash", () => {
 	assert.match(ACP_TOOL_NOTE, /STILL RUNNING|poll/);
 });
 
+test("codemode note names no pi tools: the live script surface is the truth (issue #48 follow-up)", () => {
+	// pi's active set varies per session (defaultTools, --tools, /reload); ls is
+	// a builtin the default set omits, so a hard-coded callable list makes the
+	// model call tools.<name>() entries the scripts cannot resolve.
+	for (const name of ["read", "ls", "grep", "find", "edit", "write", "bash"]) {
+		assert.equal(CODEMODE_NOTE.includes(`tools.${name}`), false);
+	}
+	// The note must still redirect work into scripts and hand the model the
+	// dynamic discovery surface instead of any enumerated list.
+	assert.match(CODEMODE_NOTE, /tools\.<name>\(args\)/);
+	assert.match(CODEMODE_NOTE, /ALL_TOOLS/);
+	assert.match(CODEMODE_NOTE, /describeTool/);
+});
+
 test("codemode and ACP notes compose after the shared note", () => {
 	const out = buildFullPrompt(SYS, "", "hello", { codemodeOnly: true, acpToolsDirect: true });
 	const iShared = out.indexOf(TOOL_PRIORITY_NOTE);
