@@ -442,7 +442,7 @@ test("Gate C: consumeActivity parks for native-tools on stream-json engine", () 
 		stopReason: "stop",
 		timestamp: Date.now(),
 	};
-	const blocks = { partial, textIdx: null, thinkingIdx: null, started: false };
+	const blocks = { partial, textIdx: null, thinkingIdx: null, started: false, model };
 	const diffCtx = new TurnDiffContext({ toplevel: () => null, showHead: () => null });
 	const driver = capturingDriver({});
 	const roundTrips = new ToolRoundTrips(driver);
@@ -472,7 +472,7 @@ test("Gate C: consumeActivity skips native re-exec and wrapper replay on ACP eng
 		stopReason: "stop",
 		timestamp: Date.now(),
 	};
-	const blocks = { partial, textIdx: null, thinkingIdx: null, started: false };
+	const blocks = { partial, textIdx: null, thinkingIdx: null, started: false, model };
 	const diffCtx = new TurnDiffContext({ toplevel: () => null, showHead: () => null });
 	const driver = capturingDriver({});
 	const roundTrips = new ToolRoundTrips(driver);
@@ -503,7 +503,7 @@ test("ACP native events carry read paths and search queries (#32)", () => {
 			stopReason: "stop",
 			timestamp: Date.now(),
 		};
-		return { partial, textIdx: null, thinkingIdx: null, started: false };
+		return { partial, textIdx: null, thinkingIdx: null, started: false, model };
 	};
 	const events: NativeDisplayEvent[] = [];
 	const run = (activity: Parameters<typeof consumeActivity>[2]) => {

@@ -30,7 +30,7 @@ Residual limits (with or without the bridge):
 
 - agy's own edits still land directly on disk; pi's inline diff review does not engage for them.
 - agy commands run without per-action approval by default, same as every other tool in pi. The [Approval gate](docs/APPROVAL-GATE.md) can put pi-side review in front of agy's mutating native tools (off by default; `auto` enables it only when a pi permission extension is installed). See also [Permissions](#permissions) below.
-- No cost accounting: cost stays zero because agy runs on your subscription quota. Token usage is live.
+- Cost stays zero by default because agy runs on your subscription quota; set a price with pi's `modelOverrides.<id>.cost` in `models.json` (USD per 1M tokens) and the reported token usage is priced into `usage.cost`. Token usage is live.
 
 ## MCP tool bridge (agy uses pi's tools)
 

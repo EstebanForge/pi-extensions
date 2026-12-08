@@ -163,9 +163,22 @@ test("cumulative guard: first chunk never counts as a resend", () => {
 	assert.equal(isCumulativeResend("", "hello"), false);
 });
 
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type Api, type Model } from "@earendil-works/pi-ai";
 import { BlockState, WrapperReplay, consumeActivity, type ActivityFeatures } from "../src/provider.js";
 import { TurnDiffContext, createExecGitOps } from "../src/diff-render.js";
+
+const model: Model<Api> = {
+	id: "gemini-3.7-flash-medium",
+	name: "Gemini 3.7 Flash (Medium)",
+	api: "agy-bridge" as Api,
+	provider: "antigravity",
+	baseUrl: "agy-bridge://antigravity",
+	reasoning: false,
+	input: ["text"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 1_000_000,
+	maxTokens: 65_536,
+};
 
 function newBlocks(): BlockState {
 	return {
@@ -185,6 +198,7 @@ function newBlocks(): BlockState {
 		textIdx: null,
 		thinkingIdx: null,
 		started: true,
+		model,
 	};
 }
 

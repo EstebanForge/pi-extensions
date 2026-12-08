@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Assistant messages now carry a real `usage.cost` (issue #49, reported and first patched by @hectormr206): the bridge always emitted zeros, so a model price set through pi's `modelOverrides.<id>.cost` in `models.json` never showed and every Antigravity turn listed at `$0.000` while other providers priced fine. Each usage frame now prices its token counts with pi-ai's `calculateCost` (exported since pi-ai 1.5.1, the exact pin of the pi-coding-agent 1.5.1 floor), and settle re-prices once more so the cost stays derivable from the emitted counts after `clampOverflowUsage` rescales a multi-inference billing sum (issue #20). The shipped catalog price stays all zeros, so nothing changes without an override; token counts, estimates and the overflow clamp are untouched, and error turns that report tokens are priced like any other frame — the reporter offered skipping them, but the tokens are spent either way ([src/provider.ts](src/provider.ts), [src/stream-events.ts](src/stream-events.ts), [tests/provider-usage-cost.test.ts](tests/provider-usage-cost.test.ts)).
+
 ## [1.21.3] - 2026-12-07
 
 ### Fixed

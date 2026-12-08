@@ -58,7 +58,7 @@ The driver spawns `agy --input-format stream-json --output-format stream-json` o
 
 Unknown event kinds parse as `{kind:"unknown"}` so a future agy release degrades instead of crashing the reader loop. Shapes were captured from live output and cross-checked against tianzuo/pi-antigravity `lib/events.ts` (MIT).
 
-Usage maps onto pi's `Usage` (input/output/thinking/cache-read tokens); cost stays zero because agy runs on subscription quota.
+Usage maps onto pi's `Usage` (input/output/thinking/cache-read tokens). Cost stays zero unless the model carries a price (pi's `modelOverrides.<id>.cost` in `models.json`); priced models get `usage.cost` from the reported tokens (issue #49).
 
 ### Tool round-trip (G9)
 

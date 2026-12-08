@@ -102,7 +102,8 @@ function isUsage(u: unknown): u is AgyUsage {
 	return typeof u === "object" && u !== null;
 }
 
-/** Map agy usage onto pi-ai's Usage (cost stays zero: subscription quota). */
+/** Map agy usage onto pi-ai's Usage. The caller prices the counts from the
+ *  model's `cost` (calculateCost) after each update. */
 export function toPiUsage(
 	u: AgyUsage | undefined,
 	piUsage: {
