@@ -24,6 +24,7 @@ import path from "node:path";
 import type { Api, Model, ThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 
 import { bridgeDir } from "./config.js";
+import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
 
 const DISCOVERY_TIMEOUT_MS = 8_000;
 
@@ -144,6 +145,7 @@ export async function spawnAgyRaw(
 			const proc = spawn(binary, args, {
 				stdio: ["ignore", "pipe", "ignore"],
 				shell: false,
+				detached: agySpawnDetached,
 				// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
 				windowsHide: true,
 			});
@@ -161,11 +163,7 @@ export async function spawnAgyRaw(
 				if (capped) return;
 				if (out.length + d.length > capBytes) {
 					capped = true;
-					try {
-						proc.kill("SIGKILL");
-					} catch {
-						/* already gone */
-					}
+					killAgyTree(proc);
 					finish("");
 					return;
 				}
@@ -177,11 +175,7 @@ export async function spawnAgyRaw(
 			});
 			proc.on("close", (code) => finish(code === 0 ? out : ""));
 			const watchdog = setTimeout(() => {
-				try {
-					proc.kill("SIGKILL");
-				} catch {
-					/* already gone */
-				}
+				killAgyTree(proc);
 				finish("");
 			}, timeoutMs);
 		});

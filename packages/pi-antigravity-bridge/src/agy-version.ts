@@ -15,6 +15,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
+
 /** Floor for the stream-json CLI. Matches the protocol grammar our driver
  *  and the event mapping rely on; older agy predates verified fields. */
 export const MIN_AGY_VERSION = "1.1.22";
@@ -106,7 +108,7 @@ export function checkAgyCliVersion(binary: string = "agy"): Promise<AgyVersionCh
 		let proc: ReturnType<typeof spawn>;
 		try {
 			// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
-			proc = spawn(binary, ["--version"], { stdio: ["ignore", "pipe", "ignore"], shell: false, windowsHide: true });
+			proc = spawn(binary, ["--version"], { stdio: ["ignore", "pipe", "ignore"], shell: false, detached: agySpawnDetached, windowsHide: true });
 		} catch {
 			finish({ status: "unavailable", raw: "" });
 			return;
@@ -119,11 +121,7 @@ export function checkAgyCliVersion(binary: string = "agy"): Promise<AgyVersionCh
 		// invalid — close enough in effect to unavailable for a warn-only gate.
 		proc.on("close", () => finish(agyVersionVerdict(out)));
 		const watchdog = setTimeout(() => {
-			try {
-				proc.kill("SIGKILL");
-			} catch {
-				/* already gone */
-			}
+			killAgyTree(proc);
 			finish({ status: "unavailable", raw: out });
 		}, VERSION_TIMEOUT_MS);
 	});
@@ -237,6 +235,7 @@ export function probeGeminiDirFlag(binary: string = "agy", opts: ProbeGeminiDirO
 			proc = spawn(binary, ["--gemini_dir", tmp, "--version"], {
 				stdio: ["ignore", "pipe", "pipe"],
 				shell: false,
+				detached: agySpawnDetached,
 				windowsHide: true,
 				env: opts.env ? { ...process.env, ...opts.env } : process.env,
 			});
@@ -258,11 +257,7 @@ export function probeGeminiDirFlag(binary: string = "agy", opts: ProbeGeminiDirO
 			finish();
 		});
 		const watchdog = setTimeout(() => {
-			try {
-				proc.kill("SIGKILL");
-			} catch {
-				/* already gone */
-			}
+			killAgyTree(proc);
 		}, opts.watchdogMs ?? 5_000);
 	});
 	probeCache.set(binary, run);

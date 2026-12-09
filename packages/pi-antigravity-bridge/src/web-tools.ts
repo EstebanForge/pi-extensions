@@ -21,6 +21,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
+import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
 import { redactText } from "./redact.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -148,9 +149,23 @@ export async function runWebAgent(opts: WebRunOptions): Promise<WebRunResult> {
 	];
 	opts.log?.("web-run-start", { agent: agentName, gatedTool: opts.gatedTool });
 
-	const child = spawn(bin, args, { cwd: opts.cwd ?? process.cwd(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+	const child = spawn(bin, args, {
+		cwd: opts.cwd ?? process.cwd(),
+		stdio: ["ignore", "pipe", "pipe"],
+		detached: agySpawnDetached,
+		windowsHide: true,
+	});
+	let stopped = false;
+	let escalate: ReturnType<typeof setTimeout> | undefined;
 	const stop = () => {
-		if (!child.killed) child.kill();
+		if (stopped) return;
+		stopped = true;
+		killAgyTree(child, "SIGTERM");
+		if (process.platform === "win32") return;
+		escalate = setTimeout(() => {
+			killAgyTree(child);
+		}, 750);
+		escalate.unref();
 	};
 	const onAbort = () => stop();
 	opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -202,8 +217,11 @@ export async function runWebAgent(opts: WebRunOptions): Promise<WebRunResult> {
 		return { ok: false, error: message };
 	} finally {
 		clearTimeout(timer);
+		if (escalate) clearTimeout(escalate);
 		opts.signal?.removeEventListener("abort", onAbort);
 		stop();
+		// The leader has closed by now: only stragglers remain, no polite phase.
+		killAgyTree(child);
 		rmSync(agentDir, { recursive: true, force: true });
 	}
 
