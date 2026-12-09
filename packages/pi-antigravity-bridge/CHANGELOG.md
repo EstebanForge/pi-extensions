@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.21.6] - 2026-12-09
+
+### Fixed
+
+- One-shot agy subcommand spawns no longer share pi's controlling terminal (issue #51, reported by @atztao with the verified PoC): `agy models`/`usage`/`--version`, the `--gemini_dir` probe and the one-shot web delegate spawned without `detached`, so agy's embedded termenv/lipgloss opened pi's own tty and wrote OSC 11 background-color and DA queries; the terminal's reply raced pi's reader and the leftover bytes (`ESC]11;rgb:…` plus a trailing BEL) leaked into pi's stdin — prompt-editor garbage, autocomplete triggers, and the BEL reading as Ctrl+G, launching the external editor and leaving `/tmp/pi-editor-*` dirs. All five sites now spawn detached on POSIX (setsid drops the controlling tty; the reporter measured `tty_written` empty in that state), every kill path (output cap, watchdog, abort/timeout, final sweep) reaches the child's whole process group through a shared `killAgyTree` helper, and web-run `stop()` gains the driver's SIGTERM→750ms→SIGKILL escalation so a SIGTERM-ignoring agent can no longer hang the run promise forever. win32 keeps its attached semantics (`windowsHide` conhost avoidance unchanged, issue #42); the accepted trade-off is that a terminal Ctrl-C no longer reaches these children, the same one the turn driver already makes ([src/agy-spawn.ts](src/agy-spawn.ts), [src/models.ts](src/models.ts), [src/agy-version.ts](src/agy-version.ts), [src/web-tools.ts](src/web-tools.ts), [tests/tty-detach.test.ts](tests/tty-detach.test.ts)).
+
 ## [1.21.5] - 2026-12-09
 
 ### Fixed
