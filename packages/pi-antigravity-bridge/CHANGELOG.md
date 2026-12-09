@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Transient agy executor/backend failures no longer settle as successful replies (issue #50): agy can close a turn `end_turn` and stream the failure as ⚠ notice text (`⚠ NOT_FOUND (code 404): Requested entity was not found.`, `⚠ agent executor error: ... Service Unavailable`), which the OK-settle guard previously published verbatim, so pi's built-in retry and provider failover never fired on unattended sessions. The guard now reclassifies notice-shaped responses (start-anchored `⚠ agent executor error:` or `⚠ STATUS (code NNN)`, 500-char cap, checked after the quota and auth gates on the post-activity tail and the full response alike) into a retryable pi error. The constant errorMessage carries the retryable marker itself because pi-ai's `isRetryableAssistantError` has no 404/NOT_FOUND rule, and the raw notice is never echoed since its text can carry pi-ai fail-fast markers; a true permanent status burns pi's retry budget and then fails visibly (accepted trade-off) ([src/executor-notice.ts](src/executor-notice.ts), [src/provider.ts](src/provider.ts), [tests/executor-notice.test.ts](tests/executor-notice.test.ts), [tests/provider-quota.test.ts](tests/provider-quota.test.ts)).
+
 ## [1.21.4] - 2026-12-08
 
 ### Fixed

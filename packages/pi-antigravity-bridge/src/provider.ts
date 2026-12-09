@@ -46,6 +46,7 @@ import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js"
 import { SessionStore, type AgySession } from "./sessions.js";
 import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
 import { authErrorMessage, detectAuthNotice, detectStrictAuthNotice, isAuthErrorMessage } from "./auth-state.js";
+import { detectExecutorNotice, executorErrorMessage } from "./executor-notice.js";
 import { redactText } from "./redact.js";
 import { DEFAULT_ACP_DIGEST_MAX_CHARS, loadConfig } from "./config.js";
 import { GATE_MARKER, mapNativeToShadow, stripMarkerFields } from "./approval-gate.js";
@@ -2924,6 +2925,18 @@ async function runTurnDriver(
 		if (auth) {
 			deps.log?.("turn-error", { reason: "auth-expired" }, "error");
 			finalize(stream, blocks, "error", authErrorMessage());
+			return;
+		}
+		// Same strand: a transient agy executor/backend failure settles as ⚠
+		// notice text with end_turn instead of a driver error (issue #50), so
+		// unattended sessions would publish the error line as a successful reply.
+		// The start-anchored shape never occurs in real prose, so one gate covers
+		// text-only and post-activity turns. Known limits: the early return skips
+		// the background-watch arm (same as quota/auth), and pi's retry re-prompts
+		// the bound conversation, so a post-tool failure can redo side effects.
+		if (detectExecutorNotice(tailText) || detectExecutorNotice(outcome.response)) {
+			deps.log?.("turn-error", { reason: "backend-notice", notice: (outcome.response || tailText).trim().slice(0, 200) }, "error");
+			finalize(stream, blocks, "error", executorErrorMessage());
 			return;
 		}
 	}

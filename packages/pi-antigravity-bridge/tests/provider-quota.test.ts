@@ -366,6 +366,69 @@ test("a work report starting with authentication required after tools stays done
 	}
 });
 
+// Executor/backend failure notices (issue #50): transient agy errors settle as
+// ⚠ notice text with end_turn, so they must reclassify as retryable pi errors
+// (pi retry + provider failover), not successful replies.
+const EXECUTOR_404 = "⚠ NOT_FOUND (code 404): Requested entity was not found.";
+const EXECUTOR_503 = `⚠ agent executor error: generating and executing: request failed: Post "https://dailycloudcode-pa.googleapis.com/v1internal:generateContent": Service Unavailable`;
+
+test("executor 404 notice on a text-only turn settles as a retryable error (issue #50)", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: EXECUTOR_404 } }]);
+	try {
+		assertRetryable(await runTurn(h, "hello"));
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("executor 503 notice after tool activity settles as a retryable error (issue #50)", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: EXECUTOR_503 }, activities: TOOL_ACTIVITIES }]);
+	try {
+		assertRetryable(await runTurn(h, "hello"));
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("executor 503 notice as the post-activity text run settles via tailText (issue #50)", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: EXECUTOR_503 }, activities: [...TOOL_ACTIVITIES, { type: "text", delta: EXECUTOR_503 }] }]);
+	try {
+		assertRetryable(await runTurn(h, "hello"));
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("a text-only ⚠ UNAUTHENTICATED grpc notice keeps the auth fail-fast path (ordering pin)", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: "⚠ UNAUTHENTICATED (code 401): Requested entity requires an authenticated session." } }]);
+	try {
+		const t = await runTurn(h, "hello");
+		assertFastFail(t);
+		assert.match(t.message ?? "", /agy acp --login/);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("grpc 429 notice without quota copy falls to the backend notice path as retryable", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: "⚠ RESOURCE_EXHAUSTED (code 429): The backend reported capacity exhaustion." } }]);
+	try {
+		assertRetryable(await runTurn(h, "hello"));
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("a ⚠ Warning answer after tool activity stays done", async () => {
+	const response = "⚠ Warning: this will delete files in the target directory. Continue?";
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response }, activities: [...TOOL_ACTIVITIES, { type: "text", delta: response }] }]);
+	try {
+		assert.equal((await runTurn(h, "hello")).type, "done");
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
 test("aborted outcome with notice text is not reclassified", async () => {
 	const h = harness([{ outcome: { ...QUOTA_OUTCOME, aborted: true } }]);
 	try {
