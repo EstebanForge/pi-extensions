@@ -41,6 +41,7 @@ import { SubagentRoster } from "./subagent-roster.js";
 import { clampOverflowUsage, toPiUsage } from "./stream-events.js";
 import { mapAgyToolToNative } from "./native-tools.js";
 import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
+import { COMPACT_RETURN_SENTENCE } from "./lean-agent.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
 import { SessionStore, type AgySession } from "./sessions.js";
@@ -335,9 +336,12 @@ export const TOOL_PRIORITY_NOTE =
  *  scripts. Names no concrete tools (issue #48 follow-up): pi's active set
  *  varies per session and ALL_TOOLS only lists the live one, so any
  *  enumerated callable list invents tools.<name>() calls that cannot
- *  resolve. */
+ *  resolve. States codemode's own argument shape and the return-size hint
+ *  (issue #52): agy lists pi-bridge tools lazily, so without the shape here
+ *  fresh sessions burn a native read_file on codemode.json to learn it, and
+ *  large returns spill to output.txt the model then reads natively. */
 export const CODEMODE_NOTE =
-	"This conversation runs in codemode configuration: pi's direct tools are not in your tool list; call pi tools from inside codemode scripts as tools.<name>(args). Scripts run pi-side as the body of an async function: top-level await and return work. ALL_TOOLS lists the tools your scripts can actually call, searchTools(\"<query>\") ranks them, and describeTool(\"<name>\") shows a call shape before you use one. Long or multi-step work belongs in one script, not many tool calls.";
+	`This conversation runs in codemode configuration: pi's direct tools are not in your tool list; call pi tools from inside codemode scripts as tools.<name>(args). Scripts run pi-side as the body of an async function: top-level await and return work. ALL_TOOLS lists the tools your scripts can actually call, searchTools("<query>") ranks them, and describeTool("<name>") shows a call shape before you use one. codemode itself takes one argument, your script source: {"code": "<JavaScript>"}; its schema is stated here, so never read a codemode.json manifest to check it. Long or multi-step work belongs in one script, not many tool calls. ${COMPACT_RETURN_SENTENCE} Keep each script's return compact, roughly under 8 KB: larger returns can spill to a .system_generated/steps/<n>/output.txt file; if one appears anyway, read it with a codemode script, not a native read.`;
 
 /** Appended after the tool-priority note when the engine's catalog actually
  *  declares pi's builtins directly (bridgeTools "all" on ACP). On ACP the

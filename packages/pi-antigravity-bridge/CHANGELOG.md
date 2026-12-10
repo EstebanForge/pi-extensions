@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Lean-off codemode sessions no longer burn extra native `read_file` turns on bridge plumbing (issue #52, reported by @atztao-qq): `CODEMODE_NOTE` now states codemode's own argument shape (`{"code": "<JavaScript>"}`) so fresh sessions stop reading the lazy MCP manifest `codemode.json` just to learn it, carries the compact-return discipline (shared verbatim with the lean agent body via one exported constant, so the two surfaces cannot drift again), and adds a soft ~8 KB single-return hint with in-script spill recovery: larger returns can spill to a `.system_generated/steps/<n>/output.txt` file, and the note directs any spill read through a codemode script instead of a native read, without naming a concrete pi tool (the issue #48 no-tool-list rule holds, enforced by the existing test). Prompt-side only: the hint rides the system-prompt gate like the rest of the note, and the ~8 KB figure is guidance, not a contract ([src/provider.ts](src/provider.ts), [src/lean-agent.ts](src/lean-agent.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts)).
+
 ## [1.22.0] - 2026-12-09
 
 ### Changed

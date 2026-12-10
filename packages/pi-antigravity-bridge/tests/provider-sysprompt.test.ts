@@ -26,6 +26,7 @@ import {
 	rotateSessionOnCompaction,
 	sessionKey,
 } from "../src/provider.js";
+import { COMPACT_RETURN_SENTENCE, leanAgentBody } from "../src/lean-agent.js";
 import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.js";
 import { SessionStore } from "../src/sessions.js";
 import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
@@ -154,6 +155,28 @@ test("codemode note names no pi tools: the live script surface is the truth (iss
 	assert.match(CODEMODE_NOTE, /tools\.<name>\(args\)/);
 	assert.match(CODEMODE_NOTE, /ALL_TOOLS/);
 	assert.match(CODEMODE_NOTE, /describeTool/);
+});
+
+test("codemode note states the codemode argument shape so no manifest read is needed (issue #52)", () => {
+	// agy lists pi-bridge tools lazily; fresh sessions burned a first native
+	// read_file on codemode.json just to learn the single-argument shape.
+	assert.match(CODEMODE_NOTE, /\{\s*"code"\s*:/);
+	assert.match(CODEMODE_NOTE, /codemode\.json/);
+});
+
+test("codemode note and lean body share the compact-return sentence (issue #52)", () => {
+	assert.ok(CODEMODE_NOTE.includes(COMPACT_RETURN_SENTENCE));
+	assert.ok(leanAgentBody({ tools: [{ name: "codemode" }] }).includes(COMPACT_RETURN_SENTENCE));
+});
+
+test("codemode note keeps returns small and recovers spills in-script, naming no pi tool (issue #52)", () => {
+	// ~8 KB stays under agy's observed ~10-12 KB spill threshold; the hint is
+	// soft guidance, not a codemode contract (tokens are not bytes).
+	assert.match(CODEMODE_NOTE, /8 ?KB/);
+	assert.match(CODEMODE_NOTE, /output\.txt/);
+	for (const name of ["read", "ls", "grep", "find", "edit", "write", "bash"]) {
+		assert.equal(CODEMODE_NOTE.includes(`tools.${name}`), false);
+	}
 });
 
 test("codemode and ACP notes compose after the shared note", () => {

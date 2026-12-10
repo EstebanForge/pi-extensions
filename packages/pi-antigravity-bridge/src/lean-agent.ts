@@ -31,6 +31,13 @@ export interface LeanAgentTool {
 	description?: string;
 }
 
+/** The compact-return discipline, shared verbatim by the lean agent body and
+ *  the lean-off CODEMODE_NOTE (src/provider.ts) so the two surfaces cannot
+ *  drift (issue #52: the note lacked what the lean body had, and lean-off
+ *  sessions paid for it in spill and schema reads). */
+export const COMPACT_RETURN_SENTENCE =
+	"Batch related steps into one script; compute and filter inside the script and return only what the answer needs.";
+
 /** Body for the lean agent file, derived from the LIVE authorized bridge
  *  catalog at spawn time: the three runtime shapes (codemode bridged /
  *  defaults bridged / pair only) each get the protocol their surface needs.
@@ -57,7 +64,7 @@ export function leanAgentBody({ tools }: { tools: ReadonlyArray<LeanAgentTool> }
 			parts.push(
 				'Scripts run pi-side as the body of an async function: top-level await and return work; call pi tools as tools.<name>(args). ALL_TOOLS lists every callable tool, searchTools("<query>") ranks them, and describeTool("<name>") shows a call shape before you use it.',
 			);
-		parts.push("Batch related steps into one script; compute and filter inside the script and return only what the answer needs.");
+		parts.push(COMPACT_RETURN_SENTENCE);
 	}
 	parts.push(
 		'Other pi tools (extensions) are not advertised by name: call ToolName "bridge_tool_info" with Arguments {"names":["*"]} to list them, or {"names":["<tool>"]} for one tool\'s schema, then run the tool by its ToolName.',
