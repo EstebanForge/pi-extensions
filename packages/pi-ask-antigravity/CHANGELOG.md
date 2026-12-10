@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.8] - 2026-12-10
+
+### Fixed
+
+- Detach `agy models` discovery on POSIX (`detached: true`, `windowsHide: true`, and process-group `SIGKILL` on watchdog timeout) so `agy`'s embedded terminal probes cannot open `/dev/tty` and race pi's stdin reader (issue #51).
+
 ## [1.3.7] - 2026-11-24
 
 ### Changed

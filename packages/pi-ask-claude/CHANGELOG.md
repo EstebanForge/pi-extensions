@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.3] - 2026-12-10
+
+### Fixed
+
+- Detach `claude --version` probe on POSIX (`detached: true`, `windowsHide: true`, and process-group `SIGKILL` on watchdog timeout) so child terminal probes cannot open `/dev/tty` and race pi's stdin reader (issue #51).
+
 ## [1.1.2] - 2026-11-10
 
 ### Added
