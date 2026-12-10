@@ -1647,9 +1647,9 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					`  engine:        ${engine}`,
 					`  bridge:        ${config.bridgeTools}${port ? ` (port ${port})` : " (not running)"}`,
 					...(config.bridgeTools === "codemode" && !pi.getActiveTools().includes("codemode")
-						? ["  bridge:        codemode tool INACTIVE in pi; the engine sees an all-mode catalog without the codemode note. Activate with --tools codemode or the defaultTools setting."]
+						? ["  bridge:        codemode tool INACTIVE in pi; the engine sees a catalog without ACP's direct builtins or the codemode note. Activate with --tools codemode or the defaultTools setting."]
 						: config.bridgeTools === "all" && !ctx.bridgeTools().some((tool) => tool.name === "codemode")
-							? ["  bridge:        codemode not in the engine catalog (inactive in pi or session-hidden); activate it with --tools codemode or the defaultTools setting to add the script batch surface."]
+							? ["  bridge:        codemode inactive or session-hidden (pi registers it inactive by default); the engine catalog has no codemode tool. --tools codemode or the defaultTools setting adds the script batch surface."]
 							: []),
 					`  driver:        ${snap.state}${snap.pid ? ` pid=${snap.pid}` : ""}${snap.conversationId ? ` session=${snap.conversationId.slice(0, 8)}` : ""}`,
 					`  driver stats:  spawns=${snap.stats.spawns} turns=${snap.stats.turns} reused=${snap.stats.reused} recycles=${snap.stats.recycles}${snap.stats.lastRecycleReason ? ` (last: ${snap.stats.lastRecycleReason})` : ""}`,
@@ -1977,7 +1977,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					);
 					if (val === "codemode" && !pi.getActiveTools().includes("codemode")) {
 						ui?.notify(
-							"pi's codemode tool is inactive, so the engine sees an all-mode catalog and no codemode note. Activate it first: --tools codemode, the defaultTools setting, or /tools.",
+							"pi's codemode tool is inactive, so the engine sees a catalog without ACP's direct builtins and no codemode note. Activate it first: --tools codemode, the defaultTools setting, or /tools.",
 							"warning",
 						);
 					}
@@ -1999,7 +1999,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					if (val === "hide") ctx.hiddenBridgeTools.add(name);
 					else ctx.hiddenBridgeTools.delete(name);
 					ui?.notify(`${name}: ${val === "hide" ? "hidden from Antigravity" : "visible if active in Pi"}. No MCP config changed.`, "info");
-					if (val === "hide" && name !== "codemode" && ctx.bridgeTools().some((tool) => tool.name === "codemode")) {
+					if (val === "hide" && name !== "codemode" && pi.getActiveTools().includes(name) && ctx.bridgeTools().some((tool) => tool.name === "codemode")) {
 						ui?.notify(`${name} stays reachable from codemode scripts (they run pi-side past this hide); hide codemode too to close that path.`, "info");
 					}
 				} else {

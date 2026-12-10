@@ -2221,8 +2221,12 @@ async function runTurnDriver(
 	}
 	const codemodeNote = config.bridgeTools === "codemode" && codemodeBridged;
 	// Issue #55: bridgeTools "all" ships the short mixed variant, never
-	// CODEMODE_NOTE (its "no direct tools" premise is false there).
-	const codemodeMixedNote = config.bridgeTools === "all" && codemodeBridged;
+	// CODEMODE_NOTE (its "no direct tools" premise is false there). The two
+	// notes are mutually exclusive by config: bridgeTools is one value. The
+	// mixed note requires a probe dep: without one the catalog is unknown,
+	// and a note for a tool the engine cannot call is worse than none.
+	const codemodeMixedNote =
+		config.bridgeTools === "all" && (deps.catalogHasTool || deps.hasActiveTool) && codemodeBridged;
 	// The ACP note ships only when the engine's catalog actually declares
 	// pi's builtins: bridgeTools "all" on ACP AND bash in pi's active set
 	// (pi can start with a narrowed toolset; a hidden bash is a deliberate
