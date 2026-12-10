@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.22.0] - 2026-12-09
+
+### Changed
+
+- Lean agent mode is now opt-in via config file or env only, and the keys are renamed: `acp.leanAgent` → `acp.leanAgentOptIn`, `AGY_ACP_LEAN_AGENT` → `AGY_ACP_LEAN_AGENT_OPT_IN`. A tools-minimal custom agent sits in a gray area of the Antigravity Additional Terms §6 (modifying/repurposing the harness vs the permitted custom-agent and ACP carve-outs), so enablement is a deliberate hand edit of config.json (or the env var). The retired names are never migrated and never read: an install that had lean on before the rename starts with lean off, gets a config warning pointing at the new names on every load (only a truthy retired value warns, so the `leanAgent: false` that every 1.21.x save persisted stays silent), and re-enables only by editing the file again; the next unrelated save drops the retired key, removing the warning with it. Runtime behavior is unchanged. Parse, round-trip, retired-name, and warning-summary coverage in [tests/acp-config.test.ts](tests/acp-config.test.ts) and [tests/config.test.ts](tests/config.test.ts), surface contract in [tests/lean-config-only.test.ts](tests/lean-config-only.test.ts) ([src/config.ts](src/config.ts)). The README gains a dedicated Lean agent section under the Terms of Service notice covering mechanics, enablement, the §6 gray area (replacement of agy's default components, the token-footprint telemetry signature), risks, and the at-your-own-risk disclaimer ([README.md](README.md)).
+
+### Removed
+
+- Every lean agent UI surface: the `/agy lean on|off` subcommand, the settings picker row, the settings status row, the picker-close toast entry, and both usage-string mentions ([extensions/index.ts](extensions/index.ts), [tests/lean-config-only.test.ts](tests/lean-config-only.test.ts)).
+
 ## [1.21.6] - 2026-12-09
 
 ### Fixed
