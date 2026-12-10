@@ -170,8 +170,9 @@ test("codemode note and lean body share the compact-return sentence (issue #52)"
 });
 
 test("codemode note keeps returns small and recovers spills in-script, naming no pi tool (issue #52)", () => {
-	// ~8 KB stays under agy's observed ~10-12 KB spill threshold; the hint is
-	// soft guidance, not a codemode contract (tokens are not bytes).
+	// ~8 KB aims under the spill threshold the reporter observed (~10-12 KB,
+	// issue #52, one host); the hint is soft guidance, not a codemode contract
+	// (tokens are not bytes).
 	assert.match(CODEMODE_NOTE, /8 ?KB/);
 	assert.match(CODEMODE_NOTE, /output\.txt/);
 	for (const name of ["read", "ls", "grep", "find", "edit", "write", "bash"]) {

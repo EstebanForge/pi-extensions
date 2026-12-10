@@ -647,6 +647,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	};
 	const sendTaskWake = (content: string): void => {
 		if (backgroundWatchDisposed) return;
+		if (!loadConfig().backgroundWatch) return; // kill switch silences even an already-running watch
 		try {
 			// Custom message at user-role authority: redact secrets, banner and
 			// liveness-only wording come from buildTaskWakeContent.
@@ -662,7 +663,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// onSettle), so its armed record needs the twin here or it re-arms
 		// forever (issue #53 orphan-armed gap).
 		const superseded = backgroundWatchers.get(conversationId);
-		if (superseded) {
+		if (superseded && !superseded.handle.stopped) {
 			superseded.handle.stop();
 			persistSettledTwin(conversationId, superseded.armedAt, []);
 		}
@@ -1494,6 +1495,7 @@ function settingsRows(ctx: AgyCommandCtx): string[] {
 		row("permissions:", perm),
 		row("AskAntigravity tool:", config.askTool ? "on" : "off"),
 		row("Web tools:", config.webTools ? "on" : "off"),
+		row("Background watch:", config.backgroundWatch ? "on" : "off"),
 		row("AskAntigravity model:", config.defaultModel),
 		row("AskAntigravity thinking:", config.defaultThinking),
 		row("bridge tools:", config.bridgeTools),

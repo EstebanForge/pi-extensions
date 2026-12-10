@@ -130,7 +130,16 @@ export function armBackgroundWatch(opts: BackgroundWatchOptions): BackgroundWatc
 				}
 				firstPoll = false;
 			}
-			const current = tasks.filter((t) => t.modifiedMs >= opts.turnStartMs && baseline.get(t.id) !== keyOf(t));
+			// Skip only logs the baseline proves quiet AND that never entered
+			// tracking: a baselined task that later reads known-active (lsof
+			// recovered mid-watch) must keep flowing, or a quiet runner that
+			// ends without a final write never wakes (peer review R1). Sticky
+			// once tracked: the skip is an entry gate, not a per-poll filter.
+			const current = tasks.filter(
+				(t) =>
+					t.modifiedMs >= opts.turnStartMs &&
+					(tracked.has(t.id) || baseline.get(t.id) !== keyOf(t) || (t.livenessKnown && t.active)),
+			);
 			if (current.length > 0) everSeen = true;
 			const seen = new Set<number>();
 			for (const t of current) {

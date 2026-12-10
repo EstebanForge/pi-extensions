@@ -377,7 +377,8 @@ export function toPiModel(entry: AgyModelEntry, input: Array<"text" | "image"> =
 		// none is ever sent.
 		reasoning: effortDriven,
 		// pi 1.9 model lists: disambiguates bridge entries from same-id models
-		// of other providers. rank stays unset on purpose (demotes fuzzy picks).
+		// of other providers. rank stays unset: nonzero demotes fuzzy picks,
+		// unset keeps the built-in tier.
 		label: "agy bridge",
 		...(effortDriven ? { thinkingLevelMap: thinkingLevelMapFor(entry.efforts!) } : {}),
 		// Input advertising comes from the caller: both engines deliver

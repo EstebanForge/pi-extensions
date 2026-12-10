@@ -9,6 +9,7 @@ import path from "node:path";
 import { test } from "vitest";
 import {
 	listAgyTasks,
+	nativeOwners,
 	parseLsofOwners,
 	procFdOwners,
 	scanAgyTasks,
@@ -253,7 +254,7 @@ test("procFdOwners: unlinked-but-held fd stays unmatchable (rotation rule)", asy
 	}
 });
 
-test("procFdOwners: unreadable foreign dirs and no readable ones -> UNKNOWN, not empty", { skip: process.platform === "win32" }, async () => {
+test("procFdOwners: unreadable foreign dirs and no readable ones -> UNKNOWN, not empty", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
 	// hidepid=2 / sandbox: a naive scan would return {} = known-idle and
 	// silently baseline held logs. It must degrade to unknown instead.
 	const { dir, log } = heldLog();
@@ -283,6 +284,20 @@ test("procFdOwners: deadline hit mid-scan -> unknown, never partial", async () =
 	const procRoot = fakeProc([{ pid: "4242", links: [{ fd: "3", target: log }] }]);
 	try {
 		assert.equal(await procFdOwners([log], { procRoot, deadlineMs: -1 }), undefined);
+	} finally {
+		cleanupProc(procRoot);
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("nativeOwners: a proc deadline does not fall through to lsof (peer review R3)", { skip: !isLinux }, async () => {
+	// lsof on this machine would answer (that is the point of #53: it is slow,
+	// not absent), so an undefined result here proves the scan's deadline hit
+	// is reported as unknown instead of paying a second 5s stall.
+	const { dir, log } = heldLog();
+	const procRoot = fakeProc([{ pid: "4242", links: [{ fd: "3", target: log }] }]);
+	try {
+		assert.equal(await nativeOwners([log], { procRoot, deadlineMs: -1 }), undefined);
 	} finally {
 		cleanupProc(procRoot);
 		fs.rmSync(dir, { recursive: true, force: true });

@@ -326,6 +326,36 @@ test("poll-1 unknown liveness: a log that grows later still re-enters the watch 
 	assert.match(wakes[0]!, /task-2/);
 });
 
+test("a task that turns known-active after an unknown baseline wakes when it goes idle (peer review R1)", async () => {
+	// Poll 1 baselines on (bytes, mtime) during an outage; poll 2 recovers the
+	// reading and shows a quiet-but-RUNNING task (e.g. sleep 600). The baseline
+	// must not suppress it: once tracked, it stays tracked and its eventual
+	// idle settles the watch with a wake, like any live background task.
+	const clock = makeClock();
+	const wakes: string[] = [];
+	const settles: Array<{ outcome: string; taskIds: number[] }> = [];
+	let polls = 0;
+	const scanner: Scanner = async () => {
+		polls += 1;
+		// Polls 2-4: known active, unchanged bytes. Poll 5+: the holder closed
+		// the log without a final write (idle, same key).
+		const active = polls >= 2 && polls <= 4;
+		const known = polls >= 2;
+		return [task({ active, livenessKnown: known, bytes: 100, modifiedMs: 0 })];
+	};
+	const watch = armBackgroundWatch({
+		...makeOpts(clock, scanner, (c) => wakes.push(c)),
+		onSettle: (r) => settles.push(r),
+	});
+	for (let i = 0; i < 40 && !watch.stopped; i++) {
+		await clock.sleep(5_000);
+	}
+	await tick();
+	assert.equal(watch.stopped, true);
+	assert.equal(wakes.length, 1, `expected one wake, got ${JSON.stringify(wakes)}`);
+	assert.deepEqual(settles, [{ outcome: "settled", taskIds: [2] }]);
+});
+
 test("a one-poll lsof outage on a baselined finished log does not resurrect a wake", async () => {
 	const clock = makeClock();
 	const wakes: string[] = [];

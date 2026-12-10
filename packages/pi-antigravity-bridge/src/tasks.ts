@@ -180,12 +180,17 @@ export async function listAgyTasks(
 }
 
 /** Production liveness: /proc fd scan on Linux (issue #53), lsof on every
- *  other platform. A scan that cannot prove readability (hidepid=2, EACCES
- *  sandboxes, deadline) degrades to lsof before it degrades to unknown. */
-async function nativeOwners(logPaths: string[]): Promise<Map<string, Set<number>> | undefined> {
+ *  other platform. Unreadable procfs (hidepid=1, EACCES sandboxes) degrades
+ *  to lsof before it degrades to unknown; a scan that blew its own deadline
+ *  reports unknown directly — lsof would only stall again on the same load. */
+export async function nativeOwners(
+	logPaths: string[],
+	opts: ProcScanOptions = {},
+): Promise<Map<string, Set<number>> | undefined> {
 	if (process.platform === "linux") {
-		const owners = await procFdOwners(logPaths);
-		if (owners !== undefined) return owners;
+		const scan = await scanProcFd(logPaths, opts);
+		if ("owners" in scan) return scan.owners;
+		if (scan.unknown === "deadline") return undefined;
 	}
 	const raw = await lsofOwners(logPaths);
 	return raw === undefined ? undefined : parseLsofOwners(raw);
@@ -200,28 +205,38 @@ export interface ProcScanOptions {
 	now?: () => number;
 }
 
+type ProcScanOutcome = { owners: Map<string, Set<number>> } | { unknown: "deadline" | "unreadable" };
+
 /** Linux liveness without lsof: match /proc/<pid>/fd readlinks against the
  *  target log paths (issue #53). Targets match by realpath — /proc
  *  readlinks expose the PHYSICAL path while scanned log paths may pass
  *  symlinks (Fedora ostree /var/home). An unlinked-but-held fd reads
  *  "path (deleted)" and stays unmatchable on purpose, same rule as
  *  parseLsofOwners: a rotation survivor must not light up the replacement
- *  file at the same path. Returns undefined — never an empty map — when
+ *  file at the same path. Reports unknown — never an empty map — when
  *  liveness is UNKNOWN: /proc unreadable, no foreign fd dir readable
- *  (hidepid=2 hides foreign pids entirely), or the deadline hit. A solo
- *  pid namespace (nothing foreign to read) is genuinely known-idle. */
+ *  (hidepid=1 lists pids but blocks their fd dirs; EACCES sandboxes are
+ *  the same shape), or the deadline hit. hidepid=2 instead hides foreign-
+ *  uid pids from readdir entirely, so neither counter moves and the scan
+ *  proves same-uid holders only; that is the only uid that writes these
+ *  logs, and unprivileged lsof had the same limit. */
 export async function procFdOwners(
 	logPaths: string[],
 	opts: ProcScanOptions = {},
 ): Promise<Map<string, Set<number>> | undefined> {
-	if (logPaths.length === 0) return new Map();
+	const scan = await scanProcFd(logPaths, opts);
+	return "owners" in scan ? scan.owners : undefined;
+}
+
+async function scanProcFd(logPaths: string[], opts: ProcScanOptions): Promise<ProcScanOutcome> {
+	if (logPaths.length === 0) return { owners: new Map() };
 	const now = opts.now ?? Date.now;
 	const deadline = now() + (opts.deadlineMs ?? PROC_SCAN_BUDGET_MS);
 	const procRoot = opts.procRoot ?? "/proc";
 	try {
 		await readdir(path.join(procRoot, "self", "fd"));
 	} catch {
-		return undefined;
+		return { unknown: "unreadable" };
 	}
 	const targets = new Map<string, string>();
 	await Promise.all(
@@ -233,19 +248,19 @@ export async function procFdOwners(
 			}
 		}),
 	);
-	if (targets.size === 0) return new Map();
+	if (targets.size === 0) return { owners: new Map() };
 	let dirEntries;
 	try {
 		dirEntries = await readdir(procRoot, { withFileTypes: true });
 	} catch {
-		return undefined;
+		return { unknown: "unreadable" };
 	}
 	const owners = new Map<string, Set<number>>();
 	let readableForeign = 0;
 	let unreadableForeign = 0;
 	for (const entry of dirEntries) {
 		if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) continue;
-		if (now() > deadline) return undefined;
+		if (now() > deadline) return { unknown: "deadline" };
 		const isSelf = entry.name === String(process.pid);
 		const fdDir = path.join(procRoot, entry.name, "fd");
 		let fds: string[];
@@ -261,6 +276,7 @@ export async function procFdOwners(
 		}
 		const pid = Number(entry.name);
 		for (const fd of fds) {
+			if (now() > deadline) return { unknown: "deadline" };
 			let target: string;
 			try {
 				target = await readlink(path.join(fdDir, fd));
@@ -274,8 +290,8 @@ export async function procFdOwners(
 			set.add(pid);
 		}
 	}
-	if (unreadableForeign > 0 && readableForeign === 0) return undefined;
-	return owners;
+	if (unreadableForeign > 0 && readableForeign === 0) return { unknown: "unreadable" };
+	return { owners };
 }
 
 /** Last bytes of a task log for the tail command. Empty string on any

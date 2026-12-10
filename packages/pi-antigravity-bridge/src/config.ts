@@ -162,9 +162,10 @@ export interface AgyConfig {
 	 *  headless RPC orchestrators (issue #53): every wake is a triggerTurn
 	 *  follow-up, so even a genuine completion notice starts a new turn that
 	 *  replaces the orchestrator's canonical reply — and RPC hosts that exit
-	 *  at agent_settled lose the notice anyway. Read live per arm, so /agy
-	 *  config edits apply without a restart. Env AGY_BACKGROUND_WATCH wins
-	 *  over the file. */
+	 *  at agent_settled lose the notice anyway. Read live per arm and per
+	 *  wake, so /agy config edits apply without a restart: off also silences
+	 *  an already-running watch's wake. Env AGY_BACKGROUND_WATCH wins over
+	 *  the file. */
 	backgroundWatch: boolean;
 	/** Set after the one-time notice about a leftover legacy invokeTool patch
 	 *  on the installed pi. The notice never repeats; /agy patch-cleanup is
