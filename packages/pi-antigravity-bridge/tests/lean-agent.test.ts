@@ -75,6 +75,25 @@ describe("lean-agent body", () => {
 		assert.doesNotMatch(body, /Direct pi tools/);
 	});
 
+	test("mixed catalog: codemode is an additive batch surface, not the only path (issue #55)", () => {
+		const body = leanAgentBody({
+			tools: [
+				{ name: "read" },
+				{ name: "bash" },
+				{ name: "codemode", description: "PI-CODEMODE-DESCRIPTION" },
+			],
+		});
+		assert.match(body, /Direct pi tools/);
+		assert.match(body, /can also run through ToolName "codemode"/);
+		assert.match(body, /"code"/);
+		assert.match(body, /PI-CODEMODE-DESCRIPTION/);
+		// The flat sentence would contradict the direct list above.
+		assert.doesNotMatch(body, /All pi tool work/);
+		assert.match(body, /return only what the answer needs/);
+		assert.match(body, /bridge_tool_info/);
+		assert.match(body, /bridge_poll_result/);
+	});
+
 	test("empty catalog: pair-only body still teaches the protocol", () => {
 		const body = leanAgentBody({ tools: [] });
 		assert.match(body, /call_mcp_tool/);

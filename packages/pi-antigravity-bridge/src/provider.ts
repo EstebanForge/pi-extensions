@@ -343,6 +343,15 @@ export const TOOL_PRIORITY_NOTE =
 export const CODEMODE_NOTE =
 	`This conversation runs in codemode configuration: pi's direct tools are not in your tool list; call pi tools from inside codemode scripts as tools.<name>(args). Scripts run pi-side as the body of an async function: top-level await and return work. ALL_TOOLS lists the tools your scripts can actually call, searchTools("<query>") ranks them, and describeTool("<name>") shows a call shape before you use one. codemode itself takes one argument, your script source: {"code": "<JavaScript>"}; its schema is stated here, so never read a codemode.json manifest to check it. Long or multi-step work belongs in one script, not many tool calls. ${COMPACT_RETURN_SENTENCE} Keep each script's return compact, roughly under 8 KB: larger returns can spill to a .system_generated/steps/<n>/output.txt file; if one appears anyway, read it with a codemode script, not a native read.`;
 
+/** Issue #55: shipped in bridgeTools "all" when the bridged catalog actually
+ *  has codemode. CODEMODE_NOTE cannot ride there: its premise ("direct tools
+ *  are not in your tool list") is false in a mixed catalog and it would
+ *  contradict ACP_TOOL_NOTE. The mixed variant stays engine-neutral ("call
+ *  tools directly", whichever surface the engine has) and states codemode's
+ *  pair-call shape (#52: no manifest read) plus the compact-return hint. */
+export const CODEMODE_MIXED_NOTE =
+	`codemode is also available for batched or multi-step work: call bridge_call_tool with name "codemode" and arguments_json {"code": "<JavaScript source>"}; its schema is stated here, so never read a codemode.json manifest to check it. Call tools directly for single operations; a script earns its keep when several steps or tools compose into one answer. Scripts run pi-side as the body of an async function: top-level await and return work, and they call pi tools as tools.<name>(args); ALL_TOOLS lists the tools your scripts can actually call, searchTools("<query>") ranks them, and describeTool("<name>") shows a call shape before you use one. ${COMPACT_RETURN_SENTENCE} Keep each script's return compact, roughly under 8 KB: larger returns can spill to a .system_generated/steps/<n>/output.txt file; read it with a codemode script.`;
+
 /** Appended after the tool-priority note when the engine's catalog actually
  *  declares pi's builtins directly (bridgeTools "all" on ACP). On ACP the
  *  native tools run agy-side and a silent native command past the bridge's
@@ -355,7 +364,7 @@ export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; lean?: boolean; sysPromptUpdate?: boolean },
+	options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpToolsDirect?: boolean; lean?: boolean; sysPromptUpdate?: boolean },
 ): string {
 	const parts: string[] = [];
 	if (systemPrompt) {
@@ -380,10 +389,11 @@ export function buildFullPrompt(
  *  staged agent file (which concatenates the notes without buildFullPrompt).
  *  Lean sessions ship NO notes: every note asserts a typed per-tool surface
  *  a lean agent never has; the staged lean agent body is the protocol. */
-function toolNotes(options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; lean?: boolean }): string {
+function toolNotes(options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpToolsDirect?: boolean; lean?: boolean }): string {
 	if (options?.lean) return "";
 	const parts = [TOOL_PRIORITY_NOTE];
 	if (options?.acpToolsDirect) parts.push(ACP_TOOL_NOTE);
+	if (options?.codemodeMixed) parts.push(CODEMODE_MIXED_NOTE);
 	if (options?.codemodeOnly) parts.push(CODEMODE_NOTE);
 	return parts.join("\n\n");
 }
@@ -817,6 +827,11 @@ export interface StreamSimpleDeps {
 	 *  adapt to the catalog the engine actually got; omitted in tests,
 	 *  which reads as "the configured mode is authoritative". */
 	hasActiveTool?: (name: string) => boolean;
+	/** Live bridged-catalog membership: the same filter chain the engine
+	 *  sees (mode, active set, session hides). Omitted in tests, which
+	 *  fall back to hasActiveTool or "the configured mode is
+	 *  authoritative". */
+	catalogHasTool?: (name: string) => boolean;
 	/** Per-provider handoff runtime: the mode each session key's last
 	 *  dispatched turn used (continuations must settle under the same
 	 *  contract as the parked turn) and consecutive warm-session rebuild
@@ -1719,6 +1734,10 @@ export interface DriverDeps {
 	leanAgent?: boolean;
 	/** Live pi-side tool visibility (see StreamSimpleDeps). */
 	hasActiveTool?: (name: string) => boolean;
+	/** Live bridged-catalog membership (mode + active set + session hides).
+	 *  Prompt notes must match the catalog the engine actually got; omitted
+	 *  in tests, which fall back to hasActiveTool or "authoritative". */
+	catalogHasTool?: (name: string) => boolean;
 	/** Per-provider handoff runtime (see StreamSimpleDeps). */
 	handoffRuntime?: {
 		mode: Map<string, "digest" | "sync">;
@@ -2186,21 +2205,24 @@ async function runTurnDriver(
 	// settle contract below so a digest redelivery over a sync-latched
 	// session settles digest-shaped.
 	let digestDispatched = false;
-	// The codemode note ships only when the engine's catalog actually has
-	// the tool: pi registers codemode inactive by default, and the note
-	// would otherwise point at scripts the engine cannot call. No probe
-	// dep (tests) reads as "the configured mode is authoritative".
-	let codemodeNote = false;
-	if (config.bridgeTools === "codemode") {
-		// A stale pi handle throws on getActiveTools after /reload or a
-		// session replacement; fall back to the configured value rather
-		// than killing the turn from the prompt-builder path.
+	// A codemode note ships only when the engine's catalog actually has the
+	// tool: pi registers codemode inactive by default, and the note would
+	// otherwise point at scripts the engine cannot call. The probe reads the
+	// LIVE bridged catalog (active AND not session-hidden); hasActiveTool
+	// alone misses /agy tools hide codemode. No probe dep (tests) reads as
+	// "the configured mode is authoritative".
+	let codemodeBridged = true;
+	if (deps.catalogHasTool || deps.hasActiveTool) {
 		try {
-			codemodeNote = deps.hasActiveTool?.("codemode") ?? true;
+			codemodeBridged = deps.catalogHasTool?.("codemode") ?? deps.hasActiveTool?.("codemode") ?? true;
 		} catch {
-			codemodeNote = true;
+			codemodeBridged = true;
 		}
 	}
+	const codemodeNote = config.bridgeTools === "codemode" && codemodeBridged;
+	// Issue #55: bridgeTools "all" ships the short mixed variant, never
+	// CODEMODE_NOTE (its "no direct tools" premise is false there).
+	const codemodeMixedNote = config.bridgeTools === "all" && codemodeBridged;
 	// The ACP note ships only when the engine's catalog actually declares
 	// pi's builtins: bridgeTools "all" on ACP AND bash in pi's active set
 	// (pi can start with a narrowed toolset; a hidden bash is a deliberate
@@ -2466,7 +2488,7 @@ async function runTurnDriver(
 				// coordinator calls throw on invariants: both must fail the turn
 				// visibly, not surface as an unhandled rejection.
 				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, lean, sysPromptUpdate: sysPlan.ship === "update" }) + stageImageNote(syncImages),
+					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, sysPromptUpdate: sysPlan.ship === "update" }) + stageImageNote(syncImages),
 					images: syncImages,
 				});
 				turn.bound(key);
@@ -2510,7 +2532,7 @@ async function runTurnDriver(
 						});
 						const fresh = turn.loadFailed({
 							prompt:
-								buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, lean }) +
+								buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean }) +
 								stageImageNote(syncImages),
 							images: syncImages,
 						});
@@ -2643,7 +2665,7 @@ async function runTurnDriver(
 				const stagedBody = [
 					SYSTEM_PROMPT_PREAMBLE,
 					rawSysPrompt,
-					toolNotes({ codemodeOnly: codemodeNote, acpToolsDirect, lean }),
+					toolNotes({ codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean }),
 				].join("\n\n");
 				const stagedName = stageSyspromptAgent(stagedBody);
 				if (stagedName) {
@@ -2699,7 +2721,7 @@ async function runTurnDriver(
 						// Both features off: the variant would equal the plain prompt.
 						if (!fbSys && !freshDigest?.text) return undefined;
 						return {
-							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, lean }) + stageImageNote(runImages),
+							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean }) + stageImageNote(runImages),
 							contextBlock: freshDigest?.text
 								? {
 										uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
@@ -2718,6 +2740,7 @@ async function runTurnDriver(
 				? buildLateResultPrompt(late, deliveredPrompt || undefined)
 				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, {
 						codemodeOnly: codemodeNote,
+						codemodeMixed: codemodeMixedNote,
 						acpToolsDirect,
 						lean,
 						// Inert unless sysPrompt is set (update ship): the preamble
@@ -3300,6 +3323,7 @@ export function createStreamSimple(
 				pendingCompactionHandoff: deps.pendingCompactionHandoff,
 				handoffRuntime,
 				hasActiveTool: deps.hasActiveTool,
+				catalogHasTool: deps.catalogHasTool,
 				// Record the engine of the driver that will ACTUALLY run: if the
 				// ACP driver is absent, the config switch falls back to stream,
 				// and keying the session as @acp would store a stream

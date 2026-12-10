@@ -812,6 +812,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		gateUnavailable: () => gateUnavailable,
 		pendingCompactionHandoff,
 		hasActiveTool: (name) => pi.getActiveTools().includes(name),
+		catalogHasTool: (name) => getBridgeTools().some((tool) => tool.name === name),
 		engine,
 		leanAgent,
 		log: fileLog.log.bind(fileLog),
@@ -1647,7 +1648,9 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					`  bridge:        ${config.bridgeTools}${port ? ` (port ${port})` : " (not running)"}`,
 					...(config.bridgeTools === "codemode" && !pi.getActiveTools().includes("codemode")
 						? ["  bridge:        codemode tool INACTIVE in pi; the engine sees an all-mode catalog without the codemode note. Activate with --tools codemode or the defaultTools setting."]
-						: []),
+						: config.bridgeTools === "all" && !ctx.bridgeTools().some((tool) => tool.name === "codemode")
+							? ["  bridge:        codemode not in the engine catalog (inactive in pi or session-hidden); activate it with --tools codemode or the defaultTools setting to add the script batch surface."]
+							: []),
 					`  driver:        ${snap.state}${snap.pid ? ` pid=${snap.pid}` : ""}${snap.conversationId ? ` session=${snap.conversationId.slice(0, 8)}` : ""}`,
 					`  driver stats:  spawns=${snap.stats.spawns} turns=${snap.stats.turns} reused=${snap.stats.reused} recycles=${snap.stats.recycles}${snap.stats.lastRecycleReason ? ` (last: ${snap.stats.lastRecycleReason})` : ""}`,
 					`  sessions:      ${ctx.store.size} bound`,
@@ -1979,7 +1982,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 						);
 					}
 				} else {
-					ui?.notify(`bridge: ${loadConfig().bridgeTools}\nusage: /agy bridge all|mcp|codemode|none\n  all: active pi tools except the core builtins (ACP declares the seven defaults directly; pi 1.x builtin MCP and tool_search tools bridge on both engines). mcp: active pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active; without it this behaves like all, minus ACP's direct builtins). none: no pi tools (an active approval gate still runs the listener gate-only).`, "info");
+					ui?.notify(`bridge: ${loadConfig().bridgeTools}\nusage: /agy bridge all|mcp|codemode|none\n  all: active pi tools except the core builtins, plus codemode when pi has it active (ACP declares the seven defaults directly; pi 1.x builtin MCP and tool_search tools and codemode bridge through the info/call pair on both engines). mcp: active pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active; without it this behaves like all, minus ACP's direct builtins). none: no pi tools (an active approval gate still runs the listener gate-only).`, "info");
 				}
 				return;
 			}
@@ -1996,6 +1999,9 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					if (val === "hide") ctx.hiddenBridgeTools.add(name);
 					else ctx.hiddenBridgeTools.delete(name);
 					ui?.notify(`${name}: ${val === "hide" ? "hidden from Antigravity" : "visible if active in Pi"}. No MCP config changed.`, "info");
+					if (val === "hide" && name !== "codemode" && ctx.bridgeTools().some((tool) => tool.name === "codemode")) {
+						ui?.notify(`${name} stays reachable from codemode scripts (they run pi-side past this hide); hide codemode too to close that path.`, "info");
+					}
 				} else {
 					ui?.notify(`Exposed active Pi tools: ${ctx.bridgeTools().map((tool) => tool.name).join(", ") || "(none)"}\nHidden in this session: ${[...ctx.hiddenBridgeTools].join(", ") || "(none)"}\n/agy tools hide|show <exact Pi tool name> | reset\nUse Pi's /mcp or pi.setActiveTools() to change the underlying active tools.`, "info");
 				}
@@ -2168,7 +2174,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "bridge",
 			label: "Bridge tools",
 			description:
-				"Which pi tools the MCP bridge exposes to agy. all (default): every pi tool except the core builtins; pi 1.x builtin MCP and tool_search tools ride the proxied pair on both engines, and on ACP the builtins (read, ls, grep, find, edit, write, bash) are declared directly so long commands ride the poll machinery. mcp: pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active, e.g. --tools codemode). none: no pi tools (an active approval gate still runs the listener gate-only).",
+				"Which pi tools the MCP bridge exposes to agy. all (default): every pi tool except the core builtins, plus codemode when pi has it active; pi 1.x builtin MCP and tool_search tools and codemode ride the proxied pair on both engines, and on ACP the builtins (read, ls, grep, find, edit, write, bash) are declared directly so long commands ride the poll machinery. mcp: pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active, e.g. --tools codemode). none: no pi tools (an active approval gate still runs the listener gate-only).",
 			currentValue: config.bridgeTools,
 			values: ["all", "mcp", "codemode", "none"],
 		},

@@ -13,6 +13,7 @@ import { test } from "vitest";
 import { normalizeContext, type Api, type Message, type Model, type SimpleStreamOptions, type TranscriptContext, type Usage } from "@earendil-works/pi-ai";
 import {
 	ACP_TOOL_NOTE,
+	CODEMODE_MIXED_NOTE,
 	CODEMODE_NOTE,
 	SYS_PROMPT_UPDATE_CAP,
 	SYSTEM_PROMPT_END,
@@ -188,6 +189,31 @@ test("codemode and ACP notes compose after the shared note", () => {
 	assert.ok(iShared >= 0 && iAcp > iShared && iCode > iAcp);
 });
 
+test("mixed codemode note states the pair call shape, defers single ops to direct calls (issue #55)", () => {
+	assert.match(CODEMODE_MIXED_NOTE, /bridge_call_tool/);
+	assert.match(CODEMODE_MIXED_NOTE, /"code"/);
+	// Same #52 discipline as CODEMODE_NOTE: the shape is stated here.
+	assert.match(CODEMODE_MIXED_NOTE, /codemode\.json/);
+	assert.match(CODEMODE_MIXED_NOTE, /directly for single operations/);
+	assert.match(CODEMODE_MIXED_NOTE, /ALL_TOOLS/);
+	assert.match(CODEMODE_MIXED_NOTE, /return only what the answer needs/);
+	assert.match(CODEMODE_MIXED_NOTE, /under 8 KB/);
+	// CODEMODE_NOTE's premise is false in a mixed catalog: direct tools ARE
+	// in the engine's tool list there, so that wording must never ride.
+	assert.doesNotMatch(CODEMODE_MIXED_NOTE, /not in your tool list/);
+});
+
+test("mixed codemode note and ACP note compose; the two codemode notes never ride together (issue #55)", () => {
+	const out = buildFullPrompt(SYS, "", "hello", { codemodeMixed: true, acpToolsDirect: true });
+	const iShared = out.indexOf(TOOL_PRIORITY_NOTE);
+	const iAcp = out.indexOf(ACP_TOOL_NOTE);
+	const iMixed = out.indexOf(CODEMODE_MIXED_NOTE);
+	assert.ok(iShared >= 0 && iAcp > iShared && iMixed > iAcp);
+	const solo = buildFullPrompt(SYS, "", "hello", { codemodeMixed: true });
+	assert.equal(solo.includes(CODEMODE_NOTE), false);
+	assert.equal(solo.includes(CODEMODE_MIXED_NOTE), true);
+});
+
 test("ACP note gating probes bash activity, not just config (factory level)", async () => {
 	type Probe = boolean | ((name: string) => boolean);
 	const mkHarness = (probe: Probe): Harness => {
@@ -245,6 +271,108 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 			fs.rmSync(on.dir, { recursive: true, force: true });
 			fs.rmSync(off.dir, { recursive: true, force: true });
 			fs.rmSync(stale.dir, { recursive: true, force: true });
+		}
+	});
+});
+
+test("mixed codemode note gates on the live bridged catalog (issue #55)", async () => {
+	type Catalog = (name: string) => boolean;
+	const mkHarness = (catalog: Catalog): Harness => {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver: StreamDriver = {
+			run: async (opts: DriverTurnRequest) => {
+				seen.opts = opts;
+				return {
+					id: "fake-turn",
+					outcome: Promise.resolve({
+						status: "OK",
+						response: "ok",
+						finished: true,
+						aborted: false,
+						conversationId: "conv-mixed-note",
+					}),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+			},
+		} as unknown as StreamDriver;
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mixed-note-"));
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+			store: new SessionStore(path.join(dir, "sessions.json")),
+			driver,
+			roundTrips: new ToolRoundTrips(driver),
+			engine: "acp",
+			acpDriver: driver,
+			hasActiveTool: () => true,
+			catalogHasTool: catalog,
+		});
+		return { seen, streamSimple, dir };
+	};
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
+		resetSyspromptAgentForTests();
+		const bridged = mkHarness((name) => name === "codemode");
+		const absent = mkHarness(() => false);
+		try {
+			await runTurn(bridged, "hello", SYS);
+			await runTurn(absent, "hello", SYS);
+			assert.ok(String(bridged.seen.opts?.prompt).includes(CODEMODE_MIXED_NOTE), "codemode in the bridged catalog: the mixed note rides");
+			assert.equal(String(absent.seen.opts?.prompt).includes(CODEMODE_MIXED_NOTE), false, "codemode absent (inactive or hidden): no note for a tool the engine cannot call");
+		} finally {
+			fs.rmSync(bridged.dir, { recursive: true, force: true });
+			fs.rmSync(absent.dir, { recursive: true, force: true });
+		}
+	});
+});
+
+test("codemode-mode note gates on the bridged catalog too: a session hide suppresses it (issue #55 probe fix)", async () => {
+	type Catalog = (name: string) => boolean;
+	const mkHarness = (catalog: Catalog): Harness => {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver: StreamDriver = {
+			run: async (opts: DriverTurnRequest) => {
+				seen.opts = opts;
+				return {
+					id: "fake-turn",
+					outcome: Promise.resolve({
+						status: "OK",
+						response: "ok",
+						finished: true,
+						aborted: false,
+						conversationId: "conv-cm-note-hide",
+					}),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+			},
+		} as unknown as StreamDriver;
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cm-note-hide-"));
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+			store: new SessionStore(path.join(dir, "sessions.json")),
+			driver,
+			roundTrips: new ToolRoundTrips(driver),
+			engine: "acp",
+			acpDriver: driver,
+			// Active in pi (hasActiveTool true) yet absent from the bridged
+			// catalog: the /agy tools hide codemode case the old probe missed.
+			hasActiveTool: () => true,
+			catalogHasTool: catalog,
+		});
+		return { seen, streamSimple, dir };
+	};
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, AGY_BRIDGE_TOOLS: "codemode" }, async () => {
+		resetSyspromptAgentForTests();
+		const shown = mkHarness((name) => name === "codemode");
+		const hidden = mkHarness(() => false);
+		try {
+			await runTurn(shown, "hello", SYS);
+			await runTurn(hidden, "hello", SYS);
+			assert.ok(String(shown.seen.opts?.prompt).includes(CODEMODE_NOTE));
+			assert.equal(String(hidden.seen.opts?.prompt).includes(CODEMODE_NOTE), false, "a session hide must suppress the note even though pi still reports the tool active");
+		} finally {
+			fs.rmSync(shown.dir, { recursive: true, force: true });
+			fs.rmSync(hidden.dir, { recursive: true, force: true });
 		}
 	});
 });

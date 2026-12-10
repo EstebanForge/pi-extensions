@@ -57,7 +57,13 @@ export function leanAgentBody({ tools }: { tools: ReadonlyArray<LeanAgentTool> }
 		// pi's codemode description is the only truthful script surface (issue
 		// #48): it is built where the active tool set is known, so the body
 		// must not invent a callable-tool list the scripts cannot resolve.
-		parts.push('All pi tool work runs through ToolName "codemode": Arguments {"code": "<JavaScript source>"}.');
+		// With direct tools bridged (bridgeTools "all", issue #55) codemode is
+		// additive: the flat sentence would contradict the direct list above.
+		parts.push(
+			direct.length > 0
+				? 'Batched or multi-step work can also run through ToolName "codemode": Arguments {"code": "<JavaScript source>"}; call the direct tools for single operations.'
+				: 'All pi tool work runs through ToolName "codemode": Arguments {"code": "<JavaScript source>"}.',
+		);
 		const cm = tools.find((t) => t.name === "codemode");
 		if (cm?.description) parts.push(cm.description);
 		else

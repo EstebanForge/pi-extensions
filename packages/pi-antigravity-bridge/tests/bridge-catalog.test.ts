@@ -43,11 +43,11 @@ describe("live Pi bridge catalog", () => {
 		expect(bridgedPiTools(all, active, "all", new Set(), "acp").map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash"]);
 		expect(bridgedPiTools(all, active, "all", new Set(), "stream-json").map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
 	});
-	it("ACP admission is limited to the default builtins; codemode stays codemode-mode-only", () => {
+	it("ACP 'all' admits the seven defaults directly plus codemode; codemode mode keeps its projection", () => {
 		const active = all.map((tool) => tool.name);
 		const withCm = [...all, { name: "codemode", sourceInfo: { source: "builtin" } }];
 		const allActive = [...active, "codemode"];
-		expect(bridgedPiTools(withCm, allActive, "all", new Set(), "acp").map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash"]);
+		expect(bridgedPiTools(withCm, allActive, "all", new Set(), "acp").map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash", "codemode"]);
 		expect(bridgedPiTools(withCm, allActive, "codemode", new Set(), "acp").map((t) => t.name)).toEqual(["web_search", "mcp:files", "codemode"]);
 	});
 	it("ACP non-'all' modes keep the current catalog shape", () => {
@@ -200,8 +200,8 @@ describe("codemode catalog mode", () => {
 		expect(bridgedPiTools(allWithCm, active, "none", new Set(), "stream-json").map((t) => t.name)).toEqual([]);
 	});
 
-	it("keeps the all-mode builtin exclusion on stream-json", () => {
-		expect(bridgedPiTools(allWithCm, active, "all", new Set(), "stream-json").map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
+	it("keeps the all-mode builtin exclusion on stream-json, codemode excepted (issue #55)", () => {
+		expect(bridgedPiTools(allWithCm, active, "all", new Set(), "stream-json").map((t) => t.name)).toEqual(["codemode", "web_search", "mcp:files"]);
 	});
 });
 
@@ -247,19 +247,33 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 		// stream-json keeps only the seven DEFAULT builtins native; builtin
 		// MCP/discovery tools run pi-side and ride the proxied pair.
 		expect(names(bridgedPiTools(tools, active, "all", new Set(), "stream-json"))).toEqual([
-			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search",
+			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "codemode",
 		]);
 		expect(names(bridgedPiTools(tools, active, "all", new Set(), "acp"))).toEqual([
-			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "read", "bash",
+			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "read", "bash", "codemode",
 		]);
 	});
 
-	it("keeps core non-default builtins and codemode out of all mode on both engines", () => {
+	it("keeps core non-default builtins out of all mode; codemode bridges when active (issue #55)", () => {
 		for (const engine of ["stream-json", "acp"] as const) {
 			const result = names(bridgedPiTools(tools, active, "all", new Set(), engine));
 			expect(result).not.toContain("powershell");
-			expect(result).not.toContain("codemode");
+			expect(result).toContain("codemode");
 		}
+	});
+
+	it("all mode routes codemode through the proxied pair on both engines (issue #55)", () => {
+		for (const engine of ["stream-json", "acp"] as const) {
+			const { direct, proxied } = partitionBridgeTools(bridgedPiTools(tools, active, "all", new Set(), engine));
+			expect(direct.map((t) => t.name)).toEqual(engine === "acp" ? ["read", "bash"] : []);
+			expect(proxied.map((t) => t.name)).toContain("codemode");
+		}
+	});
+
+	it("all mode drops codemode when inactive or session-hidden (issue #55)", () => {
+		const withoutCm = active.filter((n) => n !== "codemode");
+		expect(names(bridgedPiTools(tools, withoutCm, "all", new Set(), "acp"))).not.toContain("codemode");
+		expect(names(bridgedPiTools(tools, active, "all", new Set(["codemode"]), "stream-json"))).not.toContain("codemode");
 	});
 
 	it("admits builtin MCP and discovery tools in mcp mode alongside the adapter", () => {
@@ -310,7 +324,7 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 	it("routes builtin MCP tools to the proxied pair, never direct", () => {
 		const { direct, proxied } = partitionBridgeTools(bridgedPiTools(tools, active, "all", new Set(), "acp"));
 		expect(direct.map((t) => t.name)).toEqual(["read", "bash"]);
-		expect(proxied.map((t) => t.name)).toEqual(["mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search"]);
+		expect(proxied.map((t) => t.name)).toEqual(["mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "codemode"]);
 	});
 
 	it("admits builtin MCP tools in codemode mode too (the info/call pair carries them)", () => {

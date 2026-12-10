@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- bridgeTools `all` now bridges pi's `codemode` tool alongside the extension tools whenever pi has it active, on both engines, through the proxied info/call pair - matching pi's own default coexistence surface, where an active codemode is a normal tool next to read/bash (issue #55). The codemode declaration rides the pair (keeps the direct catalog compact; the script source travels as one `bridge_call_tool` argument) and is admitted only when active and not session-hidden; `partitionBridgeTools` keeps it out of the direct set. The provider prompt gains a short mixed-codemode note (`CODEMODE_MIXED_NOTE`) stating the pair-call shape (`name: "codemode"`, `arguments_json: {"code": "<JavaScript source>"}`), deferring single operations to direct calls, and carrying the compact-return / ~8 KB discipline - `CODEMODE_NOTE` still ships only under `bridgeTools: "codemode"`, since its "direct tools are not in your tool list" premise is false in a mixed catalog and it would contradict `ACP_TOOL_NOTE`. Both codemode notes now gate on the live bridged catalog (`catalogHasTool`: mode + active set + session hides) instead of the active set alone, so `/agy tools hide codemode` also suppresses the note - the old probe shipped it while the engine had no codemode to call. The lean agent body gets an additive codemode paragraph when direct tools are bridged (the flat "all work through codemode" sentence would contradict the direct list), `/agy tools hide <x>` warns that codemode scripts can still call hidden tools pi-side (hide codemode to close that path), `/agy doctor` reports when the all-mode catalog lacks codemode, and the mode help / setting description / README document the new surface. Nested codemode scripts still execute pi-side past the bridge's dispatch gate, so session hides stay advisory for scripts - documented trade-off, unchanged from codemode mode ([src/bridge-catalog.ts](src/bridge-catalog.ts), [src/provider.ts](src/provider.ts), [src/lean-agent.ts](src/lean-agent.ts), [extensions/index.ts](extensions/index.ts), [tests/bridge-catalog.test.ts](tests/bridge-catalog.test.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts), [tests/lean-agent.test.ts](tests/lean-agent.test.ts), [README.md](README.md)).
+
 ## [1.22.1] - 2026-12-10
 
 ### Added

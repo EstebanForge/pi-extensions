@@ -79,16 +79,18 @@ export function bridgedPiTools(
 			? tool.name === "codemode" || !isCoreBuiltin(tool)
 			: mode === "mcp"
 				? /pi-mcp-adapter/.test(tool.sourceInfo?.source ?? "") || isBuiltinMcp(tool)
-				// ACP must declare pi's default builtins directly: its native tool
-				// calls execute agy-side (provider Gate C), so pi's tools would be
-				// unreachable pi-side and long commands would bypass the poll
-				// machinery entirely. Limited to the seven defaults: a builtin like
-				// codemode stays codemode-mode-only on both engines. stream-json
-				// keeps the DEFAULTS native too: its native commands also run
-				// agy-side (pi only re-executes read-only calls for card
-				// rendering). Builtin MCP/discovery tools are different: they run
-				// pi-side on both engines, so they bridge like any extension tool.
-				: !isCoreBuiltin(tool) || (engine === "acp" && PI_DEFAULT_TOOLS.has(tool.name))),
+				// ACP must declare pi's default builtins directly: undeclared tools
+				// fall through to agy's native twins (run_command, view_file),
+				// unreachable pi-side and past the poll machinery. Limited to the
+				// seven defaults. codemode is the one core builtin that also
+				// bridges in `all` (issue #55): pi's own default coexistence
+				// surface, proxied by partitionBridgeTools on both engines so the
+				// script source stays one bridge_call_tool argument. stream-json
+				// keeps the DEFAULTS out: its native commands run agy-side (pi
+				// only re-executes read-only calls for card rendering). Builtin
+				// MCP/discovery tools run pi-side on both engines, so they bridge
+				// like any extension tool.
+				: !isCoreBuiltin(tool) || (engine === "acp" && PI_DEFAULT_TOOLS.has(tool.name)) || tool.name === "codemode"),
 	);
 }
 
