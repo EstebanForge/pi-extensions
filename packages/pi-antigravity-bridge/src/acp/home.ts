@@ -38,10 +38,10 @@ export interface StageAgyHomeOptions {
 /** Isolate a spawned agy from per-pid bridge entries in the global MCP
  *  config: the staged home carries the global servers minus every
  *  pi-bridge-* and every disabled entry, plus (optionally) exactly this
- *  session's bridge entry. Disabled servers cannot run anywhere, but agy
- *  lists their names in the <mcp_servers> prompt section only after the
- *  first request, so turn 2 of every conversation would miss the prompt
- *  cache if they were staged (issue #54). */
+ *  session's bridge entry. Disabled servers cannot run anywhere, but per
+ *  the issue #54 report agy lists their names in the <mcp_servers> prompt
+ *  section only after the first request, so turn 2 of every conversation
+ *  would miss the prompt cache if they were staged. */
 export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 	const geminiHome = opts.geminiHome ?? path.join(os.homedir(), ".gemini");
 	const globalConfigDir = path.join(geminiHome, "config");
@@ -60,8 +60,8 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 	const filtered: Record<string, unknown> = Object.fromEntries(
 		Object.entries(servers).filter(([name, entry]) => {
 			if (/^pi-bridge(?:-\d+)?$/.test(name)) return false;
-			// Strict: a boolish spelling agy parses as disabled must stay staged,
-			// or we would drop a server the child actually treats as enabled.
+			// Strict: a non-true spelling may still read as enabled to agy, and a
+			// wrong drop removes a live server.
 			return !(entry && typeof entry === "object" && (entry as { disabled?: unknown }).disabled === true);
 		}),
 	);
