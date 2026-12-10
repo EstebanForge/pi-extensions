@@ -1,4 +1,4 @@
-// Lean ACP agent (off by default, config.acp.leanAgent): stage a minimal
+// Lean ACP agent (opt-in only, config.acp.leanAgentOptIn): stage a minimal
 // custom agent into the isolated agy home so the spawned engine runs with
 // agy's default components excluded — the model's only tool becomes the
 // generic call_mcp_tool wrapper reaching the bridge MCP server, instead of

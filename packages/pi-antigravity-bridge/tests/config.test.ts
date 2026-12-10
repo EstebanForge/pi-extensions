@@ -461,6 +461,12 @@ test("config: the startup warning message names the problem and the escape hatch
 	assert.match(msg, /\/agy doctor/);
 	assert.match(configWarningsMessage(["a", "b"]), /2 unparseable values/);
 	assert.match(configWarningsMessage(["a"]), /1 unparseable value(?!s)/);
+	assert.match(
+		configWarningsMessage(["acp.leanAgent is retired and ignored; set acp.leanAgentOptIn to enable lean (gray area under the Antigravity ToS, see the README)"]),
+		/1 retired config name ignored(?!.*unparseable)/,
+		"a retired-name pointer is not an unparseable fallback",
+	);
+	assert.match(configWarningsMessage(["a", "retired x is retired"]), /1 unparseable value.*1 retired config name/s);
 });
 
 test("config: saveConfig never persists the turnTimeoutMin placeholder", () => {

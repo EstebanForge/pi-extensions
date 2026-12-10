@@ -169,7 +169,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// sees the flag at spawn (agent file + --agent), so every lean-dependent
 	// surface (notes, catalog, session keys, the driver resolver) follows
 	// this value, never a live config read. Changing it is restart-applies.
-	const leanAgent = engine === "acp" && loadConfig().acp.leanAgent;
+	const leanAgent = engine === "acp" && loadConfig().acp.leanAgentOptIn;
 	// Engine switching requires a restart, so the catalog-time engine read is
 	// authoritative for input advertising. Both engines accept images: ACP
 	// rides native content blocks; stream-json stages user attachments to
@@ -1478,7 +1478,6 @@ function settingsRows(ctx: AgyCommandCtx): string[] {
 		row("AskAntigravity model:", config.defaultModel),
 		row("AskAntigravity thinking:", config.defaultThinking),
 		row("bridge tools:", config.bridgeTools),
-		row("lean agent:", config.engine === "acp" ? (config.acp.leanAgent ? "on (restart applies to flip)" : "off") : "off (ACP engine only)"),
 		row("digest:", config.digest ? "on" : "off"),
 		row("system prompt:", config.systemPrompt ? "on" : "off"),
 		// issue #23: unparseable hand-edited values must not fail silently.
@@ -1497,7 +1496,7 @@ function statusText(ctx: AgyCommandCtx): string {
 		`  sessions:      ${ctx.store.size} bound`,
 		`  config:        ${configPath()}`,
 		"",
-		"Subcommands: /agy auth, /agy auth-manual, /agy engine stream-json|acp, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy ask on|off, /agy model <alias>, /agy thinking low|medium|high|xhigh, /agy agent <name|off>, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none, /agy lean on|off, /agy tools [hide|show <name>|reset], /agy web on|off, /agy digest on|off, /agy system-prompt on|off, /agy timeout <1-1440|off>, /agy patch-cleanup, /agy clear, /agy doctor",
+		"Subcommands: /agy auth, /agy auth-manual, /agy engine stream-json|acp, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy ask on|off, /agy model <alias>, /agy thinking low|medium|high|xhigh, /agy agent <name|off>, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none, /agy tools [hide|show <name>|reset], /agy web on|off, /agy digest on|off, /agy system-prompt on|off, /agy timeout <1-1440|off>, /agy patch-cleanup, /agy clear, /agy doctor",
 	].join("\n");
 }
 
@@ -1505,7 +1504,7 @@ function statusText(ctx: AgyCommandCtx): string {
 function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 	pi.registerCommand("agy", {
 		description:
-			"Antigravity provider: doctor (health + settings), settings picker, clear sessions. Usage: /agy [doctor|auth|auth-manual|engine stream-json|acp|mode plan|accept-edits|readonly on|off|permissions on|off|ask on|off|model <alias>|thinking low|medium|high|xhigh|agent <name|off>|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|lean on|off|tools [hide|show <name>|reset]|web on|off|digest on|off|system-prompt on|off|timeout <1-1440|off>|patch-cleanup|clear]",
+			"Antigravity provider: doctor (health + settings), settings picker, clear sessions. Usage: /agy [doctor|auth|auth-manual|engine stream-json|acp|mode plan|accept-edits|readonly on|off|permissions on|off|ask on|off|model <alias>|thinking low|medium|high|xhigh|agent <name|off>|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|web on|off|digest on|off|system-prompt on|off|timeout <1-1440|off>|patch-cleanup|clear]",
 		handler: async (args, cmdCtx: ExtensionCommandContext) => {
 			const ui = cmdCtx.ui;
 			if (ui) ctx.setActiveUi(ui);
@@ -2047,24 +2046,6 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				return;
 			}
 
-			if (sub === "lean") {
-				if (val === "on" || val === "off") {
-					const next = saveConfig({ acp: { leanAgent: val === "on" } });
-					ui?.notify(
-						next.acp.leanAgent
-							? "lean on (ACP engine only). The spawned agent runs with the default components excluded: no native file/command/subagent tools, the bridge MCP surface only. Changing it requires a pi restart; a flip starts a fresh conversation."
-							: "lean off. The spawned agent uses the default components. Changing it requires a pi restart; a flip starts a fresh conversation.",
-						"info",
-					);
-					if (next.acp.leanAgent && ctx.engine !== "acp") {
-						ui?.notify("lean is an ACP-engine setting and the active engine is stream-json: the flag is stored but inert until the engine switches.", "warning");
-					}
-				} else {
-					ui?.notify(`lean: ${loadConfig().acp.leanAgent ? "on" : "off"} (ACP engine only)\nusage: /agy lean on|off — runs the spawned agent with the default components excluded (bridge MCP tools only). Restart applies.`, "info");
-				}
-				return;
-			}
-
 			if (sub === "thinking") {
 				if (val === "low" || val === "medium" || val === "high" || val === "xhigh") {
 					const next = saveConfig({ defaultThinking: val as ThinkingTier });
@@ -2210,14 +2191,6 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			currentValue: config.acp.sessionRetryOnTimeout ? "on" : "off",
 			values: ["off", "on"],
 		},
-		{
-			id: "acp-lean-agent",
-			label: "ACP lean agent",
-			description:
-				"ACP engine only. Spawn agy with a staged lean agent: default components excluded, no native file/command/subagent tools, the bridge MCP surface only (a much smaller first-turn context). Tool protocol rides the agent body; prompt notes are suppressed. Restart applies; a flip starts a fresh conversation. Bridge-surface changes after a spawn (/agy bridge, /agy tools) leave the staged body stale until the next pi start.",
-			currentValue: config.acp.leanAgent ? "on" : "off",
-			values: ["off", "on"],
-		},
 	];
 
 	const resolved = await ui.custom<string | undefined>(
@@ -2262,11 +2235,6 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 							pending.acp = {
 								...pending.acp,
 								sessionRetryOnTimeout: newValue === "on",
-							};
-						} else if (id === "acp-lean-agent") {
-							pending.acp = {
-								...pending.acp,
-								leanAgent: newValue === "on",
 							};
 						}
 					},
@@ -2324,7 +2292,6 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			pending.acp?.sessionRetryOnTimeout !== undefined
 				? `ACP session/new retry=${next.acp.sessionRetryOnTimeout ? "on" : "off"}`
 				: null,
-			pending.acp?.leanAgent !== undefined ? `ACP lean agent=${next.acp.leanAgent ? "on" : "off"} (restart applies)` : null,
 		]
 			.filter(Boolean)
 			.join(", ");
