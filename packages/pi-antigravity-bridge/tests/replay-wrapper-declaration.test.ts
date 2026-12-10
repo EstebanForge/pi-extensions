@@ -164,6 +164,9 @@ test("replay wrapper: stays out of codemode's catalog in only mode", { timeout: 
 	assertWrapperUnseen(declared);
 	const codemode = declared[0].find((t) => t.name === "codemode");
 	assert.ok(codemode, "codemode declared");
-	assert.ok(codemode.description.includes("### `read`"), "codemode lists other callable tools");
+	// pi 1.9 moved the callable-tool list into a system-prompt section; the
+	// description now opens with the sandbox grammar. Pin its opening so the
+	// bridge keeps shipping pi's REAL description (issue #48), not an invented one.
+	assert.ok(codemode.description.includes("Run JavaScript in a sandbox"), "codemode description is pi's real one");
 	assert.deepEqual(results, [{ name: "antigravity", isError: false }]);
 });

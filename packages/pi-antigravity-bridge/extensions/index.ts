@@ -835,6 +835,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			id: m.id,
 			name: m.name,
 			api: m.api,
+			label: m.label,
 			reasoning: m.reasoning,
 			thinkingLevelMap: m.thinkingLevelMap,
 			input: m.input,

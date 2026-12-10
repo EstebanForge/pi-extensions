@@ -250,6 +250,15 @@ test("entriesFromRaw: two-column output drops banner tokens lacking a hyphen", (
 
 // --- toPiModel: toggle + level restriction follow the base's tiers -----------
 
+test("toPiModel carries the agy bridge label and no rank (issue: 1.9.0 model labels)", () => {
+	const m = toPiModel({ full: "gemini-4-hydrogen", id: "gemini-4-hydrogen", efforts: ["low", "medium", "high"] });
+	assert.equal(m.label, "agy bridge");
+	// rank is a DEMOTION knob on one cross-provider scale (lower sorts first in
+	// fuzzy --model lookups); these are primary entries, so unset (= 0, same
+	// tier as builtins) must stay unset.
+	assert.equal(m.rank, undefined);
+});
+
 test("toPiModel: effort-driven base shows toggle restricted to its tiers", () => {
 	const flash = toPiModel({
 		full: "gemini-3.6-flash",
