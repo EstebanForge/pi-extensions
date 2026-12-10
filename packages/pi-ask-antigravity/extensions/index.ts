@@ -372,7 +372,7 @@ const isBridgeInstalled = (): boolean => {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Query `agy models`. Returns [] on any failure (non-fatal). */
-async function discoverModels(binary: string): Promise<ModelEntry[]> {
+export async function discoverModels(binary: string): Promise<ModelEntry[]> {
 	const target = resolveSpawnTarget(binary);
 	if (target.kind === "unavailable") return [];
 	try {
@@ -380,6 +380,9 @@ async function discoverModels(binary: string): Promise<ModelEntry[]> {
 			const proc = spawn(target.file, ["models"], {
 				stdio: ["ignore", "pipe", "ignore"],
 				shell: false,
+				// Detach on POSIX so agy's embedded termenv cannot open /dev/tty and race pi's stdin (issue #51).
+				detached: process.platform !== "win32",
+				windowsHide: true,
 			});
 			// Decode at the stream level so multibyte codepoints split across
 			// pipe chunks don't corrupt.
@@ -402,7 +405,8 @@ async function discoverModels(binary: string): Promise<ModelEntry[]> {
 			// block extension load indefinitely.
 			const watchdog = setTimeout(() => {
 				try {
-					proc.kill("SIGKILL");
+					if (proc.pid && process.platform !== "win32") process.kill(-proc.pid, "SIGKILL");
+					else proc.kill("SIGKILL");
 				} catch {}
 				finish("");
 			}, DISCOVERY_TIMEOUT_MS);

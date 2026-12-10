@@ -280,7 +280,7 @@ function extraArgs(): string[] {
 /** Best-effort version check: `claude --version` exits 0 and prints a
  *  version string. Used to fail fast with a clear message instead of an
  *  opaque spawn error inside the tool call. */
-async function claudeAvailable(binary: string): Promise<boolean> {
+export async function claudeAvailable(binary: string): Promise<boolean> {
 	const target = resolveSpawnTarget(binary);
 	if (target.kind === "unavailable") return false;
 	try {
@@ -288,6 +288,9 @@ async function claudeAvailable(binary: string): Promise<boolean> {
 			const proc = spawn(target.file, ["--version"], {
 				stdio: ["ignore", "pipe", "ignore"],
 				shell: false,
+				// Detach on POSIX so child terminal probes cannot open /dev/tty and race pi's stdin (issue #51).
+				detached: process.platform !== "win32",
+				windowsHide: true,
 			});
 			proc.stdout?.setEncoding("utf8");
 			let out = "";
@@ -306,7 +309,8 @@ async function claudeAvailable(binary: string): Promise<boolean> {
 			proc.on("close", (code) => finish(code === 0 ? out : ""));
 			const watchdog = setTimeout(() => {
 				try {
-					proc.kill("SIGKILL");
+					if (proc.pid && process.platform !== "win32") process.kill(-proc.pid, "SIGKILL");
+					else proc.kill("SIGKILL");
 				} catch {}
 				finish("");
 			}, DISCOVERY_TIMEOUT_MS);
