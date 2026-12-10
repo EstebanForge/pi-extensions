@@ -269,6 +269,63 @@ test("a watch whose task vanishes before settle still lands the settled twin at 
 	assert.deepEqual(settles, [{ outcome: "gaveup", taskIds: [] }]);
 });
 
+test("rearmPlansFromEntries pairs the settled twin of an expired armed record (issue #53)", () => {
+	// Once the expired twin is persisted, the record can never re-arm again.
+	const first = rearmPlansFromEntries(
+		[{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "c1", turnStartMs: 10, armedAt: 1_000 } }],
+		{ now: 5_000_000, capMs: 600_000 },
+	);
+	assert.deepEqual(first.plans, []);
+	assert.equal(first.expired.length, 1);
+	const second = rearmPlansFromEntries(
+		[
+			{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "c1", turnStartMs: 10, armedAt: 1_000 } },
+			{ customType: "agy-background-watch", data: { kind: "settled", conversationId: "c1", armedAt: 1_000, settledAt: 5_000_000, taskIds: [] } },
+		],
+		{ now: 6_000_000, capMs: 600_000 },
+	);
+	assert.deepEqual(second.plans, []);
+	assert.deepEqual(second.expired, []);
+});
+
+test("poll-1 unknown liveness: a finished log never wakes, it silent-settles (issue #53)", async () => {
+	// lsof outage (or Windows): the #46 baseline used to demand livenessKnown,
+	// so a log that finished inside the turn fired a noise wake 30s later.
+	const clock = makeClock();
+	const wakes: string[] = [];
+	const settles: Array<{ outcome: string; taskIds: number[] }> = [];
+	const scanner: Scanner = async () => [task({ active: false, livenessKnown: false, bytes: 100, modifiedMs: 0 })];
+	const watch = armBackgroundWatch({
+		...makeOpts(clock, scanner, (c) => wakes.push(c)),
+		onSettle: (r) => settles.push(r),
+	});
+	for (let i = 0; i < 40 && !watch.stopped; i++) {
+		await clock.sleep(5_000);
+	}
+	await tick();
+	assert.equal(watch.stopped, true);
+	assert.equal(wakes.length, 0);
+	assert.deepEqual(settles, [{ outcome: "settled", taskIds: [] }]);
+});
+
+test("poll-1 unknown liveness: a log that grows later still re-enters the watch and wakes (issue #53)", async () => {
+	const clock = makeClock();
+	const wakes: string[] = [];
+	let polls = 0;
+	const scanner: Scanner = async () => {
+		polls += 1;
+		return [task({ active: false, livenessKnown: false, bytes: polls <= 1 ? 100 : 200, modifiedMs: 0 })];
+	};
+	const watch = armBackgroundWatch(makeOpts(clock, scanner, (c) => wakes.push(c)));
+	for (let i = 0; i < 40 && !watch.stopped; i++) {
+		await clock.sleep(5_000);
+	}
+	await tick();
+	assert.equal(watch.stopped, true);
+	assert.equal(wakes.length, 1);
+	assert.match(wakes[0]!, /task-2/);
+});
+
 test("a one-poll lsof outage on a baselined finished log does not resurrect a wake", async () => {
 	const clock = makeClock();
 	const wakes: string[] = [];
@@ -289,15 +346,40 @@ test("a one-poll lsof outage on a baselined finished log does not resurrect a wa
 	await tick();
 	assert.equal(watch.stopped, true);
 	assert.equal(wakes.length, 0);
-	assert.deepEqual(settles, [{ outcome: "gaveup", taskIds: [] }]);
+	// #53: the baseline set from a REAL poll-1 reading survives a later
+	// outage, so the finished log never re-enters tracking; the watch
+	// silent-settles at the quiet window instead of dragging to the cap.
+	assert.deepEqual(settles, [{ outcome: "settled", taskIds: [] }]);
 });
 
 test("rearmPlansFromEntries plans only armed-without-settled records", () => {
-	const plans = rearmPlansFromEntries([
-		{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "c1", turnStartMs: 10, armedAt: 100 } },
-		{ customType: "agy-background-watch", data: { kind: "settled", conversationId: "c1", armedAt: 100, settledAt: 200, taskIds: [2] } },
-		{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "c2", turnStartMs: 20, armedAt: 300 } },
-		{ customType: "unrelated", data: { kind: "armed", conversationId: "c3", turnStartMs: 30, armedAt: 400 } },
-	]);
+	const plans = rearmPlansFromEntries(
+		[
+			{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "c1", turnStartMs: 10, armedAt: 100 } },
+			{ customType: "agy-background-watch", data: { kind: "settled", conversationId: "c1", armedAt: 100, settledAt: 200, taskIds: [2] } },
+			{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "c2", turnStartMs: 20, armedAt: 300 } },
+			{ customType: "unrelated", data: { kind: "armed", conversationId: "c3", turnStartMs: 30, armedAt: 400 } },
+		],
+		{ now: 400, capMs: 600_000 },
+	).plans;
 	assert.deepEqual(plans, [{ conversationId: "c2", turnStartMs: 20, armedAt: 300 }]);
+});
+
+test("rearmPlansFromEntries expires armed records older than the watch cap (issue #53)", () => {
+	// A live watch cannot outlive WATCH_CAP_MS, so an armed record past the
+	// cap is a dead host's leftover; re-arming it days later fires zombie
+	// wakes during unrelated turns. Negative age (clock skew) never expires.
+	const out = rearmPlansFromEntries(
+		[
+			{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "live", turnStartMs: 10, armedAt: 1_500_000 } },
+			{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "zombie", turnStartMs: 20, armedAt: 1_000_000 } },
+			{ customType: "agy-background-watch", data: { kind: "armed", conversationId: "future", turnStartMs: 30, armedAt: 2_100_000 } },
+		],
+		{ now: 2_000_000, capMs: 600_000 },
+	);
+	assert.deepEqual(out.plans, [
+		{ conversationId: "live", turnStartMs: 10, armedAt: 1_500_000 },
+		{ conversationId: "future", turnStartMs: 30, armedAt: 2_100_000 },
+	]);
+	assert.deepEqual(out.expired, [{ conversationId: "zombie", turnStartMs: 20, armedAt: 1_000_000 }]);
 });

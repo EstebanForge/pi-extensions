@@ -10,6 +10,7 @@ import { test } from "vitest";
 import {
 	listAgyTasks,
 	parseLsofOwners,
+	procFdOwners,
 	scanAgyTasks,
 	tailAgyTaskLog,
 	type AgyTask,
@@ -138,6 +139,161 @@ test("listAgyTasks: lsof cap breach degrades to unknown liveness", async () => {
 			throw new Error("lsof output cap exceeded");
 		});
 		assert.deepEqual(tasks.map((t) => [t.active, t.livenessKnown]), [[false, false]]);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// --- procFdOwners (Linux /proc scan, issue #53) ------------------------------
+
+interface FakePid {
+	pid: string;
+	links?: Array<{ fd: string; target: string }>;
+	/** chmod mode for the pid dir (e.g. 0o000 to fake EACCES). */
+	mode?: number;
+}
+
+/** A fake /proc tree: self/fd always readable; each pid dir carries fd
+ *  symlinks pointing at raw physical paths (what readlink would return). */
+function fakeProc(pids: FakePid[]): string {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-proc-"));
+	fs.mkdirSync(path.join(root, "self", "fd"), { recursive: true });
+	for (const p of pids) {
+		const dir = path.join(root, p.pid);
+		fs.mkdirSync(path.join(dir, "fd"), { recursive: true });
+		for (const l of p.links ?? []) fs.symlinkSync(l.target, path.join(dir, "fd", l.fd));
+		if (p.mode !== undefined) fs.chmodSync(dir, p.mode);
+	}
+	return root;
+}
+
+function cleanupProc(root: string): void {
+	for (const entry of fs.readdirSync(root)) {
+		if (/^\d+$/.test(entry)) {
+			try {
+				fs.chmodSync(path.join(root, entry), 0o700);
+			} catch {
+				/* already gone */
+			}
+		}
+	}
+	fs.rmSync(root, { recursive: true, force: true });
+}
+
+function heldLog(): { dir: string; log: string } {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-held-"));
+	const log = path.join(dir, "task-9.log");
+	fs.writeFileSync(log, "x");
+	return { dir, log };
+}
+
+const isLinux = process.platform === "linux";
+
+test("procFdOwners: real /proc finds a fd we hold open", { skip: !isLinux }, async () => {
+	const { dir, log } = heldLog();
+	const handle = fs.openSync(log, "r");
+	try {
+		const owners = await procFdOwners([log]);
+		assert.ok(owners);
+		assert.deepEqual([...owners.get(log) ?? []], [process.pid]);
+	} finally {
+		fs.closeSync(handle);
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("procFdOwners: fake /proc maps holder pids and leaves idle logs known-idle", async () => {
+	const { dir, log } = heldLog();
+	const idle = path.join(dir, "task-1.log");
+	fs.writeFileSync(idle, "y");
+	const procRoot = fakeProc([{ pid: "4242", links: [{ fd: "3", target: log }] }]);
+	try {
+		const owners = await procFdOwners([idle, log], { procRoot });
+		assert.ok(owners);
+		assert.deepEqual([...owners.get(log) ?? []], [4242]);
+		assert.equal(owners.has(idle), false);
+	} finally {
+		cleanupProc(procRoot);
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("procFdOwners: symlinked log path matches through realpath", async () => {
+	const real = fs.mkdtempSync(path.join(os.tmpdir(), "agy-real-"));
+	const link = fs.mkdtempSync(path.join(os.tmpdir(), "agy-link-"));
+	const physical = path.join(real, "task-3.log");
+	fs.writeFileSync(physical, "z");
+	const viaLink = path.join(link, "task-3.log");
+	fs.symlinkSync(physical, viaLink);
+	const procRoot = fakeProc([{ pid: "777", links: [{ fd: "4", target: physical }] }]);
+	try {
+		const owners = await procFdOwners([viaLink], { procRoot });
+		assert.ok(owners);
+		assert.deepEqual([...owners.get(viaLink) ?? []], [777]);
+	} finally {
+		cleanupProc(procRoot);
+		fs.rmSync(real, { recursive: true, force: true });
+		fs.rmSync(link, { recursive: true, force: true });
+	}
+});
+
+test("procFdOwners: unlinked-but-held fd stays unmatchable (rotation rule)", async () => {
+	// Same decision as parseLsofOwners: the "path (deleted)" readlink never
+	// equals a scanned path, so a rotation survivor cannot light up the
+	// replacement file at the same path.
+	const { dir, log } = heldLog();
+	const procRoot = fakeProc([{ pid: "505", links: [{ fd: "5", target: `${log} (deleted)` }] }]);
+	try {
+		const owners = await procFdOwners([log], { procRoot });
+		assert.ok(owners);
+		assert.equal(owners.size, 0);
+	} finally {
+		cleanupProc(procRoot);
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("procFdOwners: unreadable foreign dirs and no readable ones -> UNKNOWN, not empty", { skip: process.platform === "win32" }, async () => {
+	// hidepid=2 / sandbox: a naive scan would return {} = known-idle and
+	// silently baseline held logs. It must degrade to unknown instead.
+	const { dir, log } = heldLog();
+	const procRoot = fakeProc([{ pid: "900", mode: 0o000 }]);
+	try {
+		assert.equal(await procFdOwners([log], { procRoot }), undefined);
+	} finally {
+		cleanupProc(procRoot);
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("procFdOwners: missing self/fd -> unknown", async () => {
+	const { dir, log } = heldLog();
+	const procRoot = fakeProc([]);
+	fs.rmSync(path.join(procRoot, "self"), { recursive: true, force: true });
+	try {
+		assert.equal(await procFdOwners([log], { procRoot }), undefined);
+	} finally {
+		cleanupProc(procRoot);
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("procFdOwners: deadline hit mid-scan -> unknown, never partial", async () => {
+	const { dir, log } = heldLog();
+	const procRoot = fakeProc([{ pid: "4242", links: [{ fd: "3", target: log }] }]);
+	try {
+		assert.equal(await procFdOwners([log], { procRoot, deadlineMs: -1 }), undefined);
+	} finally {
+		cleanupProc(procRoot);
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("listAgyTasks: production path on Linux uses the /proc scan (idle logs known)", { skip: !isLinux }, async () => {
+	const dir = tmpConversation([{ id: 1, mtimeMs: 1000 }]);
+	try {
+		const tasks = await listAgyTasks(dir);
+		assert.deepEqual(tasks.map((t) => [t.active, t.livenessKnown]), [[false, true]]);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}

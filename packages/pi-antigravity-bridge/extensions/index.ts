@@ -638,8 +638,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// task logs and wakes the model when they go quiet. One watcher per
 	// conversation; armed/settled pi entries survive /resume so a reload
 	// mid-watch re-arms instead of losing the completion notice.
-	const backgroundWatchers = new Map<string, BackgroundWatchHandle>();
+	const backgroundWatchers = new Map<string, { handle: BackgroundWatchHandle; armedAt: number }>();
 	let backgroundWatchDisposed = false;
+	const persistSettledTwin = (conversationId: string, armedAt: number, taskIds: number[]): void => {
+		try {
+			pi.appendEntry<BackgroundWatchEntry>("agy-background-watch", { kind: "settled", conversationId, armedAt, settledAt: Date.now(), taskIds });
+		} catch { /* best-effort */ }
+	};
 	const sendTaskWake = (content: string): void => {
 		if (backgroundWatchDisposed) return;
 		try {
@@ -651,8 +656,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		}
 	};
 	const armConversationWatcher = (conversationId: string, turnStartMs: number, opts?: { armedAt?: number; recordArmed?: boolean }): void => {
+		if (!loadConfig().backgroundWatch) return;
 		const conversationDir = agyConversationDir(engine, conversationId);
-		backgroundWatchers.get(conversationId)?.stop();
+		// A superseded watch stops without settling (stop() never calls
+		// onSettle), so its armed record needs the twin here or it re-arms
+		// forever (issue #53 orphan-armed gap).
+		const superseded = backgroundWatchers.get(conversationId);
+		if (superseded) {
+			superseded.handle.stop();
+			persistSettledTwin(conversationId, superseded.armedAt, []);
+		}
 		const armedAt = opts?.armedAt ?? Date.now();
 		if (opts?.recordArmed !== false) {
 			try {
@@ -665,15 +678,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			turnStartMs,
 			listTasks: listAgyTasks,
 			tail: tailAgyTaskLog,
-			onSettle: (result) => {
-				try {
-					pi.appendEntry<BackgroundWatchEntry>("agy-background-watch", { kind: "settled", conversationId, armedAt, settledAt: Date.now(), taskIds: result.taskIds });
-				} catch { /* best-effort */ }
-			},
+			onSettle: (result) => persistSettledTwin(conversationId, armedAt, result.taskIds),
 			sendWake: sendTaskWake,
 			log: fileLog.log.bind(fileLog),
 		});
-		backgroundWatchers.set(conversationId, handle);
+		backgroundWatchers.set(conversationId, { handle, armedAt });
 	};
 	// Reload resume: pi wipes extension module state on /new, /resume, /fork
 	// and /reload while the agy-side task keeps running. Armed records without
@@ -686,7 +695,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					records.push({ customType: e.customType, data: (e as { data?: unknown }).data });
 				}
 			}
-			for (const plan of rearmPlansFromEntries(records)) {
+			const { plans, expired } = rearmPlansFromEntries(records);
+			if (!loadConfig().backgroundWatch) {
+				// Opt-out (issue #53): no watcher will ever run, so every unpaired
+				// armed record gets its settled twin instead of churning through
+				// re-arm planning on every session start.
+				for (const plan of [...expired, ...plans]) persistSettledTwin(plan.conversationId, plan.armedAt, []);
+				return;
+			}
+			for (const plan of expired) persistSettledTwin(plan.conversationId, plan.armedAt, []);
+			for (const plan of plans) {
 				if (!backgroundWatchers.has(plan.conversationId)) {
 					armConversationWatcher(plan.conversationId, plan.turnStartMs, { armedAt: plan.armedAt, recordArmed: false });
 					fileLog.log("background-watch-rearm", { conversation: plan.conversationId, armedAt: plan.armedAt }, "info");
@@ -705,7 +723,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const pendingCompactionHandoff = new Set<string>();
 	pi.on("session_shutdown", () => {
 		backgroundWatchDisposed = true;
-		for (const handle of backgroundWatchers.values()) handle.stop();
+		for (const watch of backgroundWatchers.values()) watch.handle.stop();
 		backgroundWatchers.clear();
 		pendingCompactionHandoff.clear();
 	});

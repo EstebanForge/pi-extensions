@@ -100,11 +100,14 @@ export function armBackgroundWatch(opts: BackgroundWatchOptions): BackgroundWatc
 
 	const loop = async (): Promise<void> => {
 		const tracked = new Map<number, TrackedTask>();
-		// Poll-1 baseline: a log already idle with a known liveness reading
-		// finished while its turn still ran (sync run_command is forced to a
-		// positive WaitMsBeforeAsync), so it is not watchable background work.
-		// Skipped until its (bytes, modifiedMs) key changes; a lsof outage or
-		// new activity drops the skip and fails toward waking.
+		// Poll-1 baseline: a log already idle finished while its turn still ran
+		// (sync run_command is forced to a positive WaitMsBeforeAsync), so it is
+		// not watchable background work. Skipped until its (bytes, modifiedMs)
+		// key changes; new activity drops the skip and fails toward waking.
+		// Without a liveness reading the same rule applies on (bytes, mtime)
+		// alone (issue #53): a finished log and a quiet-but-running log are
+		// indistinguishable there, so the baseline errs toward silence instead
+		// of the old 30s noise wake on lsof-outage/Windows hosts.
 		const baseline = new Map<number, string>();
 		const keyOf = (t: AgyTask): string => `${t.bytes}:${t.modifiedMs}`;
 		let firstPoll = true;
@@ -123,13 +126,11 @@ export function armBackgroundWatch(opts: BackgroundWatchOptions): BackgroundWatc
 			}
 			if (firstPoll) {
 				for (const t of tasks) {
-					if (t.modifiedMs >= opts.turnStartMs && t.livenessKnown && !t.active) baseline.set(t.id, keyOf(t));
+					if (t.modifiedMs >= opts.turnStartMs && (!t.livenessKnown || !t.active)) baseline.set(t.id, keyOf(t));
 				}
 				firstPoll = false;
 			}
-			const current = tasks.filter(
-				(t) => t.modifiedMs >= opts.turnStartMs && !(t.livenessKnown && !t.active && baseline.get(t.id) === keyOf(t)),
-			);
+			const current = tasks.filter((t) => t.modifiedMs >= opts.turnStartMs && baseline.get(t.id) !== keyOf(t));
 			if (current.length > 0) everSeen = true;
 			const seen = new Set<number>();
 			for (const t of current) {
@@ -230,8 +231,18 @@ export interface RearmPlan {
 /** Plans re-arm for armed records whose settled twin (same conversationId +
  *  armedAt) never landed — module death between arm and settle (issue: pi
  *  wipes extension module state on /new, /resume, /fork, /reload while the
- *  agy-side task keeps running). */
-export function rearmPlansFromEntries(entries: BackgroundWatchEntryView[]): RearmPlan[] {
+ *  agy-side task keeps running). Armed records past capMs cannot be a live
+ *  watch (every watch ends at the cap) and are returned as `expired` so the
+ *  caller can persist their settled twin instead of re-arming zombies
+ *  (issue #53: unpaired records from dead RPC hosts re-armed days later).
+ *  Wall-clock jumps can expire a live record; the cost is one missed
+ *  re-arm. Pure; exported for unit testing. */
+export function rearmPlansFromEntries(
+	entries: BackgroundWatchEntryView[],
+	opts?: { now?: number; capMs?: number },
+): { plans: RearmPlan[]; expired: RearmPlan[] } {
+	const now = opts?.now ?? Date.now();
+	const capMs = opts?.capMs ?? WATCH_CAP_MS;
 	const armed = new Map<string, RearmPlan>();
 	const settled = new Set<string>();
 	for (const entry of entries) {
@@ -245,5 +256,11 @@ export function rearmPlansFromEntries(entries: BackgroundWatchEntryView[]): Rear
 			settled.add(key);
 		}
 	}
-	return [...armed.entries()].filter(([key]) => !settled.has(key)).map(([, plan]) => plan);
+	const plans: RearmPlan[] = [];
+	const expired: RearmPlan[] = [];
+	for (const [key, plan] of armed.entries()) {
+		if (settled.has(key)) continue;
+		(now - plan.armedAt >= capMs ? expired : plans).push(plan);
+	}
+	return { plans, expired };
 }

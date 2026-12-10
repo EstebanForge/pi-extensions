@@ -3,16 +3,18 @@
 //
 // WATCH-ONLY by design. The stream RPC never reports agy's background
 // tasks, so visibility comes from this filesystem scan; liveness comes
-// from one batched lsof call over every log path (per-file lsof would
-// fork-storm). Ownership is deliberately NOT resolved: modern agy pipes
-// task output through itself, so the process holding a log open proves
-// nothing about which spawned job it is, and we never kill what we cannot
-// prove we own. A task is "active" while any process holds its log open
-// (a reader counts too — cat/less/tail -f will light it up; the dashboard
-// is a watch, not a fact), "idle" otherwise; when lsof is missing,
-// liveness is unknown and the dashboard says so instead of guessing.
+// from a /proc/<pid>/fd scan on Linux (issue #53: one batched lsof pass
+// blows the whole 5s budget on busy hosts) and a batched lsof call over
+// every log path elsewhere (per-file lsof would fork-storm). Ownership is
+// deliberately NOT resolved: modern agy pipes task output through itself,
+// so the process holding a log open proves nothing about which spawned
+// job it is, and we never kill what we cannot prove we own. A task is
+// "active" while any process holds its log open (a reader counts too —
+// cat/less/tail -f will light it up; the dashboard is a watch, not a
+// fact), "idle" otherwise; when liveness cannot be proven, liveness is
+// unknown and the dashboard says so instead of guessing.
 
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readlink, realpath, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { readTranscriptTail } from "./parked-turn.js";
@@ -20,6 +22,7 @@ import { readTranscriptTail } from "./parked-turn.js";
 const TASK_LOG_RE = /^task-(\d+)\.log$/;
 const MAX_TASKS = 128;
 const LSOFT_TIMEOUT_MS = 5_000;
+const PROC_SCAN_BUDGET_MS = 5_000;
 const LSOFT_CAP_BYTES = 1024 * 1024;
 export const TASK_TAIL_BYTES = 2 * 1024;
 
@@ -151,21 +154,128 @@ async function defaultSpawnRaw(
 	});
 }
 
-/** Scan plus liveness in one call. Never throws; a missing or failed lsof
- *  leaves livenessKnown false rather than guessing. */
+/** Scan plus liveness in one call. Never throws; unknown liveness leaves
+ *  livenessKnown false rather than guessing. An explicit spawnRaw is the
+ *  test seam (drives lsof); without it Linux uses the /proc fd scan and
+ *  falls back to lsof when the scan cannot prove readability. */
 export async function listAgyTasks(
 	conversationDir: string,
 	spawnRaw?: SpawnRaw,
 ): Promise<AgyTask[]> {
 	const tasks = await scanAgyTasks(conversationDir);
 	if (tasks.length === 0) return tasks;
-	const rawOwners = await lsofOwners(tasks.map((t) => t.logPath), spawnRaw);
-	const owners = rawOwners === undefined ? undefined : parseLsofOwners(rawOwners);
+	const logPaths = tasks.map((t) => t.logPath);
+	let owners: Map<string, Set<number>> | undefined;
+	if (spawnRaw) {
+		const raw = await lsofOwners(logPaths, spawnRaw);
+		owners = raw === undefined ? undefined : parseLsofOwners(raw);
+	} else {
+		owners = await nativeOwners(logPaths);
+	}
 	for (const task of tasks) {
 		task.livenessKnown = owners !== undefined;
 		task.active = (owners?.get(task.logPath)?.size ?? 0) > 0;
 	}
 	return tasks;
+}
+
+/** Production liveness: /proc fd scan on Linux (issue #53), lsof on every
+ *  other platform. A scan that cannot prove readability (hidepid=2, EACCES
+ *  sandboxes, deadline) degrades to lsof before it degrades to unknown. */
+async function nativeOwners(logPaths: string[]): Promise<Map<string, Set<number>> | undefined> {
+	if (process.platform === "linux") {
+		const owners = await procFdOwners(logPaths);
+		if (owners !== undefined) return owners;
+	}
+	const raw = await lsofOwners(logPaths);
+	return raw === undefined ? undefined : parseLsofOwners(raw);
+}
+
+export interface ProcScanOptions {
+	/** Root of the procfs tree; tests inject a fake tree. */
+	procRoot?: string;
+	/** Wall-clock budget; a scan that outlives it reports unknown, never
+	 *  partial (a partial scan would false-idle held logs). */
+	deadlineMs?: number;
+	now?: () => number;
+}
+
+/** Linux liveness without lsof: match /proc/<pid>/fd readlinks against the
+ *  target log paths (issue #53). Targets match by realpath — /proc
+ *  readlinks expose the PHYSICAL path while scanned log paths may pass
+ *  symlinks (Fedora ostree /var/home). An unlinked-but-held fd reads
+ *  "path (deleted)" and stays unmatchable on purpose, same rule as
+ *  parseLsofOwners: a rotation survivor must not light up the replacement
+ *  file at the same path. Returns undefined — never an empty map — when
+ *  liveness is UNKNOWN: /proc unreadable, no foreign fd dir readable
+ *  (hidepid=2 hides foreign pids entirely), or the deadline hit. A solo
+ *  pid namespace (nothing foreign to read) is genuinely known-idle. */
+export async function procFdOwners(
+	logPaths: string[],
+	opts: ProcScanOptions = {},
+): Promise<Map<string, Set<number>> | undefined> {
+	if (logPaths.length === 0) return new Map();
+	const now = opts.now ?? Date.now;
+	const deadline = now() + (opts.deadlineMs ?? PROC_SCAN_BUDGET_MS);
+	const procRoot = opts.procRoot ?? "/proc";
+	try {
+		await readdir(path.join(procRoot, "self", "fd"));
+	} catch {
+		return undefined;
+	}
+	const targets = new Map<string, string>();
+	await Promise.all(
+		logPaths.map(async (p) => {
+			try {
+				targets.set(await realpath(p), p);
+			} catch {
+				/* vanished between scanAgyTasks' stat and here */
+			}
+		}),
+	);
+	if (targets.size === 0) return new Map();
+	let dirEntries;
+	try {
+		dirEntries = await readdir(procRoot, { withFileTypes: true });
+	} catch {
+		return undefined;
+	}
+	const owners = new Map<string, Set<number>>();
+	let readableForeign = 0;
+	let unreadableForeign = 0;
+	for (const entry of dirEntries) {
+		if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) continue;
+		if (now() > deadline) return undefined;
+		const isSelf = entry.name === String(process.pid);
+		const fdDir = path.join(procRoot, entry.name, "fd");
+		let fds: string[];
+		try {
+			fds = await readdir(fdDir);
+			if (!isSelf) readableForeign += 1;
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			// EACCES/EPERM count toward the hidepid rule; ENOENT is a pid that
+			// exited mid-scan or a zombie without an fd dir — skip, not unknown.
+			if (!isSelf && (code === "EACCES" || code === "EPERM")) unreadableForeign += 1;
+			continue;
+		}
+		const pid = Number(entry.name);
+		for (const fd of fds) {
+			let target: string;
+			try {
+				target = await readlink(path.join(fdDir, fd));
+			} catch {
+				continue; // fd closed between readdir and readlink
+			}
+			const original = targets.get(target);
+			if (!original) continue;
+			let set = owners.get(original);
+			if (!set) owners.set(original, (set = new Set()));
+			set.add(pid);
+		}
+	}
+	if (unreadableForeign > 0 && readableForeign === 0) return undefined;
+	return owners;
 }
 
 /** Last bytes of a task log for the tail command. Empty string on any

@@ -156,6 +156,16 @@ export interface AgyConfig {
 	 *  these exist for NON-Antigravity provider sessions and every call
 	 *  spends Antigravity quota. Takes effect at pi start (or /reload). */
 	webTools: boolean;
+	/** Native background-task watcher (run_command with WaitMsBeforeAsync):
+	 *  watches the conversation's task logs after a settled turn and wakes
+	 *  the model when they go quiet. Default ON. Turn OFF for long-lived
+	 *  headless RPC orchestrators (issue #53): every wake is a triggerTurn
+	 *  follow-up, so even a genuine completion notice starts a new turn that
+	 *  replaces the orchestrator's canonical reply — and RPC hosts that exit
+	 *  at agent_settled lose the notice anyway. Read live per arm, so /agy
+	 *  config edits apply without a restart. Env AGY_BACKGROUND_WATCH wins
+	 *  over the file. */
+	backgroundWatch: boolean;
 	/** Set after the one-time notice about a leftover legacy invokeTool patch
 	 *  on the installed pi. The notice never repeats; /agy patch-cleanup is
 	 *  always available. */
@@ -256,6 +266,7 @@ const DEFAULTS: AgyConfig = {
 	defaultThinking: "medium",
 	askTool: true,
 	webTools: false,
+	backgroundWatch: true,
 	bridgeTools: "all",
 	digest: true,
 	systemPrompt: true,
@@ -503,6 +514,16 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		? ["1", "true", "on"].includes(process.env.AGY_WEB_TOOLS.toLowerCase())
 		: parseBoolish(file.webTools, "webTools", DEFAULTS.webTools, parseWarnings);
 
+	const envBackgroundWatch = process.env.AGY_BACKGROUND_WATCH;
+	const backgroundWatch = envBackgroundWatch !== undefined
+		? (() => {
+			const v = parseBoolishLiteral(envBackgroundWatch);
+			if (v !== undefined) return v;
+			parseWarnings.push(`AGY_BACKGROUND_WATCH: ${JSON.stringify(envBackgroundWatch)} is not a recognized boolean (true/false, on/off, 1/0); using default ${DEFAULTS.backgroundWatch}`);
+			return DEFAULTS.backgroundWatch;
+		})()
+		: parseBoolish(file.backgroundWatch, "backgroundWatch", DEFAULTS.backgroundWatch, parseWarnings);
+
 	const bridgeRaw = String(process.env.AGY_BRIDGE_TOOLS ?? file.bridgeTools ?? DEFAULTS.bridgeTools).toLowerCase();
 	const bridgeTools: BridgeTools =
 		bridgeRaw === "none" || bridgeRaw === "all" || bridgeRaw === "mcp" || bridgeRaw === "codemode"
@@ -618,6 +639,7 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		defaultThinking,
 		askTool,
 		webTools,
+		backgroundWatch,
 		bridgeTools,
 		escalateLongTools,
 		digest,

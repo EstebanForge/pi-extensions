@@ -18,6 +18,7 @@ function withoutAgyEnvs(run: () => void): void {
 	const keys = [
 		"AGY_ASK_TOOL",
 		"AGY_WEB_TOOLS",
+		"AGY_BACKGROUND_WATCH",
 		"AGY_DIGEST",
 		"AGY_SYSTEM_PROMPT",
 		"AGY_SKIP_PERMISSIONS",
@@ -282,6 +283,53 @@ test("config: non-string enum values fall back instead of throwing (issue #23 re
 			assert.equal(c.engine, "acp");
 		});
 	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: backgroundWatch defaults on and round-trips through load/save (issue #53)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			assert.equal(loadConfig(p).backgroundWatch, true);
+			saveConfig({ backgroundWatch: false }, p);
+			assert.equal(loadConfig(p).backgroundWatch, false);
+			saveConfig({ mode: "plan" }, p);
+			assert.equal(loadConfig(p).backgroundWatch, false);
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: AGY_BACKGROUND_WATCH env overrides the file in both directions (issue #53)", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_BACKGROUND_WATCH;
+	try {
+		saveConfig({ backgroundWatch: true }, p);
+		process.env.AGY_BACKGROUND_WATCH = "off";
+		assert.equal(loadConfig(p).backgroundWatch, false);
+		saveConfig({ backgroundWatch: false }, p);
+		process.env.AGY_BACKGROUND_WATCH = "on";
+		assert.equal(loadConfig(p).backgroundWatch, true);
+	} finally {
+		if (prev === undefined) delete process.env.AGY_BACKGROUND_WATCH;
+		else process.env.AGY_BACKGROUND_WATCH = prev;
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: junk AGY_BACKGROUND_WATCH warns and keeps the default (issue #53)", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_BACKGROUND_WATCH;
+	try {
+		process.env.AGY_BACKGROUND_WATCH = "banana";
+		const c = loadConfig(p);
+		assert.equal(c.backgroundWatch, true);
+		assert.ok(c.parseWarnings?.some((w) => w.includes("AGY_BACKGROUND_WATCH")));
+	} finally {
+		if (prev === undefined) delete process.env.AGY_BACKGROUND_WATCH;
+		else process.env.AGY_BACKGROUND_WATCH = prev;
 		fs.rmSync(path.dirname(p), { recursive: true, force: true });
 	}
 });
