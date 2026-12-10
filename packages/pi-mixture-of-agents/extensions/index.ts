@@ -140,6 +140,7 @@ export default async function (pi: ExtensionAPI) {
 			models: presetNames.map((name) => ({
 				id: name,
 				name: `MoA: ${name}`,
+				label: "multi-agent mix",
 				reasoning: false,
 				input: ["text"],
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
