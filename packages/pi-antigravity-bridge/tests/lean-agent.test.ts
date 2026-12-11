@@ -35,12 +35,20 @@ describe("lean-agent body", () => {
 		assert.match(body, /"names":\["\*"\]/);
 		assert.match(body, /bridge_poll_result/);
 		assert.match(body, /STILL RUNNING/);
+		// Proxied extension tools run through the pair, never by bare ToolName
+		// (issue #57): the direct-name fallback only serves schemas cached from
+		// an earlier session, which a lean model never had.
+		assert.match(body, /bridge_call_tool/);
+		assert.match(body, /arguments_json/);
+		assert.doesNotMatch(body, /by its ToolName/);
+		assert.doesNotMatch(body, /ToolName "some_extension_tool"/);
 		// Codemode path must not appear when codemode is not bridged.
 		assert.doesNotMatch(body, /tools\.read/);
 	});
 
 	test("codemode catalog: pi's own description rides verbatim, no invented tool list", () => {
 		const body = leanAgentBody({
+			codemodeDirect: true,
 			tools: [
 				{
 					name: "codemode",
@@ -60,10 +68,12 @@ describe("lean-agent body", () => {
 		assert.doesNotMatch(body, /Direct pi tools/);
 		assert.match(body, /bridge_tool_info/);
 		assert.match(body, /bridge_poll_result/);
+		// Direct mode must not teach the proxied call shape (issue #57).
+		assert.doesNotMatch(body, /"name":"codemode"/);
 	});
 
 	test("codemode without description: fallback keeps discovery pointers, still no tool list", () => {
-		const body = leanAgentBody({ tools: [{ name: "codemode" }, { name: "builtin_mcp_probe" }] });
+		const body = leanAgentBody({ codemodeDirect: true, tools: [{ name: "codemode" }, { name: "builtin_mcp_probe" }] });
 		assert.match(body, /ToolName "codemode"/);
 		assert.match(body, /tools\.<name>\(args\)/);
 		assert.match(body, /ALL_TOOLS/);
@@ -84,14 +94,33 @@ describe("lean-agent body", () => {
 			],
 		});
 		assert.match(body, /Direct pi tools/);
-		assert.match(body, /can also run through ToolName "codemode"/);
-		assert.match(body, /"code"/);
+		// Codemode is proxied in the all-mode catalog: batched work rides the
+		// pair, the same shape CODEMODE_MIXED_NOTE teaches lean-off (issue #57).
+		assert.match(body, /can also run through ToolName "bridge_call_tool"/);
+		assert.match(body, /"name":"codemode"/);
+		assert.match(body, /arguments_json/);
+		assert.doesNotMatch(body, /ToolName "codemode"/);
+		// arguments_json is a STRING: the escaped example shows the shape.
+		assert.match(body, /\\"code\\":\\"<JavaScript source>\\"/);
 		assert.match(body, /PI-CODEMODE-DESCRIPTION/);
 		// The flat sentence would contradict the direct list above.
 		assert.doesNotMatch(body, /All pi tool work/);
 		assert.match(body, /return only what the answer needs/);
 		assert.match(body, /bridge_tool_info/);
 		assert.match(body, /bridge_poll_result/);
+	});
+
+	test("proxied codemode with no direct tools: pair is the only path, never bare ToolName", () => {
+		// The old direct.length heuristic taught ToolName "codemode" here
+		// (defaults hidden or native), but codemode is proxied in that catalog
+		// too (issue #57).
+		const body = leanAgentBody({ tools: [{ name: "codemode", description: "PI-CODEMODE-DESCRIPTION" }] });
+		assert.match(body, /ToolName "bridge_call_tool"/);
+		assert.match(body, /"name":"codemode"/);
+		assert.match(body, /arguments_json/);
+		assert.doesNotMatch(body, /ToolName "codemode"/);
+		assert.doesNotMatch(body, /Direct pi tools/);
+		assert.match(body, /PI-CODEMODE-DESCRIPTION/);
 	});
 
 	test("empty catalog: pair-only body still teaches the protocol", () => {

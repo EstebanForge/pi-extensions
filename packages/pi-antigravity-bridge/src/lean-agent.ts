@@ -43,7 +43,16 @@ export const COMPACT_RETURN_SENTENCE =
  *  defaults bridged / pair only) each get the protocol their surface needs.
  *  The default-agent prompt notes cannot serve here: they claim typed
  *  per-tool surfaces a lean agent never has. */
-export function leanAgentBody({ tools }: { tools: ReadonlyArray<LeanAgentTool> }): string {
+export function leanAgentBody({
+	tools,
+	codemodeDirect = false,
+}: {
+	tools: ReadonlyArray<LeanAgentTool>;
+	/** Whether codemode rides the direct MCP surface (bridgeTools "codemode"):
+	 *  the tool list alone cannot tell, {name:"codemode"} looks the same
+	 *  proxied (issue #57). */
+	codemodeDirect?: boolean;
+}): string {
 	const available = new Set(tools.map((t) => t.name));
 	const direct = DIRECT_TOOL_NAMES.filter((n) => available.has(n));
 	const parts: string[] = [
@@ -57,12 +66,15 @@ export function leanAgentBody({ tools }: { tools: ReadonlyArray<LeanAgentTool> }
 		// pi's codemode description is the only truthful script surface (issue
 		// #48): it is built where the active tool set is known, so the body
 		// must not invent a callable-tool list the scripts cannot resolve.
-		// With direct tools bridged (bridgeTools "all", issue #55) codemode is
-		// additive: the flat sentence would contradict the direct list above.
+		// Codemode is DIRECT only under bridgeTools "codemode" (codemodeCatalog);
+		// in the all-mode catalog it rides the proxied pair like any extension
+		// tool (issues #55/#57), the shape CODEMODE_MIXED_NOTE teaches lean-off.
 		parts.push(
-			direct.length > 0
-				? 'Batched or multi-step work can also run through ToolName "codemode": Arguments {"code": "<JavaScript source>"}; call the direct tools for single operations.'
-				: 'All pi tool work runs through ToolName "codemode": Arguments {"code": "<JavaScript source>"}.',
+			codemodeDirect
+				? 'All pi tool work runs through ToolName "codemode": Arguments {"code": "<JavaScript source>"}.'
+				: direct.length > 0
+					? 'Batched or multi-step work can also run through ToolName "bridge_call_tool" with Arguments {"name":"codemode","arguments_json":"{\\"code\\":\\"<JavaScript source>\\"}"}; call the direct tools for single operations.'
+					: 'Pi tool work runs through ToolName "bridge_call_tool" with Arguments {"name":"codemode","arguments_json":"{\\"code\\":\\"<JavaScript source>\\"}"}.',
 		);
 		const cm = tools.find((t) => t.name === "codemode");
 		if (cm?.description) parts.push(cm.description);
@@ -73,7 +85,7 @@ export function leanAgentBody({ tools }: { tools: ReadonlyArray<LeanAgentTool> }
 		parts.push(COMPACT_RETURN_SENTENCE);
 	}
 	parts.push(
-		'Other pi tools (extensions) are not advertised by name: call ToolName "bridge_tool_info" with Arguments {"names":["*"]} to list them, or {"names":["<tool>"]} for one tool\'s schema, then run the tool by its ToolName.',
+		'Other pi tools (extensions) are not advertised by name: call ToolName "bridge_tool_info" with Arguments {"names":["*"]} to list them, or {"names":["<tool>"]} for one tool\'s schema, then run one with ToolName "bridge_call_tool" and Arguments {"name":"<tool>","arguments_json":"<its arguments as a stringified JSON object>"}.',
 	);
 	parts.push(
 		'When a call answers STILL RUNNING with a callId, call ToolName "bridge_poll_result" with Arguments {"callId":"<id>"} until it settles. If the poll answer tells you to stop polling and end the turn, obey it: the settled result arrives as your next message.',

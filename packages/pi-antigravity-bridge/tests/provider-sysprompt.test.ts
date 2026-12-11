@@ -167,7 +167,9 @@ test("codemode note states the codemode argument shape so no manifest read is ne
 
 test("codemode note and lean body share the compact-return sentence (issue #52)", () => {
 	assert.ok(CODEMODE_NOTE.includes(COMPACT_RETURN_SENTENCE));
-	assert.ok(leanAgentBody({ tools: [{ name: "codemode" }] }).includes(COMPACT_RETURN_SENTENCE));
+	assert.ok(
+		leanAgentBody({ codemodeDirect: true, tools: [{ name: "codemode" }] }).includes(COMPACT_RETURN_SENTENCE),
+	);
 });
 
 test("codemode note keeps returns small and recovers spills in-script, naming no pi tool (issue #52)", () => {

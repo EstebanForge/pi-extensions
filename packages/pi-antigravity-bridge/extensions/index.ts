@@ -378,7 +378,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				}
 				return undefined;
 			}
-			return { name: LEAN_AGENT_NAME, body: leanAgentBody({ tools: getBridgeTools() }) };
+			return {
+				name: LEAN_AGENT_NAME,
+				body: leanAgentBody({ tools: getBridgeTools(), codemodeDirect: loadConfig().bridgeTools === "codemode" }),
+			};
 		},
 		// Resolved per turn: /agy and AGY_USAGE_ESTIMATE changes apply without
 		// a restart. Without this the driver defaults to "estimate" and the
