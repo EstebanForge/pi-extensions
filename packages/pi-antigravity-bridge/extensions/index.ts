@@ -732,6 +732,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		pendingCompactionHandoff.clear();
 	});
 	pi.on("session_before_compact", async (event) => {
+		// pi passes a synthetic routing id into the summary call; without the
+		// claim the realm router would refuse it whenever several sessions are
+		// live (issue #60). Same pin for /tree branch summaries below.
+		realmSession?.claim(event.signal);
 		try {
 			// Native ACP activity lives only in display entries the summarizer
 			// never sees; fileOps is what carries it into the summary (#32).
@@ -759,6 +763,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				"warn",
 			);
 		}
+	});
+	pi.on("session_before_tree", (event) => {
+		realmSession?.claim(event.signal);
 	});
 	pi.on("session_compact", (_event, ctx) => {
 		try {

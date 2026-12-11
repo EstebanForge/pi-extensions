@@ -356,6 +356,60 @@ test("bridgeRealm survives module reload with live member, prefers newest duplic
 	await sNew.leave();
 });
 
+// pi's summarizers (compaction, /tree branch summaries) mint a fresh routing
+// sessionId but carry the caller's AbortSignal into streamSimple (issue #60).
+test("a claimed AbortSignal routes summarizer calls to the claiming member", async () => {
+	withTmpAgentDir();
+	const realm = bridgeRealm();
+	const compactSignal = new AbortController().signal;
+
+	const s1 = realm.join({
+		sessionId: () => "sess-1",
+		streamSimple: makeStream("from-1"),
+		hasActiveTurn: () => false,
+		conversationId: () => "conv-1",
+	});
+	const s2 = realm.join({
+		sessionId: () => "sess-2",
+		streamSimple: makeStream("from-2"),
+		hasActiveTurn: () => false,
+		conversationId: () => "conv-2",
+	});
+
+	// Session 2 compacts: synthetic sessionId, its own signal.
+	s2.claim(compactSignal);
+	const compacted = await realm.streamSimple(dummyModel, { messages: [] } as unknown as TranscriptContext, { sessionId: "0197ffff-7bbc-7f00-0000-000000000000", signal: compactSignal } as never).result();
+	assert.equal((compacted.content[0] as { text: string }).text, "from-2");
+
+	// Branch summaries carry a synthetic id and a signal but no sessionId key change; same routing.
+	const noId = await realm.streamSimple(dummyModel, { messages: [] } as unknown as TranscriptContext, { signal: compactSignal } as never).result();
+	assert.equal((noId.content[0] as { text: string }).text, "from-2");
+
+	// An exact sessionId still outranks a claim held by the other member.
+	const exact = await realm.streamSimple(dummyModel, { messages: [] } as unknown as TranscriptContext, { sessionId: "sess-1", signal: compactSignal } as never).result();
+	assert.equal((exact.content[0] as { text: string }).text, "from-1");
+
+	// No claim: unmatched id in a multi-member realm still fails closed.
+	const unknown = await realm.streamSimple(dummyModel, { messages: [] } as unknown as TranscriptContext, { sessionId: "sess-unknown" } as never).result();
+	assert.equal(unknown.stopReason, "error");
+
+	// A claim from a member that already left routes nowhere.
+	const deadSignal = new AbortController().signal;
+	const s3 = realm.join({
+		sessionId: () => "sess-3",
+		streamSimple: makeStream("from-3"),
+		hasActiveTurn: () => false,
+		conversationId: () => undefined,
+	});
+	s3.claim(deadSignal);
+	await s3.leave();
+	const dead = await realm.streamSimple(dummyModel, { messages: [] } as unknown as TranscriptContext, { sessionId: "synthetic-2", signal: deadSignal } as never).result();
+	assert.equal(dead.stopReason, "error");
+
+	await s1.leave();
+	await s2.leave();
+});
+
 test("an approval park with no streaming antigravity turn denies with the delegated-run reason", async () => {
 	withTmpAgentDir();
 	const realm = bridgeRealm();

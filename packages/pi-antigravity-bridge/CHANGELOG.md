@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Compaction, overflow recovery, and `/tree` branch summaries no longer fail with "Antigravity bridge: no live session in this process" when several pi sessions are live in one process (issue #60): pi's summarizers mint a fresh routing sessionId for the summary call, so the realm router matched no member and refused whenever more than one session was joined - single-session CLI worked only through the one-member fallback. The summarizer's AbortSignal, however, reaches `streamSimple` unchanged, so the router now resolves a claimed signal to the claiming member: `join()` hands out `claim(signal)` (a `WeakMap<AbortSignal, Member>`, self-expiring with pi's abort controllers, claims from left members ignored), the `session_before_compact` and a new `session_before_tree` handler claim the event's signal before the summary dispatches, and `#memberFor` checks the claim after the exact/prefix id loops and before the one-member fallback, so exact sessionId routing still wins and an unclaimed unmatched call keeps failing closed. Covers manual, threshold, overflow, and branch-summary paths without duplicating pi's compaction logic (retry, auth, and thinking level stay pi's). [src/runtime.ts](src/runtime.ts), [extensions/index.ts](extensions/index.ts), [tests/runtime.test.ts](tests/runtime.test.ts).
+
 ## [1.23.0] - 2026-12-11
 
 ### Added

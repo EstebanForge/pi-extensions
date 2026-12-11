@@ -82,6 +82,8 @@ export interface BridgeAttachResult {
 
 export interface RealmSession {
 	attachBridge(deps: McpBridgeDeps, log: (event: string, data?: unknown) => void): Promise<BridgeAttachResult>;
+	/** Attribute a summarizer call (compaction, branch summary) to this session: pi mints a fresh routing id, but its AbortSignal reaches streamSimple unchanged. */
+	claim(signal: AbortSignal): void;
 	leave(): Promise<void>;
 }
 
@@ -106,6 +108,7 @@ class Realm implements BridgeRealm {
 	readonly [REALM_BRAND] = true;
 	#store: SessionStore | undefined;
 	readonly #members = new Set<Member>();
+	readonly #claims = new WeakMap<AbortSignal, Member>();
 	#starting: Promise<McpStartResult> | null = null;
 	#server: McpServerHandle | null = null;
 	#closing: Promise<void> = Promise.resolve();
@@ -116,7 +119,7 @@ class Realm implements BridgeRealm {
 	}
 
 	readonly streamSimple: BridgeStreamSimple = (model, context, options) => {
-		const member = this.#memberFor(options?.sessionId);
+		const member = this.#memberFor(options?.sessionId, options?.signal);
 		if (!member) return refusedStream(model, "Antigravity bridge: no live session in this process");
 		return member.port.streamSimple(model, context, options);
 	};
@@ -127,6 +130,9 @@ class Realm implements BridgeRealm {
 		let left = false;
 		return {
 			attachBridge: (deps, log) => this.#attach(member, deps, log),
+			claim: (signal) => {
+				this.#claims.set(signal, member);
+			},
 			leave: async () => {
 				if (left) return;
 				left = true;
@@ -142,7 +148,7 @@ class Realm implements BridgeRealm {
 		await this.#teardown();
 	}
 
-	#memberFor(sessionId: string | undefined): Member | undefined {
+	#memberFor(sessionId: string | undefined, signal?: AbortSignal): Member | undefined {
 		const members = [...this.#members];
 		if (sessionId) {
 			// Prefer newest member when a reload temporarily overlaps two sessions with the same id.
@@ -153,6 +159,12 @@ class Realm implements BridgeRealm {
 				const id = members[i].port.sessionId();
 				if (id !== undefined && sessionId.startsWith(`${id}:`)) return members[i];
 			}
+		}
+		// pi's summarizers mint a synthetic routing id that matches no member; the
+		// claimed AbortSignal is the only identity that survives into those calls.
+		if (signal) {
+			const claimed = this.#claims.get(signal);
+			if (claimed && this.#members.has(claimed)) return claimed;
 		}
 		return members.length === 1 ? members[0] : undefined;
 	}
