@@ -28,6 +28,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { ToolRoundTrips, createStreamSimple, SYSTEM_PROMPT_PREAMBLE, SYSTEM_PROMPT_UPDATE_PREAMBLE, hashSysPrompt } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
+import { measurePromptFrame, OUTBOUND_FRAME_BUDGET_BYTES } from "../src/acp/frame-pack.js";
 import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
 import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
 
@@ -698,6 +699,42 @@ test("sync continuation: a mid-park steer still settles terminal and stays warm"
 			assert.equal(h.requests.length, 3);
 			assert.equal(h.requests[2]!.conversationId, "conv-1", "turn 3 continues warm on conv-1 after the steer");
 		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+test("sync mode: an image-heavy history packs under the frame budget instead of failing", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "off" }, async () => {
+		const h = harness([{ conversationId: "conv-1" }]);
+		const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-pack-stage-"));
+		const prevTmpdir = process.env.TMPDIR;
+		process.env.TMPDIR = stageRoot;
+		try {
+			const messages: Message[] = [];
+			for (let i = 0; i < 15; i++) {
+				messages.push({
+					role: "user",
+					content: [{ type: "image", data: Buffer.alloc(300 * 1024, i + 1).toString("base64"), mimeType: "image/png" }],
+					timestamp: i + 1,
+				} as Message);
+				messages.push(ownTurn(`r${i}`, i + 2));
+			}
+			messages.push(user("question", 9000));
+			await runTurn(h, messages, "");
+			const req = h.requests[0];
+			assert.ok(req, "the turn dispatched instead of refusing on the budget");
+			assert.ok(
+				measurePromptFrame({ prompt: req.prompt, images: req.images, contextBlock: req.contextBlock }) <= OUTBOUND_FRAME_BUDGET_BYTES,
+				"the dispatched frame fits the budget",
+			);
+			assert.ok((req.images?.length ?? 0) > 0, "the newest screenshots still ride inline");
+			assert.ok(req.contextBlock?.text.includes("stagedPath"), "offloaded history images point at their staged file");
+			assert.ok(!h.logs.some((l) => l.event === "turn-error"), "no budget refusal was logged");
+		} finally {
+			if (prevTmpdir === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = prevTmpdir;
+			fs.rmSync(stageRoot, { recursive: true, force: true });
 			cleanup(h);
 		}
 	});

@@ -42,11 +42,39 @@ function sweepStale(root: string): void {
 		const full = path.join(root, entry);
 		try {
 			// lstat: never follow a symlink planted at our prefix in a shared tmp.
-			if (!fs.lstatSync(full).isDirectory()) continue;
-			if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true });
+			const stat = fs.lstatSync(full);
+			if (!stat.isDirectory() && !stat.isFile()) continue;
+			if (stat.mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true });
 		} catch {
 			// Raced with another process's sweep or deletion: nothing to do.
 		}
+	}
+}
+
+/** Content-addressed staging for the ACP outbound packer: the same pixels
+ *  always resolve to the same path, so a repeat turn writes nothing new.
+ *  Returns null on any failure; the caller then omits the image. */
+export function stageContentAddressedImage(
+	image: { data: string; mimeType: string; sha256: string },
+	root?: string,
+): string | null {
+	const base = root ?? os.tmpdir();
+	try {
+		sweepStale(base);
+		const bytes = Buffer.from(image.data, "base64");
+		if (bytes.length === 0) return null;
+		const ext = EXT_BY_MIME[image.mimeType] ?? ".bin";
+		const file = path.join(base, `${STAGE_DIR_PREFIX}${image.sha256.slice(0, 16)}${ext}`);
+		try {
+			// wx: never write through a path someone else already owns.
+			fs.writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+			if (!fs.lstatSync(file).isFile()) return null;
+		}
+		return file;
+	} catch {
+		return null;
 	}
 }
 

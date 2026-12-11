@@ -35,7 +35,7 @@ async function runDriver(
 		effort?: string | null;
 		images?: Array<{ data: string; mimeType: string }>;
 		contextBlock?: { uri: string; title: string; text: string };
-		fallback?: { prompt: string; contextBlock?: { uri: string; text: string } };
+		fallback?: { prompt: string; contextBlock?: { uri: string; text: string }; images?: Array<{ data: string; mimeType: string }> };
 		conversationId?: string | null;
 		timeoutMin?: number;
 		skipPermissions?: boolean;
@@ -45,7 +45,7 @@ async function runDriver(
 		onPermissionRequest?: AcpPermissionHandler;
 		onSessionBound?: (info: { sessionId: string; reused: boolean; fresh: boolean }) => void;
 		onBeforePrompt?: (info: { sessionId: string }) => void;
-		onSessionLoadFailed?: (info: { sessionId: string; error: unknown }) => { prompt: string; contextBlock?: { uri: string; text: string } } | void;
+		onSessionLoadFailed?: (info: { sessionId: string; error: unknown }) => { prompt: string; contextBlock?: { uri: string; text: string }; images?: Array<{ data: string; mimeType: string }> } | void;
 		permissionParkMs?: number;
 		signal?: AbortSignal;
 		log?: (msg: string, data?: unknown) => void;
@@ -1438,6 +1438,35 @@ describe("history-sync driver surface", () => {
 		const blocks = (sent[0]!.params as { prompt: Array<Record<string, unknown>> }).prompt;
 		const image = blocks.find((b) => b.type === "image") as { data: string } | undefined;
 		assert.equal(image?.data, "PIXEL-A", "the rebuild input replaces the request images");
+	});
+
+	test("a rebuild that drops its images clears the stale request images", async () => {
+		const run = await tracked("load-fails", {
+			conversationId: "gone",
+			prompt: "BOUND-PROMPT",
+			images: [{ data: "PIXEL-OLD", mimeType: "image/png" }],
+			onSessionLoadFailed: () => ({ prompt: "REBUILD-PROMPT", images: undefined }),
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		const sent = sentRequests(run._logPath).filter((r) => r.method === "session/prompt");
+		const blocks = (sent[0]!.params as { prompt: Array<Record<string, unknown>> }).prompt;
+		assert.equal(blocks.find((b) => b.type === "image"), undefined, "no stale image rides the recreated conversation");
+	});
+
+	test("the digest fallback carries its own image set", async () => {
+		const run = await tracked("load-fails", {
+			conversationId: "gone",
+			prompt: "BOUND-PROMPT",
+			images: [{ data: "PIXEL-OLD", mimeType: "image/png" }],
+			fallback: { prompt: "FRESH-PROMPT", images: [{ data: "PIXEL-FB", mimeType: "image/png" }] },
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		const sent = sentRequests(run._logPath).filter((r) => r.method === "session/prompt");
+		const blocks = (sent[0]!.params as { prompt: Array<Record<string, unknown>> }).prompt;
+		const image = blocks.find((b) => b.type === "image") as { data: string } | undefined;
+		assert.equal(image?.data, "PIXEL-FB");
 	});
 
 	test("a returned rebuild wins over request.fallback", async () => {

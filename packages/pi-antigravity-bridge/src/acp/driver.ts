@@ -367,7 +367,10 @@ export class AcpDriver implements TurnDriver {
 						...request,
 						prompt: rebuild.prompt,
 						contextBlock: rebuild.contextBlock,
-						...(rebuild.images ? { images: rebuild.images } : {}),
+						// The hook owns the complete rebuild set: an offloaded or
+						// dropped image set must not leave the stale request images
+						// attached to the recreated conversation.
+						images: rebuild.images,
 					};
 					turn.request = request;
 				} else if (request.fallback) {
@@ -375,7 +378,12 @@ export class AcpDriver implements TurnDriver {
 					// prebuilt (system prompt + full bound:false digest) instead
 					// of shipping the bound-mode prompt blind.
 					this.#log("session-load-fallback-applied", { sessionId: request.conversationId, source: "digest-fallback" });
-					request = { ...request, prompt: request.fallback.prompt, contextBlock: request.fallback.contextBlock };
+					request = {
+						...request,
+						prompt: request.fallback.prompt,
+						contextBlock: request.fallback.contextBlock,
+						...(request.fallback.images !== undefined ? { images: request.fallback.images } : {}),
+					};
 					turn.request = request;
 				}
 			} else {

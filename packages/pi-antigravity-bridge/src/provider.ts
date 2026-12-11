@@ -44,6 +44,7 @@ import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
 import { COMPACT_RETURN_SENTENCE } from "./lean-agent.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
+import { packPromptFrame, toFrameImages } from "./acp/frame-pack.js";
 import { SessionStore, type AgySession } from "./sessions.js";
 import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
 import { authErrorMessage, detectAuthNotice, detectStrictAuthNotice, isAuthErrorMessage } from "./auth-state.js";
@@ -2194,6 +2195,9 @@ async function runTurnDriver(
 		}
 		return `\n\n${buildImageNote(staged.paths)}`;
 	};
+	// An oversized ACP frame offloads images to disk and points the model at
+	// them; with no bridged tools nobody can read a staged path (issue #56).
+	const canReadFiles = config.bridgeTools !== "none";
 
 	const entry = entries.find((e) => e.id === model.id) ?? null;
 	const agyModel = entry?.full ?? model.id;
@@ -2447,7 +2451,7 @@ async function runTurnDriver(
 			!redeliveryConversation &&
 			!existing?.sync?.digestFallback
 		) {
-			const turn = new AcpHistorySync(context.messages, existing, { isBacklogShape: isBacklogUserShape });
+			const turn = new AcpHistorySync(context.messages, existing, { isBacklogShape: isBacklogUserShape, canReadFiles });
 			syncTurn = turn;
 			deps.log?.(
 				"sync-plan",
@@ -2754,6 +2758,32 @@ async function runTurnDriver(
 			stageImageNote(runImages);
 		if (!syncTurn) {
 			try {
+				// ACP frames over the budget offload images instead of silently
+				// hitting the engine truncation band (issue #56). The fallback is
+				// packed on its own: its prompt differs, so it cannot share a result.
+				const digestContextBlock = embeddedDigest
+					? { uri: `urn:pi-bridge:context-digest/${messageCount}`, text: `${DIGEST_PREAMBLE}\n\n${embeddedDigest}` }
+					: undefined;
+				const packedMain =
+					deps.engine === "acp"
+						? packPromptFrame(
+								{ prompt: fullPrompt, images: toFrameImages(runImages, "request"), contextBlock: digestContextBlock },
+								{ canReadFiles },
+							)
+						: undefined;
+				const fallback = acpFallback
+					? (() => {
+							const packed = packPromptFrame(
+								{
+									prompt: acpFallback.prompt,
+									images: toFrameImages(runImages, "request"),
+									contextBlock: acpFallback.contextBlock,
+								},
+								{ canReadFiles },
+							);
+							return { prompt: packed.prompt, contextBlock: packed.contextBlock, images: packed.images };
+						})()
+					: undefined;
 				handle = await deps.driver.run({
 					cwd,
 					model: agyModel,
@@ -2763,16 +2793,11 @@ async function runTurnDriver(
 					timeoutMin: config.turnTimeoutMin,
 					inactivityMin: config.inactivityTimeoutMin,
 					conversationId: redeliveryConversation ?? existing?.conversationId ?? null,
-					prompt: fullPrompt,
-					images: runImages.length > 0 ? runImages : undefined,
+					prompt: packedMain?.prompt ?? fullPrompt,
+					images: packedMain ? packedMain.images : runImages.length > 0 ? runImages : undefined,
 					agent,
-					fallback: acpFallback,
-					contextBlock: embeddedDigest
-						? {
-								uri: `urn:pi-bridge:context-digest/${messageCount}`,
-								text: `${DIGEST_PREAMBLE}\n\n${embeddedDigest}`,
-							}
-						: undefined,
+					fallback,
+					contextBlock: packedMain ? packedMain.contextBlock : digestContextBlock,
 					signal: options?.signal,
 				});
 				if (!ephemeral) handoffRuntime?.mode.set(key, "digest");
@@ -2784,7 +2809,12 @@ async function runTurnDriver(
 				// callId and stay consumed, as before).
 				for (const l of late) if (l.callId) deps.roundTrips.unclaim(l.callId);
 				deps.log?.("turn-error", { reason: "driver-start-failed", error: msg }, "error");
-				finalize(stream, blocks, "error", isAuthErrorMessage(msg) ? authErrorMessage() : `agy failed to start: ${msg}`);
+				finalize(
+					stream,
+					blocks,
+					"error",
+					err instanceof OutboundFrameBudgetError ? msg : isAuthErrorMessage(msg) ? authErrorMessage() : `agy failed to start: ${msg}`,
+				);
 				return;
 			}
 		}

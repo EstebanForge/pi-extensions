@@ -8,16 +8,26 @@
 // persist contract shape.
 // Run: npm test
 
-import { projectHistory, type HistoryProjection } from "../history-projection.js";
+import { projectHistory, serializeHistory, type HistoryProjection, type StagedImageRef } from "../history-projection.js";
 import { SessionSyncCoordinator, type HistorySyncPlan, type SessionSyncState, type SyncOptions } from "../history-sync.js";
 import type { AgySession } from "../sessions.js";
 import type { Message } from "@earendil-works/pi-ai";
+import {
+	HISTORY_URI,
+	OutboundFrameBudgetError,
+	packPromptFrame,
+	toFrameImages,
+	type FrameImage,
+	type PromptContextBlock,
+} from "./frame-pack.js";
 
-/** Thrown by inputFor when the framed turn would exceed the outbound budget;
- *  the provider uses it to report a budget refusal without string matching. */
-export class OutboundFrameBudgetError extends Error {}
+export { HISTORY_URI, OutboundFrameBudgetError };
 
-export interface AcpHistorySyncOptions extends SyncOptions {}
+export interface AcpHistorySyncOptions extends SyncOptions {
+	/** False when the engine has no file-reading tool: an oversized frame then
+	 *  omits images instead of staging them where nobody can read them. */
+	canReadFiles?: boolean;
+}
 
 export interface SyncTurnOutcome {
 	ok: boolean;
@@ -36,14 +46,6 @@ export interface SyncInput {
 }
 
 export type SyncFinishResult = { settled: "terminal" } | { settled: "invalidated"; reason: string };
-
-export const HISTORY_URI = "urn:pi-bridge:history:v1";
-const FRAME_MARGIN_BYTES = 2048;
-// The engine ACCEPTS outbound frames past ~3.8MiB but silently truncates
-// the resource there (probe-acp-frame 2026-11-24: "truncated at 4002908
-// bytes" on a 4MiB block), so the lossless budget sits safely below the
-// truncation point - well under frame-guard's 32MiB inbound cap.
-const OUTBOUND_FRAME_BUDGET_BYTES = 3 * 1024 * 1024;
 
 export class AcpHistorySync {
 	#coordinator: SessionSyncCoordinator;
@@ -139,27 +141,37 @@ export class AcpHistorySync {
 
 	/** Assemble the driver turn input: prompt, request + deduped history
 	 *  images, and the framed history resource block when history is owed.
-	 *  Hard-fails over the frame budget — history is never truncated. */
+	 *  An oversized image set is packed down to the frame budget; text alone
+	 *  over budget hard-fails, history is never truncated. */
 	inputFor(request: { prompt: string; images?: Array<{ data: string; mimeType: string }> }): SyncInput {
-		const images = [...(request.images ?? [])];
-		const seen = new Set(images.map((image) => image.mimeType + ":" + image.data));
+		const requestImages = request.images ?? [];
+		const seen = new Set(requestImages.map((image) => image.mimeType + ":" + image.data));
+		const images: FrameImage[] = toFrameImages(requestImages, "request");
 		for (const image of this.#plan.historyImages) {
 			const key = image.mimeType + ":" + image.data;
 			if (seen.has(key)) continue;
 			seen.add(key);
-			images.push({ data: image.data, mimeType: image.mimeType });
+			images.push({ data: image.data, mimeType: image.mimeType, sha256: image.sha256, origin: "history" });
 		}
-		const input: SyncInput = { prompt: request.prompt, ...(images.length ? { images } : {}) };
-		if (this.#plan.history.length > 0 && this.#plan.embeddedContext) {
-			input.contextBlock = { uri: HISTORY_URI, text: this.#plan.embeddedContext };
-		}
-		const bytes = Buffer.byteLength(JSON.stringify(input)) + FRAME_MARGIN_BYTES;
-		if (bytes > OUTBOUND_FRAME_BUDGET_BYTES) {
-			throw new OutboundFrameBudgetError(
-				`history-sync input exceeds the outbound frame budget (${bytes} bytes); compact the session to shrink history, or shorten the prompt, then retry`,
-			);
-		}
-		return input;
+		const packed = packPromptFrame(
+			{ prompt: request.prompt, images, contextBlock: this.#contextBlock() },
+			{
+				canReadFiles: this.#options.canReadFiles !== false,
+				renderContextBlock: (offloaded) => this.#contextBlock(offloaded),
+			},
+		);
+		return {
+			prompt: packed.prompt,
+			...(packed.images.length ? { images: packed.images } : {}),
+			...(packed.contextBlock ? { contextBlock: packed.contextBlock } : {}),
+		};
+	}
+
+	#contextBlock(staged?: ReadonlyMap<string, StagedImageRef>): PromptContextBlock | undefined {
+		const plan = this.#plan;
+		if (plan.history.length === 0) return undefined;
+		const text = staged && staged.size > 0 ? serializeHistory(plan.history, staged) : plan.embeddedContext;
+		return text ? { uri: HISTORY_URI, text } : undefined;
 	}
 
 	/** Settle the turn per the documented ordering: binding mismatch first,

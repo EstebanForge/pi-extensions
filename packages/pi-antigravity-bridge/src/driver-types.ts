@@ -46,7 +46,13 @@ export interface DriverTurnRequest extends DriverProfile {
 	 *  answering blind. The provider prebuilds it for bound turns; the
 	 *  stream-json driver ignores it (the CLI drops stale ids silently and
 	 *  the swap point is undetectable). */
-	fallback?: { prompt: string; contextBlock?: { uri: string; text: string } };
+	fallback?: {
+		prompt: string;
+		contextBlock?: { uri: string; text: string };
+		/** Complete image set for the fresh conversation; undefined keeps the
+		 *  request images, an empty array drops them. */
+		images?: Array<{ data: string; mimeType: string }>;
+	};
 	/** History-sync lifecycle hooks (ACP only; optional). onSessionBound
 	 *  fires after the session is established (new, loaded, reused, or the
 	 *  load-failure fresh creation) and before config apply, so the provider
