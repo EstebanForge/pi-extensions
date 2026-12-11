@@ -119,12 +119,10 @@ import {
 	TOOL_INFO_TOOL_NAME,
 	bridgeCallToolDef,
 	bridgeToolInfoDef,
+	bridgeCatalogSplit,
 	bridgedPiTools,
 	formatBridgeToolInfo,
 	parseBridgeCallRequest,
-	partitionBridgeTools,
-	codemodeCatalog,
-	serializeToolSchema,
 } from "../src/bridge-catalog.js";
 import { DIRECT_TOOLS_FILE, readDirectTools, resolveDirectToolExtras } from "../src/direct-tools.js";
 import { Type } from "typebox";
@@ -1153,24 +1151,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// this endpoint through session/new or session/load; no global config write.
 			const mode = loadConfig().bridgeTools;
 			const authorized = getBridgeTools();
-			const codemode = mode === "codemode" ? codemodeCatalog(authorized) : null;
 			const extras = resolveDirectToolExtras(engine, leanAgent);
-			const { direct, proxied } = partitionBridgeTools(authorized, extras);
-			const directDefs = codemode
-				? codemode.direct
-				: direct.map((t) => ({
-						name: t.name,
-						description: t.description ?? t.name,
-						inputSchema: serializeToolSchema(t.parameters),
-					}));
-			const tools = directDefs;
-			const proxiedForInfo = leanAgent ? authorized : codemode ? codemode.proxied : proxied;
-			if (extras.size > 0 && !codemode) {
-				// agy acp silently drops large tool declarations over its per-model
-				// byte budget (fc95fd3), so the size is the one number a user needs
-				// when an extra or a default goes missing.
-				fileLog.log("direct-tools-promoted", { extras: [...extras], directTools: tools.length, declarationBytes: JSON.stringify(tools).length }, "info");
-			}
+			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(authorized, { mode, lean: leanAgent, extras });
+			const tools = [...directDefs];
 			if (mode !== "none" && proxiedForInfo.length > 0) {
 				tools.push(bridgeToolInfoDef(proxiedForInfo), bridgeCallToolDef());
 			}
@@ -1194,6 +1177,14 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					required: ["callId"],
 				},
 			});
+			if (extras.size > 0 && mode !== "codemode") {
+				// agy acp silently drops large tool declarations over its per-model
+				// byte budget (fc95fd3), so the FULL tools/list size is the number a
+				// user needs when an extra or a default goes missing. Measured here,
+				// after every def is pushed; info-level, so /agy doctor also carries
+				// the size for users who never run with AGY_DEBUG.
+				fileLog.log("direct-tools-promoted", { extras: [...extras], directTools: directDefs.length, declarationBytes: Buffer.byteLength(JSON.stringify(tools)) }, "info");
+			}
 			return tools;
 		};
 		// activate_skill never round-trips through pi: the bridge answers it
@@ -1212,8 +1203,15 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				return answerPoll(roundTrips, wanted, signal, mcpLog);
 			}
 			if (name === TOOL_INFO_TOOL_NAME) {
-				const authorized = getBridgeTools();
-				return Promise.resolve(formatBridgeToolInfo(leanAgent ? authorized : partitionBridgeTools(authorized, resolveDirectToolExtras(engine, leanAgent)).proxied, args.names));
+				// Same split as tools/list, so the pair listing can never
+				// contradict the advertised catalog (bridgeCatalogSplit owns the
+				// codemode-mode and lean gates).
+				const { proxiedForInfo } = bridgeCatalogSplit(getBridgeTools(), {
+					mode: loadConfig().bridgeTools,
+					lean: leanAgent,
+					extras: resolveDirectToolExtras(engine, leanAgent),
+				});
+				return Promise.resolve(formatBridgeToolInfo(proxiedForInfo, args.names));
 			}
 			const dispatchPiTool = (targetName: string, targetArgs: Record<string, unknown>) =>
 				roundTrips.onToolCall(callId, targetName, targetArgs, signal).then((r) => {
@@ -1511,7 +1509,15 @@ function doctorDirectToolsLines(ctx: AgyCommandCtx): string[] {
 		else if (authorized.some((tool) => tool.name === name)) live.push(name);
 		else ignored.push(`${name} (not active in pi)`);
 	}
-	const parts = [live.length > 0 ? `live: ${live.join(", ")}` : "no live names", ignored.length > 0 ? `ignored: ${ignored.join(", ")}` : ""].filter(Boolean).join("; ");
+	// The one number a user needs when agy silently drops a declaration over
+	// its per-model byte budget (fc95fd3): the full direct-catalog size.
+	const { directDefs } = bridgeCatalogSplit(authorized, { mode: loadConfig().bridgeTools, lean: ctx.leanAgent, extras: resolveDirectToolExtras(ctx.engine, ctx.leanAgent) });
+	const size = `direct declarations ${Buffer.byteLength(JSON.stringify(directDefs))} bytes`;
+	const parts = [
+		live.length > 0 ? `live: ${live.join(", ")}` : "no live names",
+		ignored.length > 0 ? `ignored: ${ignored.join(", ")}` : "",
+		size,
+	].filter(Boolean).join("; ");
 	return [`  direct-tools:  ${parts} (edits apply on the next conversation or /reload)`];
 }
 

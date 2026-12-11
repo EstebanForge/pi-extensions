@@ -125,6 +125,30 @@ export function codemodeCatalog<T extends BridgeToolInfo>(
 	return { direct, proxied };
 }
 
+/** The catalog split BOTH surfaces must agree on (tools/list and the
+ *  bridge_tool_info handler): one function so the pair listing can never
+ *  contradict the advertised catalog. Extras are inert in codemode mode (the
+ *  codemode-only projection owns that catalog) and under lean (defaults stay
+ *  direct in tools/list, but info serves the full authorized discovery set). */
+export function bridgeCatalogSplit<T extends BridgeToolInfo>(
+	authorized: readonly T[],
+	opts: { mode: BridgeTools; lean: boolean; extras?: ReadonlySet<string> },
+): { directDefs: Array<{ name: string; description: string; inputSchema: object }>; proxiedForInfo: T[] } {
+	if (opts.mode === "codemode") {
+		const cm = codemodeCatalog(authorized);
+		return { directDefs: cm.direct, proxiedForInfo: opts.lean ? [...authorized] : cm.proxied };
+	}
+	const { direct, proxied } = partitionBridgeTools(authorized, opts.lean ? undefined : opts.extras);
+	return {
+		directDefs: direct.map((t) => ({
+			name: t.name,
+			description: t.description ?? t.name,
+			inputSchema: serializeToolSchema(t.parameters),
+		})),
+		proxiedForInfo: opts.lean ? [...authorized] : proxied,
+	};
+}
+
 /** Build the bridge_tool_info MCP tool definition listing proxied extension tool names. */
 export function bridgeToolInfoDef(proxied: readonly BridgeToolInfo[]): {
 	name: string;

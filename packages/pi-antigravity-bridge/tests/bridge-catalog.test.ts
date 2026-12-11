@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	bridgeCallToolDef,
 	bridgeToolInfoDef,
+	bridgeCatalogSplit,
 	bridgedPiTools,
 	codemodeCatalog,
 	formatBridgeToolInfo,
@@ -372,6 +373,48 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 		const { direct, proxied } = codemodeCatalog(bridged);
 		expect(direct.map((t) => t.name)).toEqual(["codemode"]);
 		expect(proxied.map((t) => t.name)).toEqual(["mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search"]);
+	});
+
+	describe("bridgeCatalogSplit: the split both surfaces must agree on", () => {
+		const authorized = [
+			{ name: "read", description: "Read file" },
+			{ name: "todo", description: "Track tasks", parameters: { type: "object", properties: { title: { type: "string" } } } },
+			{ name: "codemode", description: "Run scripts" },
+		];
+		const extras = new Set(["todo"]);
+
+		it("all mode: extras land direct and out of the pair listing", () => {
+			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(authorized, { mode: "all", lean: false, extras });
+			expect(directDefs.map((t) => t.name)).toEqual(["read", "todo"]);
+			expect(proxiedForInfo.map((t) => t.name)).toEqual(["codemode"]);
+		});
+
+		it("codemode mode: extras stay in the pair listing even when the file names them", () => {
+			// The divergence Claude caught: listTools takes the codemodeCatalog
+			// branch (extras inert) while the old info handler still promoted.
+			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(authorized, { mode: "codemode", lean: false, extras });
+			expect(directDefs.map((t) => t.name)).toEqual(["codemode"]);
+			expect(proxiedForInfo.map((t) => t.name)).toContain("todo");
+		});
+
+		it("lean: defaults stay direct but the pair listing serves the full authorized set", () => {
+			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(authorized, { mode: "all", lean: true, extras });
+			expect(directDefs.map((t) => t.name)).toEqual(["read"]);
+			expect(proxiedForInfo.map((t) => t.name)).toEqual(["read", "todo", "codemode"]);
+		});
+
+		it("codemode + lean: codemode direct, pair listing full", () => {
+			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(authorized, { mode: "codemode", lean: true, extras });
+			expect(directDefs.map((t) => t.name)).toEqual(["codemode"]);
+			expect(proxiedForInfo.map((t) => t.name)).toEqual(["read", "todo", "codemode"]);
+		});
+
+		it("mcp mode: extras apply to whatever the mode authorized", () => {
+			const mcpAuthorized = [{ name: "todo", description: "Track tasks" }];
+			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(mcpAuthorized, { mode: "mcp", lean: false, extras });
+			expect(directDefs.map((t) => t.name)).toEqual(["todo"]);
+			expect(proxiedForInfo).toEqual([]);
+		});
 	});
 
 	it("pi builds without sourceInfo keep the old behavior", () => {
