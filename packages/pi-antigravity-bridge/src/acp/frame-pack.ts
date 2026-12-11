@@ -7,6 +7,7 @@
 // so a moved image leaves HistoryCheckpoint untouched.
 
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import { buildImageNote, stageContentAddressedImage } from "../prompt-images.js";
 import type { StagedImageRef } from "../history-projection.js";
 
@@ -118,13 +119,18 @@ function omittedNote(count: number): string {
 }
 
 /** Keep the newest images inline and move the oldest to disk until the frame
- *  fits. An under-budget frame returns untouched, with zero disk I/O. */
+ *  fits. An under-budget frame returns untouched, with zero disk I/O.
+ *  Removal is driven by per-image byte estimates (the base64 payload is
+ *  JSON-safe, so its raw length is its wire length) with one exact re-measure
+ *  per pass to absorb the small per-block overhead the estimate ignores: a
+ *  full-frame measure per removal would be quadratic in history size. */
 export function packPromptFrame(
 	input: { prompt: string; images?: readonly FrameImage[]; contextBlock?: PromptContextBlock },
 	options: PackPromptFrameOptions,
 ): PackedPromptFrame {
 	const inline = [...(input.images ?? [])];
 	const refs = new Map<string, StagedImageRef>();
+	const stagedPaths = new Set<string>();
 	const notePaths: string[] = [];
 	let offloaded = 0;
 	let omitted = 0;
@@ -140,28 +146,47 @@ export function packPromptFrame(
 			...(contextBlock ? { contextBlock } : {}),
 		};
 	};
+	const nextRemovable = (): FrameImage | undefined =>
+		inline.find((image) => image.origin === "history") ?? inline.find((image) => image.origin === "request");
 
-	while (measurePromptFrame(compose()) > OUTBOUND_FRAME_BUDGET_BYTES) {
-		const next = inline.find((image) => image.origin === "history") ?? inline.find((image) => image.origin === "request");
-		if (!next) break;
-		inline.splice(inline.indexOf(next), 1);
-		const ref = stageFrameImage(next, options.canReadFiles);
-		refs.set(next.sha256, ref);
-		if (ref.stagedPath) {
-			offloaded++;
-			if (next.origin === "request") notePaths.push(ref.stagedPath);
-		} else {
-			omitted++;
+	let measured = measurePromptFrame(compose());
+	if (measured <= OUTBOUND_FRAME_BUDGET_BYTES) {
+		const untouched = compose();
+		return { ...untouched, offloaded: 0, omitted: 0 };
+	}
+	while (true) {
+		while (measured > OUTBOUND_FRAME_BUDGET_BYTES && nextRemovable()) {
+			const next = nextRemovable()!;
+			measured -= next.data.length;
+			inline.splice(inline.indexOf(next), 1);
+			const ref = stageFrameImage(next, options.canReadFiles);
+			refs.set(next.sha256, ref);
+			if (ref.stagedPath) {
+				offloaded++;
+				stagedPaths.add(ref.stagedPath);
+				if (next.origin === "request") notePaths.push(ref.stagedPath);
+			} else {
+				omitted++;
+			}
 		}
 		if (options.renderContextBlock) contextBlock = options.renderContextBlock(refs) ?? contextBlock;
+		const packed = compose();
+		const exact = measurePromptFrame(packed);
+		if (exact <= OUTBOUND_FRAME_BUDGET_BYTES) return { ...packed, offloaded, omitted };
+		measured = exact;
+		if (!nextRemovable()) break;
 	}
 
-	const packed = compose();
-	const bytes = measurePromptFrame(packed);
-	if (bytes > OUTBOUND_FRAME_BUDGET_BYTES) {
-		throw new OutboundFrameBudgetError(
-			`turn exceeds the outbound frame budget (${bytes} bytes, limit ${OUTBOUND_FRAME_BUDGET_BYTES}) with every image removed; compact the session to shrink history, or shorten the prompt, then retry`,
-		);
+	// A failed turn must not leave pixels staged for a read nobody will make;
+	// content-addressed reuse only needs the bytes, which re-stage on demand.
+	for (const file of stagedPaths) {
+		try {
+			fs.rmSync(file, { force: true });
+		} catch {
+			// The 24h sweep reaps it later.
+		}
 	}
-	return { ...packed, offloaded, omitted };
+	throw new OutboundFrameBudgetError(
+		`turn exceeds the outbound frame budget (${measured} bytes, limit ${OUTBOUND_FRAME_BUDGET_BYTES}) with every image removed; compact the session to shrink history, or shorten the prompt, then retry`,
+	);
 }

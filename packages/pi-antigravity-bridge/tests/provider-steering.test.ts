@@ -37,6 +37,7 @@ import {
 	createStreamSimple,
 } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
+import { OUTBOUND_FRAME_BUDGET_BYTES, measurePromptFrame } from "../src/acp/frame-pack.js";
 import type { StreamDriver, DriverActivity, DriverTurnRequest } from "../src/driver.js";
 import type { TurnDriver } from "../src/driver-types.js";
 
@@ -375,6 +376,46 @@ test("steering: an oversized steer is visibly truncated on stream-json", async (
 	assert.match(prompt, /^\[truncated\]/);
 	assert.ok(Buffer.byteLength(prompt, "utf8") <= STREAM_JSON_PROMPT_CAP - STREAM_JSON_PROMPT_MARGIN);
 	assert.equal(errors.length, 0);
+});
+
+test("steering: an oversized steered redelivery packs under the frame budget on ACP", async () => {
+	// Live park + a non-user tail: the carrier is off (willCarrySteer needs a
+	// user tail) and the steer leads no fresh dispatch (the trailing run is
+	// empty), so the post-outcome redelivery is the steer's only delivery
+	// window. Its 3 MB image must move to disk instead of blowing the frame.
+	const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-steer-pack-"));
+	const prevTmpdir = process.env.TMPDIR;
+	process.env.TMPDIR = stageRoot;
+	const d = new RecordingDriver();
+	d.liveReentry = true;
+	d.outcomeConv = "conv-b";
+	try {
+		const { cwd } = tmpWorkspace();
+		const store = new SessionStore(path.join(cwd, "sessions.json"));
+		const rt = rtFor(d);
+		rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+		rt.onToolCall("c2", "bash", {}, new AbortController().signal);
+		rt.stampConversation("conv-b");
+		const BIG = { data: Buffer.alloc(3 * 1024 * 1024, 7).toString("base64"), mimeType: "image/png" };
+
+		const context: TranscriptContext = normalizeContext({
+			systemPrompt: undefined,
+			messages: [toolResultMessage("c1", "first result"), userMessage(STEER, [BIG]), toolResultMessage("c2", "second result")],
+		});
+		const errors = await drain(stream(rt, d as unknown as StreamDriver, store, cwd, "acp"), context, cwd);
+		assert.equal(d.runCalls, 1, "the redelivery is the only run");
+		assert.equal(d.seen.opts?.images, undefined, "the oversized steer image moved to disk");
+		assert.match(d.seen.opts?.prompt ?? "", /read tool/i);
+		assert.ok(
+			measurePromptFrame({ prompt: d.seen.opts?.prompt ?? "", images: d.seen.opts?.images }) <= OUTBOUND_FRAME_BUDGET_BYTES,
+			"the dispatched redelivery frame fits the budget",
+		);
+		assert.equal(errors.length, 0);
+	} finally {
+		if (prevTmpdir === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = prevTmpdir;
+		fs.rmSync(stageRoot, { recursive: true, force: true });
+	}
 });
 
 function seedBound(store: SessionStore, key: string, conversation: string): void {

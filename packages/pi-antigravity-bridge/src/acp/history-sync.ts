@@ -14,14 +14,11 @@ import type { AgySession } from "../sessions.js";
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	HISTORY_URI,
-	OutboundFrameBudgetError,
 	packPromptFrame,
 	toFrameImages,
 	type FrameImage,
 	type PromptContextBlock,
 } from "./frame-pack.js";
-
-export { HISTORY_URI, OutboundFrameBudgetError };
 
 export interface AcpHistorySyncOptions extends SyncOptions {
 	/** False when the engine has no file-reading tool: an oversized frame then

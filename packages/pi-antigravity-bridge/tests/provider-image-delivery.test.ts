@@ -147,6 +147,85 @@ test("acp: user image blocks ride request.images with no staging note", async ()
 	assert.equal(seen.opts.prompt.includes("pi-bridge-img-"), false);
 });
 
+const BIG_IMG = { data: Buffer.alloc(3 * 1024 * 1024, 9).toString("base64"), mimeType: "image/png" };
+
+function withEnv(values: Record<string, string>, fn: () => Promise<void>): Promise<void> {
+	const prev: Record<string, string | undefined> = {};
+	for (const [k, v] of Object.entries(values)) {
+		prev[k] = process.env[k];
+		process.env[k] = v;
+	}
+	return fn().finally(() => {
+		for (const [k, v] of Object.entries(prev)) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	});
+}
+
+test("acp digest: an oversized image frame packs under the budget instead of shipping raw", async () => {
+	const stageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-imgpack-"));
+	const prevTmpdir = process.env.TMPDIR;
+	process.env.TMPDIR = stageRoot;
+	try {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver = fakeDriver(seen);
+		const rt = new ToolRoundTrips(driver);
+		const context: TranscriptContext = normalizeContext({
+			systemPrompt: undefined,
+			messages: [
+				{
+					role: "user",
+					content: [
+						{ type: "text", text: "what does this say?" },
+						{ type: "image", data: BIG_IMG.data, mimeType: BIG_IMG.mimeType },
+					],
+					timestamp: Date.now(),
+				} as unknown as Message,
+			],
+		});
+		const errors = await collect(makeStreamSimple(driver, rt, "acp")(model, context, { cwd: process.cwd() } as unknown as SimpleStreamOptions));
+		assert.equal(errors.length, 0);
+		assert.ok(seen.opts, "driver.run was called");
+		assert.equal(seen.opts.images, undefined, "the oversized image moved to disk");
+		assert.match(seen.opts.prompt, /read tool/i);
+		const staged = seen.opts.prompt.match(/(\/[^\s]*pi-bridge-img-[^\s]*)/);
+		assert.ok(staged, "prompt carries the staged path");
+		assert.deepEqual(fs.readFileSync(staged[1]), Buffer.from(BIG_IMG.data, "base64"));
+	} finally {
+		if (prevTmpdir === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = prevTmpdir;
+		fs.rmSync(stageRoot, { recursive: true, force: true });
+	}
+});
+
+test("acp digest: with no bridged read tool an oversized image is omitted, not staged", async () => {
+	await withEnv({ AGY_BRIDGE_TOOLS: "none" }, async () => {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver = fakeDriver(seen);
+		const rt = new ToolRoundTrips(driver);
+		const context: TranscriptContext = normalizeContext({
+			systemPrompt: undefined,
+			messages: [
+				{
+					role: "user",
+					content: [
+						{ type: "text", text: "what does this say?" },
+						{ type: "image", data: BIG_IMG.data, mimeType: BIG_IMG.mimeType },
+					],
+					timestamp: Date.now(),
+				} as unknown as Message,
+			],
+		});
+		const errors = await collect(makeStreamSimple(driver, rt, "acp")(model, context, { cwd: process.cwd() } as unknown as SimpleStreamOptions));
+		assert.equal(errors.length, 0);
+		assert.ok(seen.opts);
+		assert.equal(seen.opts.images, undefined, "no image rides the frame");
+		assert.match(seen.opts.prompt, /omitted/i);
+		assert.equal(seen.opts.prompt.includes("pi-bridge-img-"), false, "nothing staged where nobody could read it");
+	});
+});
+
 test("late delivery: a tombstoned image result redelivers its image", async () => {
 	for (const engine of ["acp", "stream-json"] as const) {
 		const seen: { opts?: DriverTurnRequest } = {};

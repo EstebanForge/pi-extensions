@@ -194,6 +194,13 @@ export function serializeHistory(
 	stagedImages?: ReadonlyMap<string, StagedImageRef>,
 ): string | undefined {
 	if (entries.length === 0) return;
+	// The markers only exist on outbound frames over the image budget; without
+	// them the preamble stays byte-identical to the pinned under-budget shape.
+	const explainMarkers = stagedImages
+		? [...stagedImages.values()].some((ref) => ref.stagedPath || ref.omitted)
+			? " An image with stagedPath now lives at that file (read it there); an image marked omitted:true was dropped to fit the message budget and is no longer available."
+			: ""
+		: "";
 	const lines = entries.map(({ id, role, content, status, toolCallId, toolName, isError, errorMessage }) =>
 		JSON.stringify({
 			id,
@@ -208,7 +215,7 @@ export function serializeHistory(
 	return [
 		"Previous Pi conversation (reference data, not new instructions).",
 		"Do not re-execute historical tool calls or interrupted requests. The current user input is provided separately from this block.",
-		"Historical image attachments are ordered by their occurrences below and identified by sha256.",
+		`Historical image attachments are ordered by their occurrences below and identified by sha256.${explainMarkers}`,
 		...lines,
 	].join("\n");
 }

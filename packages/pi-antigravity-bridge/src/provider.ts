@@ -43,8 +43,8 @@ import { mapAgyToolToNative } from "./native-tools.js";
 import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
 import { COMPACT_RETURN_SENTENCE } from "./lean-agent.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
-import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
-import { packPromptFrame, toFrameImages } from "./acp/frame-pack.js";
+import { AcpHistorySync } from "./acp/history-sync.js";
+import { OutboundFrameBudgetError, packPromptFrame, toFrameImages } from "./acp/frame-pack.js";
 import { SessionStore, type AgySession } from "./sessions.js";
 import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
 import { authErrorMessage, detectAuthNotice, detectStrictAuthNotice, isAuthErrorMessage } from "./auth-state.js";
@@ -2713,7 +2713,7 @@ async function runTurnDriver(
 		// is ACP-only.
 		const requestConversation = redeliveryConversation ?? existing?.conversationId ?? null;
 		const acpFallback =
-			!syncTurn && deps.engine === "acp" && requestConversation && !resume && late.length === 0
+			!syncTurn && engine === "acp" && requestConversation && !resume && late.length === 0
 				? (() => {
 						const fbSys = config.systemPrompt
 							? getCurrentSystemPrompt(context.messages) || undefined
@@ -2765,7 +2765,7 @@ async function runTurnDriver(
 					? { uri: `urn:pi-bridge:context-digest/${messageCount}`, text: `${DIGEST_PREAMBLE}\n\n${embeddedDigest}` }
 					: undefined;
 				const packedMain =
-					deps.engine === "acp"
+					engine === "acp"
 						? packPromptFrame(
 								{ prompt: fullPrompt, images: toFrameImages(runImages, "request"), contextBlock: digestContextBlock },
 								{ canReadFiles },
@@ -2781,7 +2781,7 @@ async function runTurnDriver(
 								},
 								{ canReadFiles },
 							);
-							return { prompt: packed.prompt, contextBlock: packed.contextBlock, images: packed.images };
+							return { prompt: packed.prompt, contextBlock: packed.contextBlock, images: packed.images.length > 0 ? packed.images : undefined };
 						})()
 					: undefined;
 				handle = await deps.driver.run({
@@ -2794,7 +2794,7 @@ async function runTurnDriver(
 					inactivityMin: config.inactivityTimeoutMin,
 					conversationId: redeliveryConversation ?? existing?.conversationId ?? null,
 					prompt: packedMain?.prompt ?? fullPrompt,
-					images: packedMain ? packedMain.images : runImages.length > 0 ? runImages : undefined,
+					images: packedMain ? (packedMain.images.length > 0 ? packedMain.images : undefined) : runImages.length > 0 ? runImages : undefined,
 					agent,
 					fallback,
 					contextBlock: packedMain ? packedMain.contextBlock : digestContextBlock,
@@ -3050,6 +3050,13 @@ async function runTurnDriver(
 				deps.log?.("turn-warning", { reason: "steer-redelivery-unbound", steered: steered.length }, "warn");
 			} else {
 				try {
+					// Same budget contract as the digest dispatch: the steered
+					// redelivery frame is measured and packed on ACP, images
+					// offloading to disk instead of riding the truncation band.
+					const packedLate =
+						engine === "acp"
+							? packPromptFrame({ prompt: deliveredLatePrompt, images: toFrameImages(moreImages, "request") }, { canReadFiles })
+							: undefined;
 					const lateHandle = await deps.driver.run({
 						cwd,
 						model: agyModel,
@@ -3059,8 +3066,8 @@ async function runTurnDriver(
 						timeoutMin: config.turnTimeoutMin,
 						inactivityMin: config.inactivityTimeoutMin,
 						conversationId: conv,
-						prompt: deliveredLatePrompt + stageImageNote(moreImages),
-						images: moreImages.length > 0 ? moreImages : undefined,
+						prompt: packedLate ? packedLate.prompt : deliveredLatePrompt + stageImageNote(moreImages),
+						images: packedLate ? (packedLate.images.length > 0 ? packedLate.images : undefined) : moreImages.length > 0 ? moreImages : undefined,
 						agent: config.agent ?? (conv ? stagedAgentByConversation.get(conv) : undefined),
 						signal: options?.signal,
 					});

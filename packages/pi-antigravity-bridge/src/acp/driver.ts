@@ -21,6 +21,7 @@
 import { randomUUID } from "node:crypto";
 import type { UsageEstimate } from "../config.js";
 import { AcpConnection, type AcpMcpServer, type AcpPermissionRequest } from "./connection.js";
+import { OutboundFrameBudgetError } from "./frame-pack.js";
 import type { AcpPermissionHandler } from "./connection.js";
 import { JsonRpcTimeoutError } from "./jsonrpc.js";
 import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
@@ -347,7 +348,12 @@ export class AcpDriver implements TurnDriver {
 				try {
 					rebuild = request.onSessionLoadFailed?.({ sessionId: request.conversationId, error: err }) || undefined;
 				} catch (hookErr) {
-					this.#failTurn(turn, `ACP session-load hook failed: ${describe(hookErr)}`);
+					// A budget refusal is the provider's actionable contract message;
+					// the hook-failure prefix would bury it.
+					this.#failTurn(
+						turn,
+						hookErr instanceof OutboundFrameBudgetError ? describe(hookErr) : `ACP session-load hook failed: ${describe(hookErr)}`,
+					);
 					return;
 				}
 				try {
@@ -376,13 +382,14 @@ export class AcpDriver implements TurnDriver {
 				} else if (request.fallback) {
 					// Digest mode: swap in the as-if-fresh variant the provider
 					// prebuilt (system prompt + full bound:false digest) instead
-					// of shipping the bound-mode prompt blind.
+					// of shipping the bound-mode prompt blind. Same image contract
+					// as the rebuild: the fallback owns the complete set.
 					this.#log("session-load-fallback-applied", { sessionId: request.conversationId, source: "digest-fallback" });
 					request = {
 						...request,
 						prompt: request.fallback.prompt,
 						contextBlock: request.fallback.contextBlock,
-						...(request.fallback.images !== undefined ? { images: request.fallback.images } : {}),
+						images: request.fallback.images,
 					};
 					turn.request = request;
 				}

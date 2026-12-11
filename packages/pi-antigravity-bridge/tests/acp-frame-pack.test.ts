@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Message } from "@earendil-works/pi-ai";
 import { historyCheckpoint, projectHistory, serializeHistory } from "../src/history-projection.js";
+import { STAGE_STORE_DIR } from "../src/prompt-images.js";
 import { AcpHistorySync } from "../src/acp/history-sync.js";
 import {
 	buildPromptBlocks,
@@ -42,6 +43,8 @@ function withStageRoot<T>(fn: (root: string) => T): T {
 afterEach(() => {
 	while (roots.length > 0) fs.rmSync(roots.pop()!, { recursive: true, force: true });
 });
+
+const storeDir = (root: string): string => path.join(root, STAGE_STORE_DIR);
 
 function png(seed: number, bytes = 300 * 1024): { data: string; mimeType: string; sha256: string } {
 	const data = Buffer.alloc(bytes, seed).toString("base64");
@@ -114,11 +117,11 @@ describe("packPromptFrame", () => {
 			expect(measurePromptFrame(packed)).toBeLessThanOrEqual(OUTBOUND_FRAME_BUDGET_BYTES);
 			expect(packed.offloaded).toBe(1);
 			expect(packed.images).toEqual([{ data: request.data, mimeType: request.mimeType }]);
-			const staged = fs.readdirSync(root);
+			const staged = fs.readdirSync(storeDir(root));
 			expect(staged).toHaveLength(1);
 			expect(staged[0]).toContain(history.sha256.slice(0, 16));
-			expect(fs.statSync(path.join(root, staged[0]!)).mode & 0o077).toBe(0);
-			expect(fs.readFileSync(path.join(root, staged[0]!))).toEqual(Buffer.from(history.data, "base64"));
+			expect(fs.statSync(path.join(storeDir(root), staged[0]!)).mode & 0o077).toBe(0);
+			expect(fs.readFileSync(path.join(storeDir(root), staged[0]!))).toEqual(Buffer.from(history.data, "base64"));
 		});
 	});
 
@@ -140,9 +143,9 @@ describe("packPromptFrame", () => {
 				{ ...png(2, 1_200_000), origin: "history" },
 			];
 			const first = packPromptFrame({ prompt: "ask", images }, { canReadFiles: true });
-			const afterFirst = fs.readdirSync(root).sort();
+			const afterFirst = fs.readdirSync(storeDir(root)).sort();
 			const second = packPromptFrame({ prompt: "ask", images }, { canReadFiles: true });
-			expect(fs.readdirSync(root).sort()).toEqual(afterFirst);
+			expect(fs.readdirSync(storeDir(root)).sort()).toEqual(afterFirst);
 			expect(second.offloaded).toBe(first.offloaded);
 		});
 	});
@@ -176,6 +179,30 @@ describe("packPromptFrame", () => {
 
 	it("throws when text alone exceeds the budget", () => {
 		expect(() => packPromptFrame({ prompt: "x".repeat(4 * 1024 * 1024) }, { canReadFiles: true })).toThrow(/compact/i);
+	});
+
+	it("unlinks the files it staged when the frame still cannot fit", () => {
+		withStageRoot((root) => {
+			const images: FrameImage[] = [
+				{ ...png(1, 1_200_000), origin: "history" },
+				{ ...png(2, 1_200_000), origin: "request" },
+			];
+			// 3 MB of text alone is over budget, so no image set can rescue it.
+			expect(() => packPromptFrame({ prompt: "y".repeat(3 * 1024 * 1024), images }, { canReadFiles: true })).toThrow(/compact/i);
+			expect(fs.existsSync(storeDir(root)) ? fs.readdirSync(storeDir(root)) : []).toEqual([]);
+		});
+	});
+
+	it("keeps a 30-screenshot frame under budget without blowing the loop", { timeout: 20_000 }, () => {
+		withStageRoot(() => {
+			const images: FrameImage[] = [
+				...Array.from({ length: 30 }, (_, i) => ({ ...png(i + 1, 200 * 1024), origin: "history" as const })),
+				{ ...png(31, 200 * 1024), origin: "request" as const },
+			];
+			const packed = packPromptFrame({ prompt: "go", images }, { canReadFiles: true });
+			expect(measurePromptFrame(packed)).toBeLessThanOrEqual(OUTBOUND_FRAME_BUDGET_BYTES);
+			expect(packed.offloaded + packed.omitted).toBeGreaterThan(0);
+		});
 	});
 });
 
@@ -247,12 +274,5 @@ describe("AcpHistorySync image-heavy frames", () => {
 			expect(input.images?.length ?? 0).toBeLessThan(15);
 			expect(input.contextBlock?.text).toContain('"omitted":true');
 		});
-	});
-});
-
-describe("provider contract", () => {
-	it("still exports OutboundFrameBudgetError from the sync module", async () => {
-		const mod = await import("../src/acp/history-sync.js");
-		assert.equal(typeof mod.OutboundFrameBudgetError, "function");
 	});
 });
