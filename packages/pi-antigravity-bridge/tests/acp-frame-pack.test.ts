@@ -108,7 +108,9 @@ describe("packPromptFrame", () => {
 		});
 	});
 
-	it("offloads the oldest history image before any request image", () => {
+	// Real 1.2 MB base64 staging under parallel-suite load can pass 5 s
+	// (flaked twice); the 30-screenshot sibling already carries 20 s.
+	it("offloads the oldest history image before any request image", { timeout: 20_000 }, () => {
 		withStageRoot((root) => {
 			// Two 1.2 MB payloads overflow the 3 MiB budget; one fits.
 			const history = { ...png(1, 1_200_000), origin: "history" as const };
