@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `/agy doctor` now shows the signed-in Google account email and subscription tier (e.g. `thecososfamily@gmail.com (Google AI Pro)`), matching the `agy` CLI startup banner. Email comes from `agy login --status` and plan comes from ACP `authenticate` (`_meta.antigravity.tier.name`), probed in parallel with zero tokens spent and graceful fallback when signed out or unavailable ([src/account.ts](src/account.ts), [extensions/index.ts](extensions/index.ts), [tests/account.test.ts](tests/account.test.ts)).
+
 ## [1.22.2] - 2026-12-10
 
 ### Changed

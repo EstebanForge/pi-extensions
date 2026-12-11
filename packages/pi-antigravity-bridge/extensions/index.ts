@@ -79,6 +79,7 @@ import { isValidAgyAgentName, listAgyAgents } from "../src/agents.js";
 import { formatSubagentRoster, SubagentRoster } from "../src/subagent-roster.js";
 import { spawn } from "node:child_process";
 import { fetchAgyQuota, formatAgyQuotaReport } from "../src/usage.js";
+import { fetchAgyAccount, formatAgyAccountLine } from "../src/account.js";
 import { artifactOpenCommand, listAgyArtifacts } from "../src/artifacts.js";
 import { showArtifactsBrowser } from "../src/artifacts-ui.js";
 import { listAgyTasks, tailAgyTaskLog } from "../src/tasks.js";
@@ -1637,7 +1638,18 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				const engine = ctx.engine;
 				const snap = (engine === "acp" ? ctx.acpDriver : ctx.driver).snapshot();
 				const port = ctx.getMcpPort();
-				const rawCliCheck = await checkAgyCliVersion(resolveAgyBinary());
+				const bin = resolveAgyBinary();
+				ui?.setStatus("agy-doctor", "checking agy account…");
+				let rawCliCheck: Awaited<ReturnType<typeof checkAgyCliVersion>>;
+				let account: Awaited<ReturnType<typeof fetchAgyAccount>>;
+				try {
+					[rawCliCheck, account] = await Promise.all([
+						checkAgyCliVersion(bin),
+						fetchAgyAccount(bin),
+					]);
+				} finally {
+					ui?.setStatus("agy-doctor", undefined);
+				}
 				const cliFloor = engine === "acp" ? MIN_AGY_ACP_VERSION : MIN_AGY_VERSION;
 				const cliCheck = rawCliCheck.status === "ok" || rawCliCheck.status === "unsupported"
 					? agyVersionVerdict(rawCliCheck.raw, cliFloor)
@@ -1656,6 +1668,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					`  sessions:      ${ctx.store.size} bound`,
 					`  models:        ${ctx.entries.length} ${ctx.usingFallback ? "FALLBACK (agy models failed)" : "discovered"}`,
 					`  agy cli:       ${describeAgyVersionCheck(cliCheck)} (min ${cliFloor})`,
+					`  account:       ${formatAgyAccountLine(account)}`,
 					`  config:        ${configPath()}`,
 					`  logs:          ${logsDir()} (attach recent days' files when reporting issues; set AGY_DEBUG=1 to capture details)`,
 				];
