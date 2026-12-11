@@ -72,9 +72,7 @@ export function leanAgentBody({
 		parts.push(
 			codemodeDirect
 				? 'All pi tool work runs through ToolName "codemode": Arguments {"code": "<JavaScript source>"}.'
-				: direct.length > 0
-					? 'Batched or multi-step work can also run through ToolName "bridge_call_tool" with Arguments {"name":"codemode","arguments_json":"{\\"code\\":\\"<JavaScript source>\\"}"}; call the direct tools for single operations.'
-					: 'Pi tool work runs through ToolName "bridge_call_tool" with Arguments {"name":"codemode","arguments_json":"{\\"code\\":\\"<JavaScript source>\\"}"}.',
+				: 'Batched or multi-step work can also run through ToolName "bridge_call_tool" with Arguments {"name":"codemode","arguments_json":"{\\"code\\":\\"<JavaScript source>\\"}"}.',
 		);
 		const cm = tools.find((t) => t.name === "codemode");
 		if (cm?.description) parts.push(cm.description);
