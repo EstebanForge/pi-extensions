@@ -76,6 +76,42 @@ describe("hybrid partition and proxy helpers", () => {
 		expect(proxied.map((t) => t.name)).toEqual(["git_commit", "AskClaude"]);
 	});
 
+	it("promotes user extras to direct and never codemode, even when the file names them", () => {
+		const tools = [
+			{ name: "read", description: "Read file" },
+			{ name: "bash", description: "Run bash" },
+			{ name: "todo", description: "Track tasks", parameters: { type: "object", properties: { title: { type: "string" } } } },
+			{ name: "codemode", description: "Run scripts" },
+			{ name: "git_commit", description: "Commit" },
+		];
+		const { direct, proxied } = partitionBridgeTools(tools, new Set(["todo", "codemode", "absent_tool"]));
+		expect(direct.map((t) => t.name)).toEqual(["read", "bash", "todo"]);
+		expect(proxied.map((t) => t.name)).toEqual(["codemode", "git_commit"]);
+		// Without extras the old split holds.
+		const plain = partitionBridgeTools(tools);
+		expect(plain.direct.map((t) => t.name)).toEqual(["read", "bash"]);
+		expect(plain.proxied.map((t) => t.name)).toEqual(["todo", "codemode", "git_commit"]);
+	});
+
+	it("an extra appears in exactly one surface: direct in tools/list, absent from bridge_tool_info", () => {
+		// The invariant behind the two partition call sites (listTools and the
+		// bridge_tool_info handler must see the same split for the same file).
+		const authorized = [
+			{ name: "read", description: "Read file" },
+			{ name: "todo", description: "Track tasks", parameters: { type: "object", properties: { title: { type: "string" } } } },
+			{ name: "codemode", description: "Run scripts" },
+		];
+		const extras = new Set(["todo"]);
+		const promoted = partitionBridgeTools(authorized, extras);
+		expect(promoted.direct.map((t) => t.name)).toContain("todo");
+		const info = formatBridgeToolInfo(promoted.proxied, ["*"]);
+		expect(info.content[0].text).not.toContain("todo");
+		// Without the file, todo is proxied and info lists it.
+		const plain = partitionBridgeTools(authorized);
+		expect(plain.direct.map((t) => t.name)).not.toContain("todo");
+		expect(formatBridgeToolInfo(plain.proxied, ["*"]).content[0].text).toContain("todo");
+	});
+
 	it("formats requested tool schemas and reports missing or inactive names", () => {
 		const tools = [
 			{ name: "git_commit", description: "Commit staged changes", parameters: { type: "object", properties: { subject: { type: "string" } }, required: ["subject"] } },

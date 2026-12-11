@@ -126,6 +126,7 @@ import {
 	codemodeCatalog,
 	serializeToolSchema,
 } from "../src/bridge-catalog.js";
+import { DIRECT_TOOLS_FILE, readDirectTools, resolveDirectToolExtras } from "../src/direct-tools.js";
 import { Type } from "typebox";
 import { patchStatus, restorePatch } from "../src/patch-cleanup.js";
 import { withDialogLock } from "../src/dialog-lock.js";
@@ -862,6 +863,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		driver,
 		acpDriver,
 		engine,
+		leanAgent,
 		getMcpPort: () => mcpHandle?.port ?? null,
 	streamIsolated: streamHome.isolated,
 		bridgeTools: getBridgeTools,
@@ -1152,7 +1154,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const mode = loadConfig().bridgeTools;
 			const authorized = getBridgeTools();
 			const codemode = mode === "codemode" ? codemodeCatalog(authorized) : null;
-			const { direct, proxied } = partitionBridgeTools(authorized);
+			const extras = resolveDirectToolExtras(engine, leanAgent);
+			const { direct, proxied } = partitionBridgeTools(authorized, extras);
 			const directDefs = codemode
 				? codemode.direct
 				: direct.map((t) => ({
@@ -1162,6 +1165,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					}));
 			const tools = directDefs;
 			const proxiedForInfo = leanAgent ? authorized : codemode ? codemode.proxied : proxied;
+			if (extras.size > 0 && !codemode) {
+				// agy acp silently drops large tool declarations over its per-model
+				// byte budget (fc95fd3), so the size is the one number a user needs
+				// when an extra or a default goes missing.
+				fileLog.log("direct-tools-promoted", { extras: [...extras], directTools: tools.length, declarationBytes: JSON.stringify(tools).length }, "info");
+			}
 			if (mode !== "none" && proxiedForInfo.length > 0) {
 				tools.push(bridgeToolInfoDef(proxiedForInfo), bridgeCallToolDef());
 			}
@@ -1204,7 +1213,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			}
 			if (name === TOOL_INFO_TOOL_NAME) {
 				const authorized = getBridgeTools();
-				return Promise.resolve(formatBridgeToolInfo(leanAgent ? authorized : partitionBridgeTools(authorized).proxied, args.names));
+				return Promise.resolve(formatBridgeToolInfo(leanAgent ? authorized : partitionBridgeTools(authorized, resolveDirectToolExtras(engine, leanAgent)).proxied, args.names));
 			}
 			const dispatchPiTool = (targetName: string, targetArgs: Record<string, unknown>) =>
 				roundTrips.onToolCall(callId, targetName, targetArgs, signal).then((r) => {
@@ -1453,6 +1462,8 @@ interface AgyCommandCtx {
 	acpDriver: AcpDriver;
 	/** Engine latched at extension load (see the provider wiring note). */
 	engine: Engine;
+	/** Lean latch (engine acp + opt-in), same lifetime as engine. */
+	leanAgent: boolean;
 	getMcpPort: () => number | null;
 	/** stream-json MCP-home isolation state (issue #14): false when the CLI
 	 *  refused --gemini_dir or a sandbox override kept the legacy path. */
@@ -1481,6 +1492,27 @@ interface PendingConfig {
 	digest?: boolean;
 	systemPrompt?: boolean;
 	acp?: Partial<AcpConfig>;
+}
+
+/** Doctor line for direct-tools.txt: which names are live, which ignored and
+ *  why (the file is a silent no-op in four ways: lean, stream-json, codemode
+ *  mode, inactive names), and the apply-on-reload semantics. */
+function doctorDirectToolsLines(ctx: AgyCommandCtx): string[] {
+	const names = [...readDirectTools()];
+	if (names.length === 0) return [];
+	if (ctx.engine !== "acp") return [`  direct-tools:  ${names.length} name(s) in ${DIRECT_TOOLS_FILE} inactive on stream-json (ACP-only)`];
+	if (ctx.leanAgent) return [`  direct-tools:  ${names.length} name(s) in ${DIRECT_TOOLS_FILE} inactive under lean agent`];
+	if (loadConfig().bridgeTools === "codemode") return [`  direct-tools:  ${names.length} name(s) in ${DIRECT_TOOLS_FILE} inactive in codemode mode (the catalog is codemode-only)`];
+	const authorized = ctx.bridgeTools();
+	const live: string[] = [];
+	const ignored: string[] = [];
+	for (const name of names) {
+		if (name === "codemode") ignored.push("codemode (stays proxied, issue #57)");
+		else if (authorized.some((tool) => tool.name === name)) live.push(name);
+		else ignored.push(`${name} (not active in pi)`);
+	}
+	const parts = [live.length > 0 ? `live: ${live.join(", ")}` : "no live names", ignored.length > 0 ? `ignored: ${ignored.join(", ")}` : ""].filter(Boolean).join("; ");
+	return [`  direct-tools:  ${parts} (edits apply on the next conversation or /reload)`];
 }
 
 function settingsRows(ctx: AgyCommandCtx): string[] {
@@ -1666,6 +1698,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 						: config.bridgeTools === "all" && !ctx.bridgeTools().some((tool) => tool.name === "codemode")
 							? ["  bridge:        codemode inactive or session-hidden (pi registers it inactive by default); the engine catalog has no codemode tool. --tools codemode or the defaultTools setting adds the script batch surface."]
 							: []),
+					...doctorDirectToolsLines(ctx),
 					`  driver:        ${snap.state}${snap.pid ? ` pid=${snap.pid}` : ""}${snap.conversationId ? ` session=${snap.conversationId.slice(0, 8)}` : ""}`,
 					`  driver stats:  spawns=${snap.stats.spawns} turns=${snap.stats.turns} reused=${snap.stats.reused} recycles=${snap.stats.recycles}${snap.stats.lastRecycleReason ? ` (last: ${snap.stats.lastRecycleReason})` : ""}`,
 					`  sessions:      ${ctx.store.size} bound`,

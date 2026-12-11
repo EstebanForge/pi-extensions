@@ -94,12 +94,17 @@ export function bridgedPiTools(
 	);
 }
 
-/** Split authorized bridge tools into always-loaded Pi defaults and proxied extension tools. */
-export function partitionBridgeTools<T extends BridgeToolInfo>(tools: readonly T[]): { direct: T[]; proxied: T[] } {
+/** Split authorized bridge tools into always-loaded Pi defaults and proxied extension tools.
+ *  extraDirect promotes user-named extension tools into the direct catalog
+ *  (direct-tools.txt). codemode is exempt: CODEMODE_MIXED_NOTE and the lean
+ *  codemodeDirect flag teach the pair shape for it (#57), so a file naming it
+ *  must not contradict the catalog notes. */
+export function partitionBridgeTools<T extends BridgeToolInfo>(tools: readonly T[], extraDirect?: ReadonlySet<string>): { direct: T[]; proxied: T[] } {
 	const direct: T[] = [];
 	const proxied: T[] = [];
 	for (const tool of tools) {
-		if (PI_DEFAULT_TOOLS.has(tool.name)) direct.push(tool);
+		if (tool.name === "codemode") proxied.push(tool);
+		else if (PI_DEFAULT_TOOLS.has(tool.name) || extraDirect?.has(tool.name)) direct.push(tool);
 		else proxied.push(tool);
 	}
 	return { direct, proxied };
