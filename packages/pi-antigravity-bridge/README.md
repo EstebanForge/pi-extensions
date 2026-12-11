@@ -32,6 +32,8 @@ Residual limits (with or without the bridge):
 - agy commands run without per-action approval by default, same as every other tool in pi. The [Approval gate](docs/APPROVAL-GATE.md) can put pi-side review in front of agy's mutating native tools (off by default; `auto` enables it only when a pi permission extension is installed). See also [Permissions](#permissions) below.
 - Cost stays zero by default because agy runs on your subscription quota; set a price with pi's `modelOverrides.<id>.cost` in `models.json` (USD per 1M tokens) and the reported token usage is priced into `usage.cost`. Token usage is live.
 
+**Compatibility boundary.** The bridge behaves like a built-in tool, not like a compatibility layer. Antigravity's own features (its native planner `update_steps`, its `/` slash-command parsing, its artifact sandbox) are engine behavior; other pi extensions' tools and slash commands belong to their owners. Clashes between those two sides are out of scope: the bridge forwards prompts verbatim and exposes pi's live tool surface, and it will not grow per-extension prompt notes, tool-name allowlists, or prompt escaping to smooth one extension's coexistence with the engine (issue #59). If you need the model to prefer your installed extensions over agy natives, use the user prompt appendix below and write that preference yourself; a design that keeps this boundary while fixing a real defect is welcome, and issues can be reopened with it.
+
 ## MCP tool bridge (agy uses pi's tools)
 
 While agy is the active model it normally cannot see pi's universe of extensions: agentmemory, codegraph, web search, slack/asana, the `Ask*` delegations, and any other installed pi tool. This extension optionally bridges that gap.
@@ -74,6 +76,10 @@ display-only cards in pi instead - a status icon plus the file path with
 colored diff lines, the command line, or the captured output - streamed as the
 steps start and complete. The stream-json engine keeps its native re-exec
 cards for read-only steps.
+
+## User prompt appendix
+
+When the file `prompt-append.md` in the bridge's extensions-data directory (`~/.pi/extensions-data/estebanforge/pi-antigravity-bridge/prompt-append.md`; the pi config root moves with `PI_CODING_AGENT_DIR`) exists, its content is appended verbatim to the system prompt block the bridge ships to agy, after the bridge's own notes. This is the general escape hatch behind the compatibility boundary above: teach the model about your installed extensions, house rules, or any preference the bridge cannot know about. Landing after the notes is placement, not authority: the bridge's turn mechanics (poll discipline, idle caps) still apply whatever your text says. The content caps at 16,384 characters (warn and truncate past it: a bigger file would blow the outbound frame budget). It is read per dispatch, so an edit applies on the next system-prompt ship: a fresh conversation, or on ACP the next plain turn after the change (the same hash machinery that ships pi's own prompt changes; on stream-json the staged agent picks it up on the next conversation). It is skipped entirely in lean agent mode (the lean body is the protocol) and whenever pi's system prompt is disabled, because the appendix rides the system prompt gate. The text ships verbatim to the agy endpoint, so keep secrets out of it.
 
 ## Approval gate (agy native tools)
 

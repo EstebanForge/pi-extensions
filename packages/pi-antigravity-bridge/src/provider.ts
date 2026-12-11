@@ -42,6 +42,7 @@ import { clampOverflowUsage, toPiUsage } from "./stream-events.js";
 import { mapAgyToolToNative } from "./native-tools.js";
 import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
 import { COMPACT_RETURN_SENTENCE } from "./lean-agent.js";
+import { PROMPT_APPEND_CAP, readPromptAppendix } from "./prompt-append.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync } from "./acp/history-sync.js";
 import { OutboundFrameBudgetError, packPromptFrame, toFrameImages } from "./acp/frame-pack.js";
@@ -99,6 +100,7 @@ const stagedAgentByConversation = new Map<string, string>();
 // episode in the rotated conversation stays silent (the first warn already
 // told the user the prompt is churning).
 const sysCapWarned = new Set<string>();
+let promptAppendCapWarned = false;
 
 /** Per-session mid-park steering cursor: the context length the current turn
  *  was dispatched with, and the transcript index past the last steer actually
@@ -365,17 +367,16 @@ export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpToolsDirect?: boolean; lean?: boolean; sysPromptUpdate?: boolean },
+	options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpToolsDirect?: boolean; lean?: boolean; sysPromptUpdate?: boolean; userAppend?: string },
 ): string {
 	const parts: string[] = [];
 	if (systemPrompt) {
 		const preamble = options?.sysPromptUpdate ? SYSTEM_PROMPT_UPDATE_PREAMBLE : SYSTEM_PROMPT_PREAMBLE;
 		const notes = toolNotes(options);
-		parts.push(
-			notes.length > 0
-				? `${preamble}\n\n${systemPrompt}\n\n${notes}\n\n${SYSTEM_PROMPT_END}`
-				: `${preamble}\n\n${systemPrompt}\n\n${SYSTEM_PROMPT_END}`,
-		);
+		const block = [systemPrompt, notes, options?.userAppend]
+			.filter((s): s is string => typeof s === "string" && s.length > 0)
+			.join("\n\n");
+		parts.push(`${preamble}\n\n${block}\n\n${SYSTEM_PROMPT_END}`);
 	}
 	if (digest) {
 		parts.push(`${DIGEST_PREAMBLE}\n\n${digest}`);
@@ -2248,6 +2249,17 @@ async function runTurnDriver(
 	// Lean agent mode: notes suppressed (see toolNotes); latched at factory
 	// time because the spawned process only saw the flag at spawn.
 	const lean = deps.leanAgent === true;
+	// User prompt appendix (issue #59): rides the system prompt block after
+	// the bridge notes; lean skips it (the lean body is the protocol). Read
+	// per dispatch: an edit applies on the next shipped block, gated by the
+	// systemPrompt hash like any other prompt change.
+	const userAppend = lean ? { text: "", truncated: false } : readPromptAppendix();
+	if (userAppend.truncated && !promptAppendCapWarned) {
+		promptAppendCapWarned = true;
+		deps.log?.("prompt-append-capped", { cap: PROMPT_APPEND_CAP }, "warn");
+	}
+	const sysWithAppend = (raw: string | undefined): string | undefined =>
+		raw !== undefined && userAppend.text ? `${raw}\n\n${userAppend.text}` : raw;
 	// The sync orchestrator for THIS pass when the sync gate dispatched; the
 	// settle (and the park persist) sit outside the fresh-pass block, so the
 	// binding is function-level (the round-1 settle scope trap).
@@ -2479,7 +2491,7 @@ async function runTurnDriver(
 			sysPlan = planSystemPrompt({
 				enabled: Boolean(config.systemPrompt),
 				engineIsAcp: true,
-				current: syncSys,
+				current: sysWithAppend(syncSys),
 				bound: !turn.freshConversation,
 				storedHash: existing?.systemPromptHash,
 				storedUpdates: existing?.systemPromptUpdates,
@@ -2496,7 +2508,7 @@ async function runTurnDriver(
 				// coordinator calls throw on invariants: both must fail the turn
 				// visibly, not surface as an unhandled rejection.
 				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, sysPromptUpdate: sysPlan.ship === "update" }) + stageImageNote(syncImages),
+					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text, sysPromptUpdate: sysPlan.ship === "update" }) + stageImageNote(syncImages),
 					images: syncImages,
 				});
 				turn.bound(key);
@@ -2532,7 +2544,7 @@ async function runTurnDriver(
 						sysPlan = planSystemPrompt({
 							enabled: Boolean(config.systemPrompt),
 							engineIsAcp: true,
-							current: syncSys,
+							current: sysWithAppend(syncSys),
 							bound: false,
 							storedHash: undefined,
 							storedUpdates: undefined,
@@ -2540,7 +2552,7 @@ async function runTurnDriver(
 						});
 						const fresh = turn.loadFailed({
 							prompt:
-								buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean }) +
+								buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text }) +
 								stageImageNote(syncImages),
 							images: syncImages,
 						});
@@ -2652,7 +2664,7 @@ async function runTurnDriver(
 			sysPlan = planSystemPrompt({
 				enabled: Boolean(config.systemPrompt),
 				engineIsAcp: deps.engine === "acp",
-				current: rawSysPrompt,
+				current: sysWithAppend(rawSysPrompt),
 				bound: Boolean(existing?.conversationId),
 				storedHash: existing?.systemPromptHash,
 				storedUpdates: existing?.systemPromptUpdates,
@@ -2674,6 +2686,7 @@ async function runTurnDriver(
 					SYSTEM_PROMPT_PREAMBLE,
 					rawSysPrompt,
 					toolNotes({ codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean }),
+					...(userAppend.text ? [userAppend.text] : []),
 				].join("\n\n");
 				const stagedName = stageSyspromptAgent(stagedBody);
 				if (stagedName) {
@@ -2729,7 +2742,7 @@ async function runTurnDriver(
 						// Both features off: the variant would equal the plain prompt.
 						if (!fbSys && !freshDigest?.text) return undefined;
 						return {
-							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean }) + stageImageNote(runImages),
+							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text }) + stageImageNote(runImages),
 							contextBlock: freshDigest?.text
 								? {
 										uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
@@ -2751,6 +2764,7 @@ async function runTurnDriver(
 						codemodeMixed: codemodeMixedNote,
 						acpToolsDirect,
 						lean,
+						userAppend: userAppend.text,
 						// Inert unless sysPrompt is set (update ship): the preamble
 						// swap only applies inside a shipped block.
 						sysPromptUpdate: sysPlan?.ship === "update",
