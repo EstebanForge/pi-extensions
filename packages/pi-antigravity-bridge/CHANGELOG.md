@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Long quota resets no longer re-spawn agy on every retry (issue #61): pi's default retry budget (3 attempts, 2/4/8s backoff) cannot outlast a reset counted in hours, yet each attempt re-invoked agy and re-streamed the quota warning before failing. The quota settle now arms a per-model memo (`src/quota-memo.ts`) from the parsed `resetsIn` (only when the settle matched the agy signature shared by every known agy copy, so quoted or loose-shaped prose can never block the model for the quoted window), and a dispatch for a model with a live memo settles instantly with the identical retryable `quotaErrorMessage` wording before any agy spawn - pi's retry classification and provider failover are unchanged, the reset countdown stays truthful (recomputed from the remaining window), and the message appends "restart pi to force a fresh attempt" for the top-up/false-positive escape. A model switch is never blocked (third-party quota is per model), pending parks bypass the memo (their continuations must reach agy to resolve, or the park strands), and a notice without a reset clause arms nothing. A quota top-up that lifts the block before expiry stays blocked until expiry or restart (accepted: clearing on a later OK settle is unreachable, since live-memo turns never reach agy). [src/quota-memo.ts](src/quota-memo.ts), [src/provider.ts](src/provider.ts), [tests/quota-memo.test.ts](tests/quota-memo.test.ts), [tests/provider-quota.test.ts](tests/provider-quota.test.ts).
+
 ## [1.23.1] - 2026-12-11
 
 ### Fixed

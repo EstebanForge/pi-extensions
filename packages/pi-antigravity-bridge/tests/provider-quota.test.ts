@@ -10,14 +10,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "vitest";
+import { test, beforeEach, vi } from "vitest";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import type { AssistantMessage, Api, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
+import { quotaMemoArm, _resetQuotaMemoForTesting } from "../src/quota-memo.js";
 import { SessionStore } from "../src/sessions.js";
 import type { StreamDriver, DriverTurnRequest, TurnOutcome } from "../src/driver.js";
 import type { DriverActivity, TurnHandle } from "../src/driver-types.js";
+
+beforeEach(_resetQuotaMemoForTesting);
 
 const model: Model<Api> = {
 	id: "gemini-flash",
@@ -69,16 +72,20 @@ interface Harness {
 	seen: { opts?: DriverTurnRequest };
 	streamSimple: ReturnType<typeof createStreamSimple>;
 	dir: string;
+	callCount: () => number;
+	roundTrips: ToolRoundTrips;
 }
 
 function harness(scripted: TurnScript[]): Harness {
 	let call = 0;
 	const seen: { opts?: DriverTurnRequest } = {};
+	let calls = 0;
 	const driver: StreamDriver = {
 		run: async (opts: DriverTurnRequest) => {
 			seen.opts = opts;
 			const script = scripted[Math.min(call, scripted.length - 1)];
 			call += 1;
+			calls += 1;
 			const activities = [...(script.activities ?? [])];
 			return {
 				id: "fake-turn",
@@ -90,13 +97,14 @@ function harness(scripted: TurnScript[]): Harness {
 	} as unknown as StreamDriver;
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-quota-"));
 	const store = new SessionStore(path.join(dir, "sessions.json"));
+	const roundTrips = new ToolRoundTrips(driver);
 	const streamSimple = createStreamSimple({
 		entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
 		store,
 		driver,
-		roundTrips: new ToolRoundTrips(driver),
+		roundTrips,
 	});
-	return { seen, streamSimple, dir };
+	return { seen, streamSimple, dir, callCount: () => calls, roundTrips };
 }
 
 interface Terminal {
@@ -105,8 +113,8 @@ interface Terminal {
 	message?: string;
 }
 
-async function runTurn(h: Harness, prompt: string): Promise<Terminal> {
-	const stream = h.streamSimple(model, contextWith(prompt), { cwd: h.dir } as unknown as SimpleStreamOptions);
+async function runTurn(h: Harness, prompt: string, withModel: Model<Api> = model): Promise<Terminal> {
+	const stream = h.streamSimple(withModel, contextWith(prompt), { cwd: h.dir } as unknown as SimpleStreamOptions);
 	let last: Terminal = { type: "none" };
 	for await (const ev of stream) {
 		if (ev.type === "done" || ev.type === "error") {
@@ -437,6 +445,93 @@ test("aborted outcome with notice text is not reclassified", async () => {
 		assert.equal(t.type, "error");
 		assert.equal(t.reason, "aborted");
 		assert.equal(t.message, "Operation aborted");
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+// Issue #61: after a quota settle, pi's retry loop re-dispatches the same
+// model. The memo must fail those attempts instantly with the identical
+// retryable wording, without spawning agy again.
+const PRO_MODEL: Model<Api> = { ...model, id: "gemini-pro", name: "Gemini 3.6 Pro" };
+
+function assertMemoMessage(terminal: Terminal): void {
+	assertRetryable(terminal);
+	assert.match(terminal.message ?? "", /^agy rate limit \(ResourceExhausted\): Antigravity quota exhausted; resets in /);
+	assert.match(terminal.message ?? "", /restart pi to force a fresh attempt/);
+}
+
+test("quota settle memoizes the model: the next attempt fails without a driver call (issue #61)", async () => {
+	const h = harness([{ outcome: QUOTA_OUTCOME }]);
+	try {
+		assertRetryable(await runTurn(h, "turn one"));
+		assert.equal(h.callCount(), 1);
+		assertMemoMessage(await runTurn(h, "turn two"));
+		assert.equal(h.callCount(), 1);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("memo is keyed per model: another model still reaches the driver (issue #61)", async () => {
+	const h = harness([{ outcome: QUOTA_OUTCOME }, { outcome: OK_CONV("conv-pro") }]);
+	try {
+		assertRetryable(await runTurn(h, "turn one"));
+		assert.equal((await runTurn(h, "turn two", PRO_MODEL)).type, "done");
+		assert.equal(h.callCount(), 2);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("a quota notice without a reset clause does not arm the memo (issue #61)", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: "Daily quota reached for this model. Try again tomorrow." } }, { outcome: OK_CONV("conv-next") }]);
+	try {
+		assertRetryable(await runTurn(h, "turn one"));
+		assert.equal((await runTurn(h, "turn two")).type, "done");
+		assert.equal(h.callCount(), 2);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("a text-only loose notice without the agy signature settles as an error but never arms (issue #61)", async () => {
+	const h = harness([{ outcome: { ...QUOTA_OUTCOME, response: "Quota reached for this model. Resets in 40h0m0s." } }, { outcome: OK_CONV("conv-next") }]);
+	try {
+		assertRetryable(await runTurn(h, "turn one"));
+		assert.equal((await runTurn(h, "turn two")).type, "done");
+		assert.equal(h.callCount(), 2);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("a pending park bypasses the memo: the next dispatch reaches agy (issue #61)", async () => {
+	const h = harness([{ outcome: OK_CONV("conv-live") }]);
+	try {
+		quotaMemoArm("gemini-flash", "40h");
+		h.roundTrips.track("call-1", "bash");
+		assert.equal((await runTurn(h, "next prompt")).type, "done");
+		assert.equal(h.callCount(), 1);
+	} finally {
+		fs.rmSync(h.dir, { recursive: true, force: true });
+	}
+});
+
+test("the memo expires: the model reaches agy again after the reset window (issue #61)", async () => {
+	const h = harness([{ outcome: QUOTA_OUTCOME }, { outcome: OK_CONV("conv-after") }]);
+	try {
+		assertRetryable(await runTurn(h, "turn one"));
+		assertMemoMessage(await runTurn(h, "turn two"));
+		assert.equal(h.callCount(), 1);
+		vi.useFakeTimers();
+		vi.setSystemTime(Date.now() + 154 * 60 * 60 * 1000);
+		try {
+			assert.equal((await runTurn(h, "turn three")).type, "done");
+			assert.equal(h.callCount(), 2);
+		} finally {
+			vi.useRealTimers();
+		}
 	} finally {
 		fs.rmSync(h.dir, { recursive: true, force: true });
 	}

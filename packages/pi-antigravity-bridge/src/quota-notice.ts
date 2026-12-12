@@ -38,7 +38,7 @@ export function detectQuotaNotice(response: string): QuotaNotice | undefined {
 // Signature shared by every known agy copy (Individual, Third-party). Only
 // this stricter form may reclassify a turn that ran thought/tool activity,
 // where a loose "quota reached" sentence is far likelier to be real prose.
-const STRICT_SIGNATURE = /upgrade your subscription to increase your limits/i;
+export const STRICT_SIGNATURE = /upgrade your subscription to increase your limits/i;
 
 /** Strict variant of detectQuotaNotice: same shape gate plus the agy notice
  *  signature. Used for turns with thought/tool activity. */
