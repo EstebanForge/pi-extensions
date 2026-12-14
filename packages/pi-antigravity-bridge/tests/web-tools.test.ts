@@ -148,6 +148,7 @@ describe("runWebAgent gate", () => {
 	test("a run past the deadline is killed and fails", async () => {
 		const run = await runFixture("slow", { timeoutMs: 150 });
 		expect(run.ok).toBe(false);
+		if (!run.ok) expect(run.error).toContain("agy exited");
 	});
 });
 
