@@ -1,6 +1,5 @@
 // Secret redaction for free text: stderr tails, error messages, log string
-// values. Patterns ported from pi-antigravity-acp-provider's errors.redact
-// (MIT). No length cap here on purpose: callers already bound their own
+// values. No length cap here on purpose: callers already bound their own
 // output sizes (8192 stderr tails, MAX_STRING truncation), and a cap inside
 // this function would silently shorten their output.
 
@@ -10,11 +9,22 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
 	[/\b(?:AIza|sk-|npm_|gh[opurs]_)[A-Za-z0-9_-]{12,}/gu, "<redacted>"],
 	// Google OAuth tokens (access ya29., refresh 1//).
 	[/\b(?:ya29\.|1\/\/)[A-Za-z0-9._~+/-]{12,}/gu, "<redacted>"],
+	// Google authorization codes (4/0A...) and OAuth client secrets (GOCSPX-).
+	[/\b4\/0A[A-Za-z0-9_-]{10,}/gu, "<redacted>"],
+	[/\bGOCSPX-[A-Za-z0-9_-]{10,}/gu, "<redacted>"],
+	// Bare JWTs (three dot-separated base64url segments).
+	[/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu, "<redacted>"],
+	// Credentials in a URL's userinfo; a later @ inside the path cannot match
+	// because / breaks the run.
+	[/\b(https?:\/\/)[^/?#\s]*@/giu, "$1<redacted>@"],
 	// Credential header values; the key text stays (useful context).
 	[/((?:authorization|cookie|set-cookie)\s*[:=]\s*(?:bearer\s+)?)[^\s,;]+/giu, "$1<redacted>"],
+	// Bearer credentials outside header syntax; 8+ value chars keeps prose
+	// ("the Bearer of bad news") untouched. Runs after the header rule.
+	[/\b(Bearer\s+)[A-Za-z0-9._~+/-]{8,}/giu, "$1<redacted>"],
 	// Token-ish JSON fields; the key stays.
 	[
-		/((?:["']?(?:access_token|refresh_token|id_token|client_secret|api[-_]?key)["']?)\s*[:=]\s*["']?)[^"'\s,;&}]+/giu,
+		/((?:["']?(?:access_token|refresh_token|id_token|client_secret|api[-_]?key|passw(?:or)?d|pwd)["']?)\s*[:=]\s*["']?)[^"'\s,;&}]+/giu,
 		"$1<redacted>",
 	],
 ];
