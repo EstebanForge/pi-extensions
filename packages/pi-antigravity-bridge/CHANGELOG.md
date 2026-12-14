@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Security guarantees doc: one table mapping each security surface (redaction shapes, daily-log value scanning, bridge MCP token auth, web-tool result gating, approval-gate fail-closed paths) to the regression test that fails when the guarantee breaks, so a dropped test or a drifted claim shows up in review instead of in production. [docs/security-guarantees.md](docs/security-guarantees.md).
+
+### Fixed
+
+- Secret redaction missed six secret shapes that free-text surfaces (stderr tails, error messages, log values) can carry: Google authorization codes (4/0A...) and OAuth client secrets (GOCSPX-...) matched nowhere, bare JWTs matched only when a named id_token field prefixed them, credentials in URL userinfo (https://user:pass@host) were untouched, Bearer credentials outside header syntax were untouched, and password/pwd fields sat outside the token-ish field list. All six now collapse to `<redacted>` under the same word-boundary anchoring, while prose that merely contains pattern fragments stays byte-identical ("the Bearer of bad news", "desk-...", URLs with @ only in the path). [src/redact.ts](src/redact.ts), [tests/redact.test.ts](tests/redact.test.ts).
+
 ## [1.23.2] - 2026-12-12
 
 ### Fixed
