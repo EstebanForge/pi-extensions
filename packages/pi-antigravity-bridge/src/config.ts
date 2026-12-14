@@ -54,7 +54,7 @@ export type BridgeTools = "none" | "mcp" | "all" | "codemode";
 
 /** How ACP turns report token usage while Gate B stands (agy sends none).
  *  "estimate" (default): word-boundary regex over prompt/response/thought
- *  text (pi-token-speed's mechanism). "direct": 1 token per streamed delta.
+ *  text (1 match = 1 token). "direct": 1 token per streamed delta.
  *  "off": keep zero-usage. Real server usage (usageSeen latch) always wins. */
 export type UsageEstimate = "estimate" | "direct" | "off";
 

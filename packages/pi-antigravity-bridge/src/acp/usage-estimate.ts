@@ -25,9 +25,8 @@ export interface UsageEstimateInput {
 	inputTokens?: number;
 	/** ACP embeddedContext resource text (G1 digest): also reaches the model. */
 	contextText?: string;
-	/** Per-delta token sums (mode "estimate"). Summing per delta, like
-	 *  pi-token-speed's recordDelta, avoids word-merge artifacts when a
-	 *  chunk boundary splits a word. */
+	/** Per-delta token sums (mode "estimate"). Summing per delta avoids
+	 *  word-merge artifacts when a chunk boundary splits a word. */
 	textTokens: number;
 	thoughtTokens: number;
 	/** Streamed delta counts (mode "direct": 1 token per delta). */
