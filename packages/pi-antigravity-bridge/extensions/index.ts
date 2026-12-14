@@ -882,8 +882,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		},
 	});
 
-	// AskAntigravity tool: one-shot delegation to agy (ported from
-	// pi-ask-antigravity). When both extensions are installed, the bridge wins
+	// AskAntigravity tool: one-shot delegation to agy. When both extensions are installed, the bridge wins
 	// and pi-ask-antigravity registers nothing (its load-time defer guard
 	// detects this package via import.meta.resolve). Opt-out: askTool=false
 	// (config file, AGY_ASK_TOOL, /agy ask, or the picker) skips registration
