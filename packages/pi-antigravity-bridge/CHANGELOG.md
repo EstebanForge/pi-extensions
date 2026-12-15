@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Direct bridge tool definitions now carry `_meta: { "antigravity/alwaysLoad": true }` on `tools/list` (`directDefs` across `all`, `mcp`, and `codemode` modes), opting direct tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `direct-tools.txt` extras, and `codemode`) back into eager schema loading on `agy 1.5.26+` while keeping `bridge_tool_info`, `bridge_call_tool`, `activate_skill`, and `bridge_poll_result` lazy (issue #62). [src/bridge-catalog.ts](src/bridge-catalog.ts), [src/mcp-server.ts](src/mcp-server.ts), [extensions/index.ts](extensions/index.ts), [tests/bridge-catalog.test.ts](tests/bridge-catalog.test.ts), [tests/mcp-server.test.ts](tests/mcp-server.test.ts).
+- Permission-extension auto-detection (`packagesFrom()` in `approval-detect.ts`) now reads `entry.source` from object-form `packages` entries in Pi `settings.json` instead of filtering out non-string entries (issue #62). [src/approval-detect.ts](src/approval-detect.ts), [tests/approval-detect.test.ts](tests/approval-detect.test.ts).
+
 ## [1.23.3] - 2026-12-14
 
 ### Added

@@ -110,18 +110,38 @@ export function partitionBridgeTools<T extends BridgeToolInfo>(tools: readonly T
 	return { direct, proxied };
 }
 
+export interface McpToolDef {
+	name: string;
+	description: string;
+	inputSchema: object;
+	_meta?: Record<string, unknown>;
+}
+
+export interface DirectBridgeToolDef extends McpToolDef {
+	/** Opt direct tools back into eager loading on agy 1.5.26+, which defaults
+	 *  client-configured ACP MCP tools to lazy behind call_mcp_tool (issue #62). */
+	_meta: { "antigravity/alwaysLoad": true };
+}
+
+function toDirectToolDef(tool: BridgeToolInfo): DirectBridgeToolDef {
+	return {
+		name: tool.name,
+		description: tool.description ?? tool.name,
+		inputSchema: serializeToolSchema(tool.parameters),
+		_meta: { "antigravity/alwaysLoad": true },
+	};
+}
+
 /** Codemode-only catalog projection: pi's codemode tool is the one direct
  *  tool (its own description teaches the script grammar and pi executes the
  *  scripts with pi's tools injected), every other authorized tool rides the
  *  info/call pair so the engine never sees a wide direct catalog. */
 export function codemodeCatalog<T extends BridgeToolInfo>(
 	authorized: readonly T[],
-): { direct: Array<{ name: string; description: string; inputSchema: object }>; proxied: T[] } {
+): { direct: DirectBridgeToolDef[]; proxied: T[] } {
 	const cm = authorized.find((t) => t.name === "codemode");
 	const proxied = authorized.filter((t) => t.name !== "codemode");
-	const direct = cm
-		? [{ name: cm.name, description: cm.description ?? cm.name, inputSchema: serializeToolSchema(cm.parameters) }]
-		: [];
+	const direct = cm ? [toDirectToolDef(cm)] : [];
 	return { direct, proxied };
 }
 
@@ -133,18 +153,14 @@ export function codemodeCatalog<T extends BridgeToolInfo>(
 export function bridgeCatalogSplit<T extends BridgeToolInfo>(
 	authorized: readonly T[],
 	opts: { mode: BridgeTools; lean: boolean; extras?: ReadonlySet<string> },
-): { directDefs: Array<{ name: string; description: string; inputSchema: object }>; proxiedForInfo: T[] } {
+): { directDefs: DirectBridgeToolDef[]; proxiedForInfo: T[] } {
 	if (opts.mode === "codemode") {
 		const cm = codemodeCatalog(authorized);
 		return { directDefs: cm.direct, proxiedForInfo: opts.lean ? [...authorized] : cm.proxied };
 	}
 	const { direct, proxied } = partitionBridgeTools(authorized, opts.lean ? undefined : opts.extras);
 	return {
-		directDefs: direct.map((t) => ({
-			name: t.name,
-			description: t.description ?? t.name,
-			inputSchema: serializeToolSchema(t.parameters),
-		})),
+		directDefs: direct.map(toDirectToolDef),
 		proxiedForInfo: opts.lean ? [...authorized] : proxied,
 	};
 }

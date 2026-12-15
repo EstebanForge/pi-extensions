@@ -415,6 +415,21 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 			expect(directDefs.map((t) => t.name)).toEqual(["todo"]);
 			expect(proxiedForInfo).toEqual([]);
 		});
+
+		it("directDefs carry _meta['antigravity/alwaysLoad']: true in both all and codemode modes", () => {
+			const allSplit = bridgeCatalogSplit(authorized, { mode: "all", lean: false, extras });
+			expect(allSplit.directDefs.length).toBeGreaterThan(0);
+			for (const def of allSplit.directDefs) {
+				expect(def._meta).toEqual({ "antigravity/alwaysLoad": true });
+			}
+			const cmSplit = bridgeCatalogSplit(authorized, { mode: "codemode", lean: false, extras });
+			expect(cmSplit.directDefs.length).toBeGreaterThan(0);
+			for (const def of cmSplit.directDefs) {
+				expect(def._meta).toEqual({ "antigravity/alwaysLoad": true });
+			}
+			expect((bridgeToolInfoDef(allSplit.proxiedForInfo) as { _meta?: unknown })._meta).toBeUndefined();
+			expect((bridgeCallToolDef() as { _meta?: unknown })._meta).toBeUndefined();
+		});
 	});
 
 	it("pi builds without sourceInfo keep the old behavior", () => {

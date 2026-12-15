@@ -48,7 +48,17 @@ function packagesFrom(settingsFile: string): string[] {
 	const parsed = readJsonIfPresent(settingsFile);
 	const raw = parsed?.packages;
 	if (!Array.isArray(raw)) return [];
-	return raw.filter((entry): entry is string => typeof entry === "string");
+	const out: string[] = [];
+	for (const entry of raw) {
+		if (typeof entry === "string") {
+			out.push(entry);
+			continue;
+		}
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+		const source = (entry as { source?: unknown }).source;
+		if (typeof source === "string") out.push(source);
+	}
+	return out;
 }
 
 function nameMatchesPackage(entry: string): string | undefined {

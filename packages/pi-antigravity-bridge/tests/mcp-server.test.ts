@@ -106,6 +106,48 @@ test("mcp-server: 403s requests without or with a wrong x-bridge-token", async (
 	assert.ok(Array.isArray(payload.result?.tools));
 });
 
+test("mcp-server: tools/list preserves _meta['antigravity/alwaysLoad'] on the wire", async () => {
+	const r = await startMcpServer(
+		fakeDeps({
+			listTools: () => [
+				{
+					name: "read",
+					description: "Read a file",
+					inputSchema: { type: "object", properties: {} },
+					_meta: { "antigravity/alwaysLoad": true },
+				},
+				{
+					name: "bridge_tool_info",
+					description: "Inspect proxied tools",
+					inputSchema: { type: "object", properties: {} },
+				},
+			],
+		}),
+	);
+	handle = r.handle!;
+	assert.equal(r.ok, true);
+	const res = await fetch(`http://127.0.0.1:${handle.port}/mcp`, {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			accept: "application/json, text/event-stream",
+			[TOKEN_HEADER]: handle.token,
+		},
+		body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+	});
+	assert.equal(res.status, 200);
+	const text = await res.text();
+	const dataLine = text.split("\n").find((l) => l.startsWith("data:"));
+	assert.ok(dataLine, "expected an SSE data line");
+	const payload = JSON.parse(dataLine.slice(5).trim()) as {
+		result?: { tools?: Array<{ name: string; _meta?: Record<string, unknown> }> };
+	};
+	const tools = payload.result?.tools ?? [];
+	assert.equal(tools.length, 2);
+	assert.deepEqual(tools.find((t) => t.name === "read")?._meta, { "antigravity/alwaysLoad": true });
+	assert.equal(tools.find((t) => t.name === "bridge_tool_info")?._meta, undefined);
+});
+
 test("mcp-server: no stale config before start", () => {
 	// Sanity: the per-pid path is only present while a server runs in this pid.
 	assert.equal(bridgeMcpConfigExists(), fs.existsSync(bridgeMcpConfigPathForTest()));

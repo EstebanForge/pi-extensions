@@ -31,6 +31,7 @@ import {
 	SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/sdk/types.js";
 import { GATED_AGY_TOOL_SET } from "./approval-hook.js";
+import type { McpToolDef } from "./bridge-catalog.js";
 import { bridgeDir } from "./config.js";
 
 /** Tools we do NOT expose to agy: it would just error (the provider is already
@@ -103,7 +104,7 @@ export interface McpStartResult {
  *  toolResult on the next stream call. Fail-closed: the provider enforces a
  *  480s timeout and rejects when no agy turn is active. */
 export interface McpBridgeDeps {
-	listTools(): Array<{ name: string; description: string; inputSchema: object }>;
+	listTools(): McpToolDef[];
 	onToolCall(
 		callId: string,
 		name: string,

@@ -33,6 +33,28 @@ test("detects a known permission package from pi settings (npm: specifier)", () 
 	fs.rmSync(home, { recursive: true, force: true });
 });
 
+test("detects a known permission package from object-form packages entries in pi settings", () => {
+	const home = tmpHome();
+	const settings = path.join(home, ".pi", "agent", "settings.json");
+	fs.mkdirSync(path.dirname(settings), { recursive: true });
+	fs.writeFileSync(
+		settings,
+		JSON.stringify({
+			packages: [
+				null,
+				{ source: 123 },
+				{ source: "npm:@some/other@1.0.0", extensions: ["index.ts"] },
+				{ source: "npm:@gotgenes/pi-permission-system@31.1.2", extensions: ["extensions/index.ts"] },
+			],
+		}),
+	);
+	const hits = detectPermissionGateExtensions({ home, cwd: home, agentDir: path.join(home, ".pi", "agent"), settingsFiles: [settings] });
+	assert.equal(hits.length, 1);
+	assert.equal(hits[0].name, "@gotgenes/pi-permission-system");
+	assert.match(hits[0].evidence, /^settings:/);
+	fs.rmSync(home, { recursive: true, force: true });
+});
+
 test("detects via on-disk config markers when settings say nothing", () => {
 	const home = tmpHome();
 	const agentDir = path.join(home, ".pi", "agent");
