@@ -1184,7 +1184,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					required: ["callId"],
 				},
 			});
-			if (extras.size > 0 && mode !== "codemode") {
+			if (extras.size > 0) {
 				// agy acp silently drops large tool declarations over its per-model
 				// byte budget (fc95fd3), so the FULL tools/list size is the number a
 				// user needs when an extra or a default goes missing. Measured here,
@@ -1507,18 +1507,18 @@ function doctorDirectToolsLines(ctx: AgyCommandCtx): string[] {
 	if (names.length === 0) return [];
 	if (ctx.engine !== "acp") return [`  direct-tools:  ${names.length} name(s) in ${DIRECT_TOOLS_FILE} inactive on stream-json (ACP-only)`];
 	if (ctx.leanAgent) return [`  direct-tools:  ${names.length} name(s) in ${DIRECT_TOOLS_FILE} inactive under lean agent`];
-	if (loadConfig().bridgeTools === "codemode") return [`  direct-tools:  ${names.length} name(s) in ${DIRECT_TOOLS_FILE} inactive in codemode mode (the catalog is codemode-only)`];
+	const mode = loadConfig().bridgeTools;
 	const authorized = ctx.bridgeTools();
 	const live: string[] = [];
 	const ignored: string[] = [];
 	for (const name of names) {
-		if (name === "codemode") ignored.push("codemode (stays proxied, issue #57)");
+		if (name === "codemode" && mode !== "codemode") ignored.push("codemode (stays proxied, issue #57)");
 		else if (authorized.some((tool) => tool.name === name)) live.push(name);
 		else ignored.push(`${name} (not active in pi)`);
 	}
 	// The one number a user needs when agy silently drops a declaration over
 	// its per-model byte budget (fc95fd3): the full direct-catalog size.
-	const { directDefs } = bridgeCatalogSplit(authorized, { mode: loadConfig().bridgeTools, lean: ctx.leanAgent, extras: resolveDirectToolExtras(ctx.engine, ctx.leanAgent) });
+	const { directDefs } = bridgeCatalogSplit(authorized, { mode, lean: ctx.leanAgent, extras: resolveDirectToolExtras(ctx.engine, ctx.leanAgent) });
 	const size = `direct declarations ${Buffer.byteLength(JSON.stringify(directDefs))} bytes`;
 	const parts = [
 		live.length > 0 ? `live: ${live.join(", ")}` : "no live names",

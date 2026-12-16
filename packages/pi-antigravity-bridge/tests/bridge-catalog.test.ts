@@ -389,12 +389,80 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 			expect(proxiedForInfo.map((t) => t.name)).toEqual(["codemode"]);
 		});
 
-		it("codemode mode: extras stay in the pair listing even when the file names them", () => {
-			// The divergence Claude caught: listTools takes the codemodeCatalog
-			// branch (extras inert) while the old info handler still promoted.
+		it("codemode mode: extras promote to directDefs and leave the pair listing", () => {
 			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(authorized, { mode: "codemode", lean: false, extras });
-			expect(directDefs.map((t) => t.name)).toEqual(["codemode"]);
-			expect(proxiedForInfo.map((t) => t.name)).toContain("todo");
+			expect(directDefs.map((t) => t.name)).toEqual(["todo", "codemode"]);
+			expect(proxiedForInfo.map((t) => t.name)).toEqual(["read"]);
+		});
+
+		it("codemode mode: promotes model-only tools and omits codemode/deferred tools from proxied", () => {
+			const exposureTools = [
+				{ name: "read", description: "Read file", exposure: "direct" },
+				{ name: "legacy", description: "No exposure field" },
+				{ name: "secret", description: "Hidden exposure", exposure: "hidden" },
+				{ name: "codemode", description: "Run scripts", exposure: "model-only" },
+				{ name: "tool_search", description: "Search tools", exposure: "model-only" },
+				{ name: "subagent", description: "Run subagent", exposure: "model-only" },
+				{ name: "mcp__srv__tool", description: "MCP tool", exposure: "codemode" },
+				{ name: "mcp__lazy__tool", description: "Deferred MCP tool", exposure: "deferred" },
+			];
+			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(exposureTools, { mode: "codemode", lean: false });
+			expect(directDefs.map((t) => t.name)).toEqual(["codemode", "tool_search", "subagent"]);
+			for (const def of directDefs) {
+				expect(def._meta).toEqual({ "antigravity/alwaysLoad": true });
+			}
+			expect(proxiedForInfo.map((t) => t.name)).toEqual(["read", "legacy", "secret"]);
+		});
+
+		it("codemode mode: extras can promote codemode or deferred tools to directDefs", () => {
+			const exposureTools = [
+				{ name: "codemode", description: "Run scripts", exposure: "model-only" },
+				{ name: "mcp__srv__tool", description: "MCP tool", exposure: "codemode" },
+				{ name: "mcp__lazy__tool", description: "Deferred MCP tool", exposure: "deferred" },
+			];
+			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(exposureTools, {
+				mode: "codemode",
+				lean: false,
+				extras: new Set(["mcp__lazy__tool"]),
+			});
+			expect(directDefs.map((t) => t.name)).toEqual(["codemode", "mcp__lazy__tool"]);
+			expect(proxiedForInfo).toEqual([]);
+		});
+
+		it("codemode + lean: skips extras while keeping model-only tools in directDefs and full proxied list", () => {
+			const exposureTools = [
+				{ name: "read", description: "Read file", exposure: "direct" },
+				{ name: "todo", description: "Track tasks", exposure: "direct" },
+				{ name: "codemode", description: "Run scripts", exposure: "model-only" },
+				{ name: "tool_search", description: "Search tools", exposure: "model-only" },
+			];
+			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(exposureTools, {
+				mode: "codemode",
+				lean: true,
+				extras: new Set(["todo"]),
+			});
+			expect(directDefs.map((t) => t.name)).toEqual(["codemode", "tool_search"]);
+			expect(proxiedForInfo.map((t) => t.name)).toEqual(["read", "todo", "codemode", "tool_search"]);
+		});
+
+		it("all and mcp modes: ignore exposure when partitioning", () => {
+			const exposureTools = [
+				{ name: "read", description: "Read file", exposure: "direct" },
+				{ name: "tool_search", description: "Search tools", exposure: "model-only" },
+				{ name: "mcp__lazy__tool", description: "Deferred MCP tool", exposure: "deferred" },
+			];
+			const allSplit = bridgeCatalogSplit(exposureTools, { mode: "all", lean: false });
+			expect(allSplit.directDefs.map((t) => t.name)).toEqual(["read"]);
+			expect(allSplit.proxiedForInfo.map((t) => t.name)).toEqual(["tool_search", "mcp__lazy__tool"]);
+
+			const mcpTools = [
+				{ name: "todo", description: "Track tasks", exposure: "direct" },
+				{ name: "tool_search", description: "Search tools", exposure: "model-only" },
+				{ name: "mcp__lazy__tool", description: "Deferred MCP tool", exposure: "deferred" },
+			];
+			const mcpSplit = bridgeCatalogSplit(mcpTools, { mode: "mcp", lean: false });
+			expect(mcpSplit.directDefs).toEqual([]);
+			expect(mcpSplit.proxiedForInfo.map((t) => t.name)).toEqual(["todo", "tool_search", "mcp__lazy__tool"]);
 		});
 
 		it("lean: defaults stay direct but the pair listing serves the full authorized set", () => {

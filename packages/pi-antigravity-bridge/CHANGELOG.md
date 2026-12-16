@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- `codemodeCatalog()` now promotes `exposure: "model-only"` tools (e.g. `tool_search` and extension `model-only` tools) and `direct-tools.txt` extras into `directDefs` (with `_meta: { "antigravity/alwaysLoad": true }`) and omits `exposure: "codemode"` / `"deferred"` tools from `proxied` in `codemode` mode, matching Pi 1.10's tool exposure contract. [src/bridge-catalog.ts](src/bridge-catalog.ts), [src/provider.ts](src/provider.ts), [extensions/index.ts](extensions/index.ts), [README.md](README.md), [tests/bridge-catalog.test.ts](tests/bridge-catalog.test.ts).
+
 ## [1.23.4] - 2026-12-15
 
 ### Fixed

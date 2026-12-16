@@ -6,6 +6,7 @@ export interface BridgeToolInfo {
 	name: string;
 	description?: string;
 	parameters?: object;
+	exposure?: string;
 	// Pi 1.x carries the full source identity: core builtins and builtin
 	// extensions share source "builtin"; only path distinguishes them.
 	sourceInfo?: { source?: string; path?: string };
@@ -132,30 +133,37 @@ function toDirectToolDef(tool: BridgeToolInfo): DirectBridgeToolDef {
 	};
 }
 
-/** Codemode-only catalog projection: pi's codemode tool is the one direct
- *  tool (its own description teaches the script grammar and pi executes the
- *  scripts with pi's tools injected), every other authorized tool rides the
- *  info/call pair so the engine never sees a wide direct catalog. */
+/** Codemode-only catalog projection: pi's codemode tool, active model-only
+ *  tools (tool_search, subagent, etc., which cannot run inside codemode), and
+ *  any user-promoted direct-tools.txt entries stay direct; codemode/deferred
+ *  exposure tools stay out of the info/call pair because codemode scripts
+ *  reach them directly. */
 export function codemodeCatalog<T extends BridgeToolInfo>(
 	authorized: readonly T[],
+	extraDirect?: ReadonlySet<string>,
 ): { direct: DirectBridgeToolDef[]; proxied: T[] } {
-	const cm = authorized.find((t) => t.name === "codemode");
-	const proxied = authorized.filter((t) => t.name !== "codemode");
-	const direct = cm ? [toDirectToolDef(cm)] : [];
+	const direct: DirectBridgeToolDef[] = [];
+	const proxied: T[] = [];
+	for (const tool of authorized) {
+		if (tool.name === "codemode" || tool.exposure === "model-only" || extraDirect?.has(tool.name)) {
+			direct.push(toDirectToolDef(tool));
+		} else if (tool.exposure !== "codemode" && tool.exposure !== "deferred") {
+			proxied.push(tool);
+		}
+	}
 	return { direct, proxied };
 }
 
 /** The catalog split BOTH surfaces must agree on (tools/list and the
  *  bridge_tool_info handler): one function so the pair listing can never
- *  contradict the advertised catalog. Extras are inert in codemode mode (the
- *  codemode-only projection owns that catalog) and under lean (defaults stay
- *  direct in tools/list, but info serves the full authorized discovery set). */
+ *  contradict the advertised catalog. Extras are skipped under lean (defaults
+ *  stay direct in tools/list, but info serves the full authorized discovery set). */
 export function bridgeCatalogSplit<T extends BridgeToolInfo>(
 	authorized: readonly T[],
 	opts: { mode: BridgeTools; lean: boolean; extras?: ReadonlySet<string> },
 ): { directDefs: DirectBridgeToolDef[]; proxiedForInfo: T[] } {
 	if (opts.mode === "codemode") {
-		const cm = codemodeCatalog(authorized);
+		const cm = codemodeCatalog(authorized, opts.lean ? undefined : opts.extras);
 		return { directDefs: cm.direct, proxiedForInfo: opts.lean ? [...authorized] : cm.proxied };
 	}
 	const { direct, proxied } = partitionBridgeTools(authorized, opts.lean ? undefined : opts.extras);
