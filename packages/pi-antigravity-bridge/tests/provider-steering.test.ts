@@ -414,7 +414,7 @@ test("steering: an oversized steered redelivery packs under the frame budget on 
 	} finally {
 		if (prevTmpdir === undefined) delete process.env.TMPDIR;
 		else process.env.TMPDIR = prevTmpdir;
-		fs.rmSync(stageRoot, { recursive: true, force: true });
+		fs.rmSync(stageRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 	}
 });
 
