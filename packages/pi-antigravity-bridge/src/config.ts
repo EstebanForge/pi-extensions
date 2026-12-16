@@ -194,13 +194,24 @@ export interface AgyConfig {
 	 *  pi-mcp-adapter), "mcp" (pi-mcp-adapter tools, pi 1.x builtin MCP and
 	 *  tool_search tools + skills bridge only). */
 	bridgeTools: BridgeTools;
-	/** Extra pi tool names that get the long (120s) synchronous escalation
-	 *  window, in addition to delegation-shaped names (subagent_run,
-	 *  agent_spawn/agent_wait, *delegate*; issue #6). For custom tools that
-	 *  legitimately run minutes-long but must return a plain result to an
-	 *  orchestrator. Env AGY_ESCALATE_LONG_TOOLS (comma-separated) wins over
-	 *  the file. Takes effect on the next bridge call. */
+	/** Extra pi tool names that get the long synchronous escalation window
+	 *  (`escalateLongToolsMs`, default 120s), in addition to delegation-shaped
+	 *  names (subagent_run, agent_spawn/agent_wait, *delegate*; issue #6). */
 	escalateLongTools?: string[];
+	/** Still-running `bridge_poll_result` answers before switching to the
+	 *  turn-end handoff. Default 3; 0 emits the handoff immediately on
+	 *  escalation without polling. Valid range 0..20. Env
+	 *  AGY_POLL_HANDOFF_AFTER wins over the file. */
+	pollHandoffAfter: number;
+	/** Synchronous wait window (ms) before delegation-shaped tools and
+	 *  `escalateLongTools` entries escalate to a poll/handoff. Default 120000
+	 *  (2m); valid range 5000..150000 (capped under agy's ~180s MCP HTTP
+	 *  deadline). Env AGY_ESCALATE_LONG_TOOLS_MS wins over the file. */
+	escalateLongToolsMs: number;
+	/** TTL (ms) for escalated bridge calls before the bridge times them out.
+	 *  Default 1800000 (30m); valid range 60000..14400000 (1m..4h). Env
+	 *  AGY_ESCALATED_TIMEOUT_MS wins over the file. */
+	escalatedTimeoutMs: number;
 	/** Inject a delta digest of pi-side context (compaction summaries, turns
 	 *  handled by other providers or pi's own tools) into agy prompts.
 	 *
@@ -257,6 +268,18 @@ export interface AgyConfig {
 	approvals: GateConfig;
 }
 
+export const DEFAULT_POLL_HANDOFF_AFTER = 3;
+export const MIN_POLL_HANDOFF_AFTER = 0;
+export const MAX_POLL_HANDOFF_AFTER = 20;
+
+export const DEFAULT_ESCALATE_LONG_TOOLS_MS = 120_000;
+export const MIN_ESCALATE_LONG_TOOLS_MS = 5_000;
+export const MAX_ESCALATE_LONG_TOOLS_MS = 150_000;
+
+export const DEFAULT_ESCALATED_TIMEOUT_MS = 1_800_000;
+export const MIN_ESCALATED_TIMEOUT_MS = 60_000;
+export const MAX_ESCALATED_TIMEOUT_MS = 14_400_000;
+
 const DEFAULTS: AgyConfig = {
 	engine: DEFAULT_ENGINE,
 	mode: "accept-edits",
@@ -269,6 +292,9 @@ const DEFAULTS: AgyConfig = {
 	webTools: false,
 	backgroundWatch: true,
 	bridgeTools: "all",
+	pollHandoffAfter: DEFAULT_POLL_HANDOFF_AFTER,
+	escalateLongToolsMs: DEFAULT_ESCALATE_LONG_TOOLS_MS,
+	escalatedTimeoutMs: DEFAULT_ESCALATED_TIMEOUT_MS,
 	digest: true,
 	systemPrompt: true,
 	turnTimeoutMin: 0, // placeholder: the real default is resolved per loadConfig call (defaultTurnTimeoutMin)
@@ -300,23 +326,38 @@ function parseSessionTimeoutMs(raw: unknown, fallback: number): number {
 	return n >= MIN_ACP_SESSION_TIMEOUT_MS && n <= MAX_ACP_SESSION_TIMEOUT_MS ? n : fallback;
 }
 
+function parseBoundedInt(
+	raw: unknown,
+	fallback: number,
+	min: number,
+	max: number,
+	label?: string,
+	warnings?: string[],
+): number {
+	if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return fallback;
+	let n = Number.NaN;
+	if (typeof raw === "number") {
+		n = raw;
+	} else if (typeof raw === "string") {
+		const trimmed = raw.trim();
+		if (/^-?\d+$/.test(trimmed)) n = Number(trimmed);
+	}
+	if (Number.isSafeInteger(n) && n >= min && n <= max) {
+		return n;
+	}
+	if (label && warnings) {
+		warnings.push(`${label}: ${JSON.stringify(raw)} is not an integer in ${min}..${max}; using default ${fallback}`);
+	}
+	return fallback;
+}
+
 function parseAcpDigestMaxChars(
 	raw: unknown,
 	fallback: number,
 	label?: string,
 	warnings?: string[],
 ): number {
-	if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return fallback;
-	const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.trim()) : Number.NaN;
-	if (Number.isSafeInteger(n) && n >= MIN_ACP_DIGEST_MAX_CHARS && n <= MAX_ACP_DIGEST_MAX_CHARS) {
-		return n;
-	}
-	if (label && warnings) {
-		warnings.push(
-			`${label}: ${JSON.stringify(raw)} is not an integer in ${MIN_ACP_DIGEST_MAX_CHARS}..${MAX_ACP_DIGEST_MAX_CHARS}; using default ${fallback}`,
-		);
-	}
-	return fallback;
+	return parseBoundedInt(raw, fallback, MIN_ACP_DIGEST_MAX_CHARS, MAX_ACP_DIGEST_MAX_CHARS, label, warnings);
 }
 
 /** Hard ceiling for a free-typed turn cap: one day, in minutes. */
@@ -548,6 +589,34 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		.filter((s) => s.length > 0)
 		.slice(0, 32);
 
+	const envPollHandoff = process.env.AGY_POLL_HANDOFF_AFTER?.trim() || undefined;
+	const pollHandoffAfter = parseBoundedInt(
+		envPollHandoff ?? file.pollHandoffAfter,
+		DEFAULTS.pollHandoffAfter,
+		MIN_POLL_HANDOFF_AFTER,
+		MAX_POLL_HANDOFF_AFTER,
+		envPollHandoff !== undefined ? "AGY_POLL_HANDOFF_AFTER" : "pollHandoffAfter",
+		parseWarnings,
+	);
+	const envEscalateLongMs = process.env.AGY_ESCALATE_LONG_TOOLS_MS?.trim() || undefined;
+	const escalateLongToolsMs = parseBoundedInt(
+		envEscalateLongMs ?? file.escalateLongToolsMs,
+		DEFAULTS.escalateLongToolsMs,
+		MIN_ESCALATE_LONG_TOOLS_MS,
+		MAX_ESCALATE_LONG_TOOLS_MS,
+		envEscalateLongMs !== undefined ? "AGY_ESCALATE_LONG_TOOLS_MS" : "escalateLongToolsMs",
+		parseWarnings,
+	);
+	const envEscalatedTimeoutMs = process.env.AGY_ESCALATED_TIMEOUT_MS?.trim() || undefined;
+	const escalatedTimeoutMs = parseBoundedInt(
+		envEscalatedTimeoutMs ?? file.escalatedTimeoutMs,
+		DEFAULTS.escalatedTimeoutMs,
+		MIN_ESCALATED_TIMEOUT_MS,
+		MAX_ESCALATED_TIMEOUT_MS,
+		envEscalatedTimeoutMs !== undefined ? "AGY_ESCALATED_TIMEOUT_MS" : "escalatedTimeoutMs",
+		parseWarnings,
+	);
+
 	const digest = process.env.AGY_DIGEST !== undefined
 		? ["1", "true", "on"].includes(process.env.AGY_DIGEST.toLowerCase())
 		: parseBoolish(file.digest, "digest", DEFAULTS.digest, parseWarnings);
@@ -643,6 +712,9 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		backgroundWatch,
 		bridgeTools,
 		escalateLongTools,
+		pollHandoffAfter,
+		escalateLongToolsMs,
+		escalatedTimeoutMs,
 		digest,
 		systemPrompt,
 		turnTimeoutMin,

@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Configurable escalation and poll-handoff settings (`pollHandoffAfter`, `escalateLongToolsMs`, `escalatedTimeoutMs`, with `AGY_POLL_HANDOFF_AFTER`, `AGY_ESCALATE_LONG_TOOLS_MS`, and `AGY_ESCALATED_TIMEOUT_MS` env overrides) so long-horizon workflows can tune the synchronous window, escalated TTL, or immediate turn-end handoff (`pollHandoffAfter: 0`) (issue #63). [src/config.ts](src/config.ts), [src/provider.ts](src/provider.ts), [extensions/index.ts](extensions/index.ts), [README.md](README.md), [tests/acp-config.test.ts](tests/acp-config.test.ts).
+
+### Fixed
+
+- Pi tools returning `terminate: true` (such as `goal_wait` / `goal_complete` / `goal_blocked`) no longer leave `agy` parked until escalation and polling loops: `pi.on("agent_end", ...)` now drops pending round-trips (including escalated ones) without recording `#dead` tombstones (`ToolRoundTrips.dropPending`) and closes any parked `agy` turn (`preemptParkedTurnOnAgentEnd`), preventing zombie `bridge_poll_result` loops and spurious `"Late tool delivery"` messages on wake-up (issue #63). [src/provider.ts](src/provider.ts), [src/compaction-preempt.ts](src/compaction-preempt.ts), [extensions/index.ts](extensions/index.ts), [tests/compaction-preempt.test.ts](tests/compaction-preempt.test.ts).
+
 ### Changed
 
 - `codemodeCatalog()` now promotes `exposure: "model-only"` tools (e.g. `tool_search` and extension `model-only` tools) and `direct-tools.txt` extras into `directDefs` (with `_meta: { "antigravity/alwaysLoad": true }`) and omits `exposure: "codemode"` / `"deferred"` tools from `proxied` in `codemode` mode, matching Pi 1.10's tool exposure contract. [src/bridge-catalog.ts](src/bridge-catalog.ts), [src/provider.ts](src/provider.ts), [extensions/index.ts](extensions/index.ts), [README.md](README.md), [tests/bridge-catalog.test.ts](tests/bridge-catalog.test.ts).

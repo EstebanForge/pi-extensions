@@ -913,8 +913,12 @@ const DELEGATION_NAME_RE = /subagent|delegate|^agent(_|$)/i;
 
 /** Per-call escalation threshold. Config can add extra long-running names
  *  (escalateLongTools). */
-export function defaultEscalateAfterMs(name: string, extraLongNames: readonly string[] = []): number {
-	return DELEGATION_NAME_RE.test(name) || extraLongNames.includes(name) ? DELEGATION_ESCALATE_MS : ESCALATE_AFTER_MS;
+export function defaultEscalateAfterMs(
+	name: string,
+	extraLongNames: readonly string[] = [],
+	longWindowMs: number = DELEGATION_ESCALATE_MS,
+): number {
+	return DELEGATION_NAME_RE.test(name) || extraLongNames.includes(name) ? longWindowMs : ESCALATE_AFTER_MS;
 }
 /** Escalated parks carry a longer TTL: human-gated tools (commit previews,
  *  permission dialogs) legitimately block for many minutes. */
@@ -983,6 +987,10 @@ export class EscalationRegistry {
 		e.state = "failed";
 		e.reason = reason;
 		this.#trim();
+		this.#fireWaiters(callId);
+	}
+	drop(callId: string): void {
+		this.#calls.delete(callId);
 		this.#fireWaiters(callId);
 	}
 
@@ -1093,7 +1101,24 @@ export class EscalationRegistry {
 	}
 }
 
-export function formatEscalatedAck(e: BridgeEscalation): BridgeCallResultShape {
+export function formatEscalatedAck(
+	e: BridgeEscalation,
+	opts: { immediateHandoff?: boolean } = {},
+): BridgeCallResultShape {
+	if (opts.immediateHandoff) {
+		return {
+			content: [
+				{
+					type: "text",
+					text: [
+						`STILL RUNNING: the pi tool "${e.name}" (callId "${e.callId}") has not finished yet.`,
+						"Stop polling: end your turn now, and the bridge will deliver the result as your next message in this conversation once it finishes.",
+					].join("\n"),
+				},
+			],
+			isError: false,
+		};
+	}
 	return {
 		content: [
 			{
@@ -1136,20 +1161,26 @@ export async function answerPoll(
 	callId: string,
 	signal: AbortSignal,
 	log?: (event: string, data?: unknown) => void,
+	opts: { handoffAfter?: number } = {},
 ): Promise<BridgeCallResultShape> {
+	const handoffAfter = opts.handoffAfter ?? POLL_HANDOFF_AFTER;
 	if (roundTrips.poll(callId)?.state === "running") {
 		await roundTrips.waitForSettle(callId, POLL_WAIT_MS, signal);
 	}
 	const view = roundTrips.poll(callId);
 	if (view && view.state === "running" && !signal.aborted) {
-		if ((view.pollAnswers ?? 0) >= POLL_HANDOFF_AFTER) log?.("poll-handoff", { callId, name: view.name });
+		if ((view.pollAnswers ?? 0) >= handoffAfter) log?.("poll-handoff", { callId, name: view.name });
 		roundTrips.noteStillRunningPoll(callId);
 	}
 	if (view && view.state !== "running" && !signal.aborted) roundTrips.markDelivered(callId);
-	return formatPollAnswer(callId, view);
+	return formatPollAnswer(callId, view, handoffAfter);
 }
 
-export function formatPollAnswer(callId: string, view: PollView | undefined): BridgeCallResultShape {
+export function formatPollAnswer(
+	callId: string,
+	view: PollView | undefined,
+	handoffAfter: number = POLL_HANDOFF_AFTER,
+): BridgeCallResultShape {
 	if (!view) {
 		return {
 			content: [
@@ -1162,7 +1193,7 @@ export function formatPollAnswer(callId: string, view: PollView | undefined): Br
 		};
 	}
 	if (view.state === "running") {
-		const handoff = (view.pollAnswers ?? 0) >= POLL_HANDOFF_AFTER;
+		const handoff = (view.pollAnswers ?? 0) >= handoffAfter;
 		return {
 			content: [
 				{
@@ -1245,6 +1276,7 @@ export class ToolRoundTrips {
 	#dead = new Map<string, { name: string; reason: string }>();
 	#escalations = new EscalationRegistry();
 	#escalateAfterMs: number | ((name: string) => number);
+	#escalatedTimeoutMs: number | (() => number);
 	#getDriver: () => TurnDriver;
 	#log: (s: string, d?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
 	/** Approval park controls (mcp-server handle). Assigned by the extension
@@ -1257,11 +1289,12 @@ export class ToolRoundTrips {
 	constructor(
 		driver: TurnDriver | (() => TurnDriver),
 		log?: (s: string, d?: unknown, level?: "debug" | "info" | "warn" | "error") => void,
-		opts: { escalateAfterMs?: number | ((name: string) => number) } = {},
+		opts: { escalateAfterMs?: number | ((name: string) => number); escalatedTimeoutMs?: number | (() => number) } = {},
 	) {
 		this.#getDriver = typeof driver === "function" ? driver : () => driver;
 		this.#log = log ?? (() => {});
 		this.#escalateAfterMs = opts.escalateAfterMs ?? defaultEscalateAfterMs;
+		this.#escalatedTimeoutMs = opts.escalatedTimeoutMs ?? ESCALATED_TIMEOUT_MS;
 	}
 
 	get pendingIds(): string[] {
@@ -1410,6 +1443,26 @@ export class ToolRoundTrips {
 		this.#getDriver().kickIdle();
 	}
 
+	/** Clear pending calls without recording #dead tombstones (used when Pi's
+	 *  agent loop terminates via `terminate: true` / `agent_end` so
+	 *  already-finished tools do not re-trigger a spurious late delivery). */
+	dropPending(reason: string = "pi agent turn ended", opts: { includeEscalated?: boolean } = {}): number {
+		let dropped = 0;
+		for (const id of [...this.#pending.keys()]) {
+			const entry = this.#pending.get(id);
+			if (!entry) continue;
+			if (entry.kind === "approval") {
+				this.#failApproval(id, reason, "shutdown");
+				dropped++;
+				continue;
+			}
+			if (entry.kind === "bridge" && entry.escalated && !opts.includeEscalated) continue;
+			this.#fail(id, reason, { tombstone: false });
+			dropped++;
+		}
+		return dropped;
+	}
+
 	/** Fail all pending calls (driver recycle/shutdown path). Escalated bridge
 	 *  calls are skipped: their HTTP request was already answered with a poll
 	 *  handle, and the agy turn ending does NOT make the still-running pi tool
@@ -1427,7 +1480,7 @@ export class ToolRoundTrips {
 		}
 	}
 
-	#fail(callId: string, reason: string): void {
+	#fail(callId: string, reason: string, { tombstone = true }: { tombstone?: boolean } = {}): void {
 		const entry = this.#pending.get(callId);
 		if (!entry) return;
 		if (entry.kind === "rt") {
@@ -1439,13 +1492,18 @@ export class ToolRoundTrips {
 		clearTimeout(entry.timer);
 		if (entry.escalateTimer) clearTimeout(entry.escalateTimer);
 		if (entry.onAbort && entry.signal) entry.signal.removeEventListener("abort", entry.onAbort);
-		this.#dead.set(callId, { name: entry.name, reason });
-		while (this.#dead.size > MAX_PARK_TOMBSTONES) {
-			const oldest = this.#dead.keys().next().value;
-			if (oldest === undefined) break;
-			this.#dead.delete(oldest);
+		if (tombstone) {
+			this.#dead.set(callId, { name: entry.name, reason });
+			while (this.#dead.size > MAX_PARK_TOMBSTONES) {
+				const oldest = this.#dead.keys().next().value;
+				if (oldest === undefined) break;
+				this.#dead.delete(oldest);
+			}
 		}
-		if (entry.escalated) this.#escalations.settleFailed(callId, reason);
+		if (entry.escalated) {
+			if (tombstone) this.#escalations.settleFailed(callId, reason);
+			else this.#escalations.drop(callId);
+		}
 		entry.reject!(new Error(reason));
 		this.#getDriver().kickIdle();
 		this.#log("round-trip-fail", { callId, name: entry.name, reason });
@@ -1490,9 +1548,11 @@ export class ToolRoundTrips {
 					// block far longer than the standard park TTL; re-arm generously.
 					if (e.timer) {
 						clearTimeout(e.timer);
+						const ttlMs = typeof this.#escalatedTimeoutMs === "function" ? this.#escalatedTimeoutMs() : this.#escalatedTimeoutMs;
 						e.timer = setTimeout(() => {
-							this.#fail(callId, `escalated bridge call timed out after ${ESCALATED_TIMEOUT_MS / 60_000} minutes`);
-						}, ESCALATED_TIMEOUT_MS);
+							const mins = Math.round(ttlMs / 60_000);
+							this.#fail(callId, `escalated bridge call timed out after ${mins} minute${mins === 1 ? "" : "s"}`);
+						}, ttlMs);
 					}
 					this.#escalations.escalate(callId, e.name);
 					resolve({ escalated: true, callId, name: e.name });

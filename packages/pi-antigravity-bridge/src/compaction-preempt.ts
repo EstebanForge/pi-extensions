@@ -9,6 +9,7 @@ import type { ToolRoundTrips } from "./provider.js";
 /** close() cause recorded in the recycle stats and the settled outcome
  *  error, so a preempted turn is identifiable in the file log. */
 export const COMPACTION_PREEMPT_CAUSE = "compaction";
+export const AGENT_END_PREEMPT_CAUSE = "agent-end";
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
 
@@ -26,29 +27,21 @@ export function turnBlockedOnPi(roundTrips: ToolRoundTrips): boolean {
 	return roundTrips.pendingIds.some((id) => !roundTrips.poll(id));
 }
 
-/** Close the pi-blocked parked turn so the compaction summarizer can
- *  dispatch. Returns false when there is nothing to preempt (no active
- *  turn, or every pending park is escalated). The existing onTurnEnd hook
- *  denies approval parks and moves bridge parks to tombstones; late
- *  delivery re-prompts agy with the results after the rotation. */
-export async function preemptParkedTurnForCompaction(
+async function closeParkedTurn(
 	driver: TurnDriver,
-	roundTrips: ToolRoundTrips,
+	cause: string,
+	eventName: string,
 	opts: PreemptOpts = {},
 ): Promise<boolean> {
-	if (!driver.activeHandle || !turnBlockedOnPi(roundTrips)) return false;
 	const log = opts.log;
 	const closeTimeoutMs = opts.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
-	// Both engines settle the active turn inside close("recycle") and stay
-	// usable for the summarizer's fresh dispatch. The race bounds a hung
-	// child teardown: compaction must proceed even if close cannot finish.
 	const closed = driver
-		.close("recycle", COMPACTION_PREEMPT_CAUSE)
+		.close("recycle", cause)
 		.then(
 			() => true,
 			(err: unknown) => {
 				log?.(
-					"compaction-preempt-close-error",
+					`${eventName}-close-error`,
 					{ error: err instanceof Error ? err.message : String(err) },
 					"warn",
 				);
@@ -62,8 +55,38 @@ export async function preemptParkedTurnForCompaction(
 	const result = await Promise.race([closed, timedOut]);
 	if (timer) clearTimeout(timer);
 	if (result === "timeout") {
-		log?.("compaction-preempt-close-timeout", { closeTimeoutMs }, "warn");
+		log?.(`${eventName}-close-timeout`, { closeTimeoutMs }, "warn");
 	}
-	log?.("compaction-preempt", { cause: COMPACTION_PREEMPT_CAUSE }, "info");
+	log?.(eventName, { cause }, "info");
 	return true;
+}
+
+/** Close the pi-blocked parked turn so the compaction summarizer can
+ *  dispatch. Returns false when there is nothing to preempt (no active
+ *  turn, or every pending park is escalated). The existing onTurnEnd hook
+ *  denies approval parks and moves bridge parks to tombstones; late
+ *  delivery re-prompts agy with the results after the rotation. */
+export async function preemptParkedTurnForCompaction(
+	driver: TurnDriver,
+	roundTrips: ToolRoundTrips,
+	opts: PreemptOpts = {},
+): Promise<boolean> {
+	if (!driver.activeHandle || !turnBlockedOnPi(roundTrips)) return false;
+	return closeParkedTurn(driver, COMPACTION_PREEMPT_CAUSE, "compaction-preempt", opts);
+}
+
+/** Close a parked turn when Pi's agent loop ends without a follow-up
+ *  streamSimple() (e.g. a tool returned `terminate: true`). Drops all pending
+ *  calls (including escalated ones, whose 30m timers would otherwise outlive
+ *  the ended Pi turn) without tombstones first so onTurnEnd's failAll sees
+ *  an empty pending map and later wake-ups do not re-deliver finished calls. */
+export async function preemptParkedTurnOnAgentEnd(
+	driver: TurnDriver,
+	roundTrips: ToolRoundTrips,
+	opts: PreemptOpts = {},
+): Promise<boolean> {
+	if (roundTrips.pendingIds.length === 0) return false;
+	roundTrips.dropPending("pi agent turn ended", { includeEscalated: true });
+	if (!driver.activeHandle) return false;
+	return closeParkedTurn(driver, AGENT_END_PREEMPT_CAUSE, "agent-end-preempt", opts);
 }
