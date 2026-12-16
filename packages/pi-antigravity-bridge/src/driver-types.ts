@@ -206,3 +206,33 @@ export interface TurnDriver {
 	snapshot(): DriverSnapshot;
 	close(reason: "recycle" | "shutdown", cause?: string): Promise<void>;
 }
+
+// 30s grace covers agy's post-notification turn close; 30m cap prevents a
+// huge timeout from disabling the stall guard indefinitely.
+const NOTIFICATION_GRACE_MS = 30_000;
+const MAX_NOTIFICATION_STRETCH_MS = 30 * 60_000;
+
+/** Stretch deadline (epoch ms) when a native `run_command` schedules a
+ *  `NotificationTimeoutSeconds` background wakeup, or undefined when the
+ *  tool args carry no positive notification window. */
+export function notificationStretchUntilMs(
+	args: Record<string, unknown>,
+	nowMs: number,
+): number | undefined {
+	const raw = args.NotificationTimeoutSeconds;
+	if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return undefined;
+	const stretchMs = Math.min(raw * 1000 + NOTIFICATION_GRACE_MS, MAX_NOTIFICATION_STRETCH_MS);
+	return nowMs + stretchMs;
+}
+
+/** Effective idle timeout (ms), honoring any active notification stretch
+ *  deadline until it elapses, then decaying back to baseIdleMs. */
+export function effectiveIdleTimeoutMs(
+	baseIdleMs: number,
+	stretchUntilMs: number | undefined,
+	nowMs: number,
+): number {
+	if (baseIdleMs <= 0) return 0;
+	if (stretchUntilMs === undefined) return baseIdleMs;
+	return Math.max(baseIdleMs, stretchUntilMs - nowMs);
+}

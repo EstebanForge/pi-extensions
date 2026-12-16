@@ -2,7 +2,7 @@
 // (tests/helpers/fake-acp-server.mjs, spawned over stdio). No quota, no
 // network: the fake speaks the exact wire shape captured in probe-logs/.
 
-import { afterAll, describe, test } from "vitest";
+import { afterAll, describe, test, vi } from "vitest";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,7 +11,11 @@ import { fileURLToPath } from "node:url";
 import { AcpDriver } from "../src/acp/driver.js";
 import { OutboundFrameBudgetError } from "../src/acp/frame-pack.js";
 import type { AcpPermissionHandler } from "../src/acp/connection.js";
-import type { DriverActivity } from "../src/driver-types.js";
+import {
+	effectiveIdleTimeoutMs,
+	notificationStretchUntilMs,
+	type DriverActivity,
+} from "../src/driver-types.js";
 
 const FAKE_SERVER = fileURLToPath(new URL("./helpers/fake-acp-server.mjs", import.meta.url));
 const SESSION_ID = "fake-session-0001";
@@ -1539,5 +1543,289 @@ describe("history-sync driver surface", () => {
 		assert.equal(outcome.aborted, true);
 		assert.equal(outcome.promptAttempted, true);
 		run.cleanup();
+	}, 10_000);
+});
+
+describe("NotificationTimeoutSeconds idle stretch (issue #64)", () => {
+	test("notificationStretchUntilMs and effectiveIdleTimeoutMs compute, cap, and decay", () => {
+		const now = 1_000_000;
+		assert.equal(notificationStretchUntilMs({}, now), undefined);
+		assert.equal(notificationStretchUntilMs({ NotificationTimeoutSeconds: 0 }, now), undefined);
+		assert.equal(notificationStretchUntilMs({ NotificationTimeoutSeconds: -5 }, now), undefined);
+		assert.equal(notificationStretchUntilMs({ NotificationTimeoutSeconds: "120" }, now), undefined);
+		assert.equal(notificationStretchUntilMs({ NotificationTimeoutSeconds: 120 }, now), now + 150_000);
+		// Capped at 30 minutes even for huge NotificationTimeoutSeconds.
+		assert.equal(notificationStretchUntilMs({ NotificationTimeoutSeconds: 86_400 }, now), now + 30 * 60_000);
+
+		assert.equal(effectiveIdleTimeoutMs(0, now + 60_000, now), 0);
+		assert.equal(effectiveIdleTimeoutMs(60_000, now + 150_000, now), 150_000);
+		assert.equal(effectiveIdleTimeoutMs(60_000, now + 150_000, now + 160_000), 60_000);
+	});
+
+	test("AcpDriver stretches idle guard past tool_done + waiting text for native NotificationTimeoutSeconds", async () => {
+		const dir = tmpDir();
+		const serverScript = path.join(dir, "notif-server.mjs");
+		fs.writeFileSync(
+			serverScript,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+rl.on("line", (line) => {
+	const msg = JSON.parse(line);
+	if (msg.method === "initialize") {
+		return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+	}
+	if (msg.method === "session/new") {
+		return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-1" } });
+	}
+	if (msg.method === "session/set_mode" || msg.method === "session/set_model" || msg.method === "session/set_config_option") {
+		return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+	}
+	if (msg.method === "session/prompt") {
+		const isMcp = String(msg.params?.prompt?.[0]?.text ?? "").includes("mcp");
+		const toolName = isMcp ? "mcp_pi-bridge_bash" : undefined;
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: "s-1",
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "tc-1",
+					kind: "execute",
+					title: "sleep 1",
+					...(toolName ? { name: toolName } : {}),
+					rawInput: { CommandLine: "sleep 1", WaitMsBeforeAsync: 500, NotificationTimeoutSeconds: 2 },
+				},
+			},
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: "s-1", update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed", rawOutput: "background" } },
+		});
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: { sessionId: "s-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "waiting... " } } },
+		});
+		setTimeout(() => {
+			send({
+				jsonrpc: "2.0",
+				method: "session/update",
+				params: { sessionId: "s-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "repro-done" } } },
+			});
+			send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+		}, 600);
+	}
+});
+`,
+		);
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [serverScript],
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+
+		// Native run_command (no mcpServer) stretches 300ms idle guard past 600ms silent wait.
+		const nativeHandle = await driver.run({
+			cwd: dir,
+			model: "gemini-4-hydrogen",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "native",
+			timeoutMin: 0,
+			inactivityMin: 0.005, // 300ms base idle guard
+		});
+		const nativeOutcome = await nativeHandle.outcome;
+		assert.equal(nativeOutcome.status, "OK");
+		assert.match(nativeOutcome.response, /repro-done/);
+
+		// MCP tool with NotificationTimeoutSeconds does NOT stretch the guard and stalls at 300ms.
+		const mcpHandle = await driver.run({
+			cwd: dir,
+			model: "gemini-4-hydrogen",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "mcp",
+			timeoutMin: 0,
+			inactivityMin: 0.005,
+		});
+		const mcpOutcome = await mcpHandle.outcome;
+		assert.equal(mcpOutcome.status, "ERROR");
+		assert.match(mcpOutcome.error ?? "", /ACP stalled/);
+	}, 10_000);
+
+	test("mid-stretch frames recompute remaining stretch instead of re-extending full window", async () => {
+		const dir = tmpDir();
+		const serverScript = path.join(dir, "decay-server.mjs");
+		fs.writeFileSync(
+			serverScript,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+rl.on("line", (line) => {
+	const msg = JSON.parse(line);
+	if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+	if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-1" } });
+	if (msg.method === "session/set_mode" || msg.method === "session/set_model" || msg.method === "session/set_config_option") return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+	if (msg.method === "session/prompt") {
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: "s-1",
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "tc-1",
+					kind: "execute",
+					title: "sleep 1",
+					rawInput: { NotificationTimeoutSeconds: 1 },
+				},
+			},
+		});
+		// Emit a mid-stretch chunk after 50ms, then go silent.
+		setTimeout(() => {
+			send({
+				jsonrpc: "2.0",
+				method: "session/update",
+				params: { sessionId: "s-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "still waiting" } } },
+			});
+		}, 50);
+	}
+});
+`,
+		);
+		let clock = 1_000_000;
+		const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [serverScript],
+			log: () => {},
+		});
+		cleanups.push(() => {
+			nowSpy.mockRestore();
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+
+		const handle = await driver.run({
+			cwd: dir,
+			model: "gemini-4-hydrogen",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "decay",
+			timeoutMin: 0,
+			inactivityMin: 0.003, // 180ms base idle guard
+		});
+		// Advance clock to 250ms before the 31_000ms stretch deadline once tool_start lands,
+		// before the 50ms chunk arrives. Without re-arming via effectiveIdleTimeoutMs,
+		// refresh() would re-arm another 31_000ms and time out the test.
+		for (let activity = await handle.next(); activity; activity = await handle.next()) {
+			if (activity.type === "tool_start") {
+				clock = 1_030_750;
+			}
+		}
+		const outcome = await handle.outcome;
+		assert.equal(outcome.status, "ERROR");
+		assert.match(outcome.error ?? "", /ACP stalled/);
+	}, 5_000);
+
+	test("inactivityMin 0 stays disabled and park/unpark preserves active stretch", async () => {
+		const dir = tmpDir();
+		const serverScript = path.join(dir, "park-stretch-server.mjs");
+		fs.writeFileSync(
+			serverScript,
+			`
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+rl.on("line", (line) => {
+	const msg = JSON.parse(line);
+	if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+	if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-1" } });
+	if (msg.method === "session/set_mode" || msg.method === "session/set_model" || msg.method === "session/set_config_option") return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+	if (msg.method === "session/prompt") {
+		send({
+			jsonrpc: "2.0",
+			method: "session/update",
+			params: {
+				sessionId: "s-1",
+				update: {
+					sessionUpdate: "tool_call",
+					toolCallId: "tc-1",
+					kind: "execute",
+					title: "sleep 1",
+					rawInput: { NotificationTimeoutSeconds: 2 },
+				},
+			},
+		});
+		setTimeout(() => {
+			send({
+				jsonrpc: "2.0",
+				method: "session/update",
+				params: { sessionId: "s-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "park-stretch-ok" } } },
+			});
+			send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+		}, 600);
+	}
+});
+`,
+		);
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [serverScript],
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+
+		// 1. inactivityMin: 0 remains disabled even when NotificationTimeoutSeconds is present.
+		const zeroHandle = await driver.run({
+			cwd: dir,
+			model: "gemini-4-hydrogen",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "zero",
+			timeoutMin: 0,
+			inactivityMin: 0,
+		});
+		const zeroOutcome = await zeroHandle.outcome;
+		assert.equal(zeroOutcome.status, "OK");
+		assert.match(zeroOutcome.response, /park-stretch-ok/);
+
+		// 2. Park + kickIdle during an active stretch preserves the stretch across unpark.
+		const parkHandle = await driver.run({
+			cwd: dir,
+			model: "gemini-4-hydrogen",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "park",
+			timeoutMin: 0,
+			inactivityMin: 0.005, // 300ms base idle guard
+		});
+		for (let activity = await parkHandle.next(); activity; activity = await parkHandle.next()) {
+			if (activity.type === "tool_start") {
+				parkHandle.pushExternal({ type: "bridge_call", callId: "c1", name: "read", args: {} });
+				await new Promise((r) => setTimeout(r, 50));
+				driver.kickIdle();
+			}
+		}
+		const parkOutcome = await parkHandle.outcome;
+		assert.equal(parkOutcome.status, "OK");
+		assert.match(parkOutcome.response, /park-stretch-ok/);
 	}, 10_000);
 });

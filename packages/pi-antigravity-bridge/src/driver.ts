@@ -24,16 +24,18 @@ import { parkedTurnAnswer } from "./parked-turn.js";
 import { defaultCliSettingsPath, ensureQueuedMessagesInFile } from "./queued-messages.js";
 import { redactText } from "./redact.js";
 import { StreamSanitizer, sanitizeSystemMessage } from "./stream-sanitizer.js";
-import type {
-	AgyUsage,
-	DriverActivity,
-	DriverProfile,
-	DriverSnapshot,
-	DriverState,
-	DriverTurnRequest,
-	TurnDriver,
-	TurnHandle,
-	TurnOutcome,
+import {
+	effectiveIdleTimeoutMs,
+	notificationStretchUntilMs,
+	type AgyUsage,
+	type DriverActivity,
+	type DriverProfile,
+	type DriverSnapshot,
+	type DriverState,
+	type DriverTurnRequest,
+	type TurnDriver,
+	type TurnHandle,
+	type TurnOutcome,
 } from "./driver-types.js";
 
 export type {
@@ -69,6 +71,10 @@ interface ActiveTurn {
 	/** Remaining budget captured at park time; null while the timer runs. */
 	overallRemainingMs: number | null;
 	idleTimer?: NodeJS.Timeout;
+	/** Absolute deadline until which inactivityMin is stretched for a native
+	 *  `run_command` waiting on `NotificationTimeoutSeconds` (issue #64). */
+	idleStretchUntilMs?: number;
+	stretchedStepIds?: Set<number>;
 	onAbort?: () => void;
 	response: string;
 	rawResponse: string;
@@ -264,15 +270,7 @@ export class StreamDriver implements TurnDriver {
 				turn.overallRemainingMs = null;
 				this.#startOverallTimer(turn, remaining);
 			}
-			if (!turn.idleTimer) {
-				const idleMin = turn.request.inactivityMin ?? 5;
-				// 0 disables the stall guard (config inactivityTimeoutMin: 0).
-				if (idleMin > 0) {
-					turn.idleTimer = setTimeout(() => {
-						void this.#turnDeadlineGuard(turn, "stall", `agy stalled for ${idleMin}m with no output`);
-					}, idleMin * 60_000);
-				}
-			}
+			if (!turn.idleTimer) this.#armIdle(turn);
 		}
 	}
 
@@ -407,12 +405,19 @@ export class StreamDriver implements TurnDriver {
 		// setTimeout(fn, 0) would fire instantly and kill every turn.
 		const totalMin = turn.request.timeoutMin ?? 10;
 		if (totalMin > 0) this.#startOverallTimer(turn, totalMin * 60_000);
+		this.#armIdle(turn);
+	}
+
+	#armIdle(turn: ActiveTurn): void {
+		if (turn.idleTimer) clearTimeout(turn.idleTimer);
+		if (turn.parks > 0) return;
 		const idleMin = turn.request.inactivityMin ?? 5;
-		if (idleMin > 0) {
-			turn.idleTimer = setTimeout(() => {
-				void this.#turnDeadlineGuard(turn, "stall", `agy stalled for ${idleMin}m with no output`);
-			}, idleMin * 60_000);
-		}
+		// 0 disables the stall guard (config inactivityTimeoutMin: 0).
+		if (idleMin <= 0) return;
+		const idleMs = effectiveIdleTimeoutMs(idleMin * 60_000, turn.idleStretchUntilMs, Date.now());
+		turn.idleTimer = setTimeout(() => {
+			void this.#turnDeadlineGuard(turn, "stall", `agy stalled for ${Math.max(1, Math.round(idleMs / 60_000))}m with no output`);
+		}, idleMs);
 	}
 
 	/** Arm the overall turn cap. A deadline is a wall-clock instant while
@@ -571,7 +576,12 @@ export class StreamDriver implements TurnDriver {
 		this.#stdoutBuf = lines.pop() ?? "";
 		const turn = this.#active;
 		if (!turn || turn.closed) return;
-		if (turn.idleTimer) turn.idleTimer.refresh();
+		if (turn.idleStretchUntilMs !== undefined) {
+			if (Date.now() >= turn.idleStretchUntilMs) turn.idleStretchUntilMs = undefined;
+			this.#armIdle(turn);
+		} else if (turn.idleTimer) {
+			turn.idleTimer.refresh();
+		}
 		for (const line of lines) {
 			if (!line.trim()) continue;
 			// Known foreign noise (e.g. the Chromium launcher behind a browser
@@ -636,6 +646,16 @@ export class StreamDriver implements TurnDriver {
 							? (s.tool_info.parameters as Record<string, unknown>)
 							: {};
 					if (s.state === "ACTIVE") {
+						const stepId = s.step_index;
+						const alreadyStretched = stepId !== undefined && turn.stretchedStepIds?.has(stepId);
+						if (!alreadyStretched && !name.startsWith("mcp_") && name !== "call_mcp_tool") {
+							const stretchUntil = notificationStretchUntilMs(args, Date.now());
+							if (stretchUntil !== undefined) {
+								if (stepId !== undefined) (turn.stretchedStepIds ??= new Set()).add(stepId);
+								turn.idleStretchUntilMs = Math.max(turn.idleStretchUntilMs ?? 0, stretchUntil);
+								this.#armIdle(turn);
+							}
+						}
 						emit(turn, { type: "tool_start", stepId: s.step_index, name, args });
 					} else if (s.state === "DONE") {
 						emit(turn, {

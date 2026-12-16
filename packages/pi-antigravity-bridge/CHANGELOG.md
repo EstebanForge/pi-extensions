@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Native `run_command` background waits with `NotificationTimeoutSeconds` no longer trip the inactivity stall guard (`ACP stalled for Nm with no output` / `agy stalled for Nm with no output`) on either engine while waiting for the wakeup notification (issue #64, reported by @kevinsleegerslameco). [src/driver-types.ts](src/driver-types.ts), [src/acp/driver.ts](src/acp/driver.ts), [src/driver.ts](src/driver.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts), [tests/driver.test.ts](tests/driver.test.ts).
 - Pi tools returning `terminate: true` (such as `goal_wait` / `goal_complete` / `goal_blocked`) no longer leave `agy` parked until escalation and polling loops: `pi.on("agent_end", ...)` now drops pending round-trips (including escalated ones) without recording `#dead` tombstones (`ToolRoundTrips.dropPending`) and closes any parked `agy` turn (`preemptParkedTurnOnAgentEnd`), preventing zombie `bridge_poll_result` loops and spurious `"Late tool delivery"` messages on wake-up (issue #63). [src/provider.ts](src/provider.ts), [src/compaction-preempt.ts](src/compaction-preempt.ts), [extensions/index.ts](extensions/index.ts), [tests/compaction-preempt.test.ts](tests/compaction-preempt.test.ts).
 
 ### Changed

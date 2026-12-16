@@ -668,3 +668,39 @@ describe("stream-json driver isolated home", () => {
 		}
 	});
 });
+
+describe("stream-json driver NotificationTimeoutSeconds idle stretch (issue #64)", () => {
+	test("native run_command stretches idle guard while call_mcp_tool does not", async () => {
+		process.env.PATH = `${FAKE_BIN_DIR}:${process.env.PATH}`;
+		const driver = new StreamDriver();
+		try {
+			const nativeHandle = await driver.run({
+				prompt: "NOTIF-STRETCH",
+				cwd: process.cwd(),
+				model: "gemini-3.8-flash",
+				mode: "accept-edits",
+				skipPermissions: true,
+				timeoutMin: 0,
+				inactivityMin: 0.005, // 300ms base idle guard
+			});
+			const nativeOutcome = await nativeHandle.outcome;
+			assert.equal(nativeOutcome.status, "OK");
+			assert.match(nativeOutcome.response, /NOTIF-DONE/);
+
+			const mcpHandle = await driver.run({
+				prompt: "NOTIF-MCP",
+				cwd: process.cwd(),
+				model: "gemini-3.8-flash",
+				mode: "accept-edits",
+				skipPermissions: true,
+				timeoutMin: 0,
+				inactivityMin: 0.005,
+			});
+			const mcpOutcome = await mcpHandle.outcome;
+			assert.equal(mcpOutcome.status, "ERROR");
+			assert.equal(mcpOutcome.deadline, "stall");
+		} finally {
+			await driver.close("shutdown");
+		}
+	}, 15_000);
+});

@@ -27,15 +27,17 @@ import { JsonRpcTimeoutError } from "./jsonrpc.js";
 import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
 import { redactText } from "../redact.js";
 import { estimateTokens, synthesizeUsage } from "./usage-estimate.js";
-import type {
-	AgyUsage,
-	DriverActivity,
-	DriverSnapshot,
-	DriverState,
-	DriverTurnRequest,
-	TurnDriver,
-	TurnHandle,
-	TurnOutcome,
+import {
+	effectiveIdleTimeoutMs,
+	notificationStretchUntilMs,
+	type AgyUsage,
+	type DriverActivity,
+	type DriverSnapshot,
+	type DriverState,
+	type DriverTurnRequest,
+	type TurnDriver,
+	type TurnHandle,
+	type TurnOutcome,
 } from "../driver-types.js";
 
 const LIFECYCLE_LIMIT = 24;
@@ -129,6 +131,9 @@ interface ActiveTurn {
 	overallRemainingMs: number | null;
 	overallTimer?: ReturnType<typeof setTimeout>;
 	idleTimer?: ReturnType<typeof setTimeout>;
+	/** Absolute deadline until which idleTimeoutMin is stretched for a native
+	 *  `run_command` waiting on `NotificationTimeoutSeconds` (issue #64). */
+	idleStretchUntilMs?: number;
 	/** toolCallId → tool name + args + optional native diff (diff rides on
 	 *  the pending tool_call frame; updates don't repeat it). */
 	toolCalls: Map<string, { name: string; args: Record<string, unknown>; diff?: AcpEditDiff; mcpServer?: string }>;
@@ -566,7 +571,12 @@ export class AcpDriver implements TurnDriver {
 		const turn = this.#active;
 		if (!turn || turn.closed) return;
 		if (sessionId !== null && sessionId !== turn.sessionId) return;
-		if (turn.idleTimer) turn.idleTimer.refresh();
+		if (turn.idleStretchUntilMs !== undefined) {
+			if (this.#nowMs() >= turn.idleStretchUntilMs) turn.idleStretchUntilMs = undefined;
+			this.#armIdle(turn);
+		} else if (turn.idleTimer) {
+			turn.idleTimer.refresh();
+		}
 		const mapped = mapUpdate(update);
 		if (!mapped) return;
 		switch (mapped.kind) {
@@ -610,6 +620,13 @@ export class AcpDriver implements TurnDriver {
 				}
 				const entry = { name: mapped.name, args: mapped.args, diff: mapped.diff, mcpServer: mapped.mcpServer };
 				turn.toolCalls.set(mapped.toolCallId, entry);
+				if (!mapped.mcpServer) {
+					const stretchUntil = notificationStretchUntilMs(mapped.args, this.#nowMs());
+					if (stretchUntil !== undefined) {
+						turn.idleStretchUntilMs = Math.max(turn.idleStretchUntilMs ?? 0, stretchUntil);
+						this.#armIdle(turn);
+					}
+				}
 				this.#emit(turn, { type: "tool_start", name: mapped.name, args: mapped.args, mcpServer: mapped.mcpServer, toolCallId: mapped.toolCallId });
 				return;
 			}
@@ -901,15 +918,16 @@ export class AcpDriver implements TurnDriver {
 	#armIdle(turn: ActiveTurn): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		if (turn.parks > 0) return; // parked: idle timer resumes on unpark
-		const idleMs = this.#idleBudgetMs(turn);
+		const baseIdleMs = this.#idleBudgetMs(turn);
 		// 0 disables the stall guard (config inactivityTimeoutMin: 0).
-		if (idleMs <= 0) return;
+		if (baseIdleMs <= 0) return;
+		const idleMs = effectiveIdleTimeoutMs(baseIdleMs, turn.idleStretchUntilMs, this.#nowMs());
 		turn.idleTimer = setTimeout(() => {
 			if (turn.closed) return;
 			this.#log("stall", { sessionId: turn.sessionId });
 			this.#conn?.abortAll("idle stall");
 			this.#conn?.kill();
-			this.#failTurn(turn, `ACP stalled for ${(idleMs / 60_000) | 0}m with no output`);
+			this.#failTurn(turn, `ACP stalled for ${Math.max(1, Math.round(idleMs / 60_000))}m with no output`);
 		}, idleMs);
 	}
 
