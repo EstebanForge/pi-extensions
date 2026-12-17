@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.23.6] - 2026-12-17
+
 ### Fixed
 
 - Text-only `sync` history rebuilds and `onSessionLoadFailed` swaps over the 3 MiB outbound frame budget now fall back to `digest` (when `digest` is enabled) and latch `sync.digestFallback` permanently for the session instead of deadlocking without triggering auto-compaction, and `OutboundFrameBudgetError` prefixes `prompt is too long:` so non-sync overflows trigger `pi-ai`'s `isContextOverflow()` (issue #66, reported by @atztao). [src/provider.ts](src/provider.ts), [src/acp/frame-pack.ts](src/acp/frame-pack.ts), [tests/provider-sync.test.ts](tests/provider-sync.test.ts).
