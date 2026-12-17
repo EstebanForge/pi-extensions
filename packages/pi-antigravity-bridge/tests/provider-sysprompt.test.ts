@@ -113,8 +113,14 @@ test("ACP direct-builtin sessions append the stall-guard note; other shapes do n
 	const iShared = out.indexOf(TOOL_PRIORITY_NOTE);
 	const iAcp = out.indexOf(ACP_TOOL_NOTE);
 	assert.ok(iAcp > iShared && iAcp < out.indexOf(SYSTEM_PROMPT_END));
+	// Issue #65: real-filesystem-path guidance rides ACP_TOOL_NOTE, not TOOL_PRIORITY_NOTE.
+	assert.equal(TOOL_PRIORITY_NOTE.includes("view_file only read brain artifacts"), false);
+	assert.equal(TOOL_PRIORITY_NOTE.includes("(read, ls, grep, find, edit, write, bash)"), false);
+	assert.match(ACP_TOOL_NOTE, /view_file only read brain artifacts/);
+	assert.match(ACP_TOOL_NOTE, /Pi Bridge file tools/);
 	// The fallback engines keep the byte-identical prompt of today.
 	assert.equal(buildFullPrompt(SYS, "", "hello").includes(ACP_TOOL_NOTE), false);
+	assert.equal(buildFullPrompt(SYS, "", "hello").includes("view_file only read brain artifacts"), false);
 	assert.equal(buildFullPrompt(SYS, "", "hello", { acpToolsDirect: false }).includes(ACP_TOOL_NOTE), false);
 });
 
@@ -268,12 +274,24 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 			await runTurn(stale, "hello", SYS);
 			assert.ok(String(on.seen.opts?.prompt).includes(ACP_TOOL_NOTE), "bash active: note rides the inline ACP prompt");
 			assert.equal(String(off.seen.opts?.prompt).includes(ACP_TOOL_NOTE), false, "bash inactive: the note must not advertise tools pi does not have");
+			assert.equal(String(off.seen.opts?.prompt).includes("view_file only read brain artifacts"), false, "bash inactive: no brain-artifact file-tool redirect");
 			assert.ok(String(stale.seen.opts?.prompt).includes(ACP_TOOL_NOTE), "throwing probe: note rides via the true fallback and the turn completes");
 			assert.ok(String(on.seen.opts?.prompt).includes(TOOL_PRIORITY_NOTE));
 		} finally {
 			fs.rmSync(on.dir, { recursive: true, force: true });
 			fs.rmSync(off.dir, { recursive: true, force: true });
 			fs.rmSync(stale.dir, { recursive: true, force: true });
+		}
+	});
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, AGY_BRIDGE_TOOLS: "none" }, async () => {
+		resetSyspromptAgentForTests();
+		const none = mkHarness(true);
+		try {
+			await runTurn(none, "hello", SYS);
+			assert.equal(String(none.seen.opts?.prompt).includes(ACP_TOOL_NOTE), false, "bridgeTools=none: no ACP note");
+			assert.equal(String(none.seen.opts?.prompt).includes("view_file only read brain artifacts"), false, "bridgeTools=none: no brain-artifact file-tool redirect");
+		} finally {
+			fs.rmSync(none.dir, { recursive: true, force: true });
 		}
 	});
 });
