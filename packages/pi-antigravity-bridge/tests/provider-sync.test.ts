@@ -514,18 +514,30 @@ test("a load failure re-arms and settles terminal on the fresh conversation", as
 	});
 });
 
-test("an over-budget history finalizes the turn with a dispatch error", async () => {
+test("an over-budget history falls back to digest and latches instead of failing dispatch (issue #66)", async () => {
 	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "off" }, async () => {
-		// The production-real shape: the oversize rides in the framed HISTORY
-		// (resource block), not the prompt. The dispatch must hard-fail
-		// visibly, not hang the stream; runTurn resolving is the no-hang proof.
 		const h = harness([{ conversationId: "conv-x" }]);
 		try {
 			await runTurn(h, [user("y".repeat(3 * 1024 * 1024 + 4000), 1), ownTurn("r", 2), user("question", 3)], "");
+			assert.equal(h.requests.length, 1, "turn fell back to digest and dispatched");
+			assert.ok(!h.logs.some((l) => l.event === "turn-error"), "no dispatch-failed error logged");
+			assert.ok(h.logs.some((l) => l.event === "sync-budget-fallback" && l.level === "warn"), "logged sync-budget-fallback");
+		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+test("an over-budget history fails visibly when digest is off instead of dropping history (issue #66)", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "off", AGY_DIGEST: "off" }, async () => {
+		const h = harness([{ conversationId: "conv-x" }]);
+		try {
+			await runTurn(h, [user("y".repeat(3 * 1024 * 1024 + 4000), 1), ownTurn("r", 2), user("question", 3)], "");
+			assert.equal(h.requests.length, 0, "did not fall back and drop history when digest is off");
 			const terr = h.logs.find((l) => l.event === "turn-error");
-			assert.ok(terr && (terr.data as { reason?: string })?.reason === "dispatch-failed", "the dispatch failure logged");
-			assert.ok(String((terr.data as { error?: string })?.error).includes("outbound frame budget"), "the refusal names the budget");
-			assert.ok(!h.requests.length, "the oversized frame never reached the driver");
+			assert.ok(terr && (terr.data as { reason?: string })?.reason === "dispatch-failed", "logged dispatch-failed");
+			assert.ok(String((terr.data as { error?: string })?.error).includes("prompt is too long:"), "surfaces OutboundFrameBudgetError");
+			assert.ok(!h.logs.some((l) => l.event === "sync-budget-fallback"), "did not log sync-budget-fallback");
 		} finally {
 			cleanup(h);
 		}
@@ -735,6 +747,83 @@ test("sync mode: an image-heavy history packs under the frame budget instead of 
 			if (prevTmpdir === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = prevTmpdir;
 			fs.rmSync(stageRoot, { recursive: true, force: true });
+			cleanup(h);
+		}
+	});
+});
+
+test("sync mode: text-only rebuild over 3 MiB falls back to digest, latches, and skips sync next turn (issue #66)", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "off" }, async () => {
+		const h = harness([{ conversationId: "conv-1" }, { conversationId: "conv-2" }]);
+		try {
+			// Build a text-only transcript whose sync rebuild exceeds OUTBOUND_FRAME_BUDGET_BYTES (3 MiB).
+			const bigText = "x".repeat(400_000);
+			const messages: Message[] = [];
+			for (let i = 0; i < 9; i++) {
+				messages.push(user(`turn ${i}: ${bigText}`, i * 2 + 1));
+				messages.push(ownTurn(`reply ${i}: ${bigText}`, i * 2 + 2));
+			}
+			messages.push(user("wake up after preempt", 10_000));
+
+			await runTurn(h, messages, "");
+
+			// Turn 1 should have fallen back to digest (fresh) instead of erroring.
+			assert.equal(h.requests.length, 1, "turn 1 dispatched via digest fallback");
+			assert.equal(h.requests[0]!.conversationId, null, "rebuild fallback treats conversation as fresh");
+			assert.ok(!h.logs.some((l) => l.event === "turn-error"), "no turn-error on sync budget fallback");
+			assert.ok(
+				h.logs.some((l) => l.event === "sync-budget-fallback" && l.level === "warn"),
+				"logs sync-budget-fallback at warn",
+			);
+
+			const rec = await readRecord(h);
+			assert.equal((rec.sync as { digestFallback?: boolean } | undefined)?.digestFallback, true, "digestFallback latch persisted");
+
+			// Turn 2 must skip sync altogether and run on digest.
+			await runTurn(h, [...messages, ownTurn("ok", 10_001), user("next", 10_002)], "");
+			assert.equal(h.requests.length, 2, "turn 2 dispatched");
+			assert.equal(
+				h.logs.filter((l) => l.event === "sync-plan").length,
+				1,
+				"turn 2 skipped sync-plan because digestFallback is latched",
+			);
+		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+test("sync mode: onSessionLoadFailed over 3 MiB returns a digest-shaped swap prompt instead of throwing (issue #66)", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "off" }, async () => {
+		const h = harness([{ conversationId: "conv-2", fireLoadFail: true }]);
+		try {
+			const bigText = "y".repeat(400_000);
+			const messages: Message[] = [];
+			for (let i = 0; i < 9; i++) {
+				messages.push(user(`turn ${i}: ${bigText}`, i * 2 + 1));
+				messages.push(ownTurn(`reply ${i}: ${bigText}`, i * 2 + 2));
+			}
+			const { sessionKey } = await import("../src/provider.js");
+			const { AcpHistorySync } = await import("../src/acp/history-sync.js");
+			const key = sessionKey({ sessionId: "s-1" } as unknown as SimpleStreamOptions, h.dir, "acp");
+			const seedTurn = new AcpHistorySync(messages, undefined, {});
+			seedTurn.bound(key);
+			seedTurn.dispatching();
+			seedTurn.terminal(messages, ownTurn("ok", 9999), "conv-1");
+			const recSeed = seedTurn.record();
+			h.store.set(key, { ...recSeed, conversationId: recSeed.conversationId! });
+
+			await runTurn(h, [...messages, user("small delta", 10_000)], "");
+
+			assert.equal(h.requests.length, 1, "warm turn dispatched");
+			assert.ok(!h.logs.some((l) => l.event === "turn-error"), "onSessionLoadFailed did not throw OutboundFrameBudgetError");
+			assert.ok(
+				h.logs.some((l) => l.event === "sync-budget-fallback" && (l.data as { reason?: string } | undefined)?.reason === "session-load-failed" && l.level === "warn"),
+				"logged sync-budget-fallback on load-failed oversize",
+			);
+			const rec = await readRecord(h);
+			assert.equal((rec.sync as { digestFallback?: boolean } | undefined)?.digestFallback, true, "digestFallback latched after load-failed oversize");
+		} finally {
 			cleanup(h);
 		}
 	});

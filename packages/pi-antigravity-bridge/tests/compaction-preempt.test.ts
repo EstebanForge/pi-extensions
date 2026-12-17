@@ -423,4 +423,26 @@ describe("configurable escalation and handoff helpers (issue #63)", () => {
 		assert.equal(defaultEscalateAfterMs("bg_wait", ["bg_wait"], 140_000), 140_000);
 		assert.equal(defaultEscalateAfterMs("read", [], 140_000), 20_000);
 	});
+
+	test("dropPending logs round-trip-fail at debug rather than warn (issue #66)", async () => {
+		const logs: Array<{ event: string; level?: string; data?: unknown }> = [];
+		const h = makeHarness(true);
+		const rt = new ToolRoundTrips(h.driver, (event, data, level) => logs.push({ event, data, level }));
+		const p = rt.onToolCall("c-drop", "goal_wait", {}, new AbortController().signal).catch((err: Error) => err.message);
+		const dropped = rt.dropPending(undefined, { includeEscalated: true });
+		assert.equal(dropped, 1);
+		assert.equal(await p, "pi agent turn ended");
+		const failLog = logs.find((l) => l.event === "round-trip-fail");
+		assert.ok(failLog, "round-trip-fail logged");
+		assert.equal(failLog.level, "debug", "routine dropPending must log at debug, not warn");
+	});
+
+	test("isRoutinePreemptError matches agent-end and compaction recycles only (issue #66)", async () => {
+		const { isRoutinePreemptError } = await import("../src/compaction-preempt.js");
+		assert.equal(isRoutinePreemptError("ACP driver recycled mid-turn (agent-end)"), true);
+		assert.equal(isRoutinePreemptError("agy driver recycled mid-turn (compaction)"), true);
+		assert.equal(isRoutinePreemptError("spawn ENOENT"), false);
+		assert.equal(isRoutinePreemptError("ACP driver shut down mid-turn"), false);
+		assert.equal(isRoutinePreemptError(undefined), false);
+	});
 });

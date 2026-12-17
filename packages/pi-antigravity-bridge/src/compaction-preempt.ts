@@ -10,8 +10,19 @@ import type { ToolRoundTrips } from "./provider.js";
  *  error, so a preempted turn is identifiable in the file log. */
 export const COMPACTION_PREEMPT_CAUSE = "compaction";
 export const AGENT_END_PREEMPT_CAUSE = "agent-end";
+export const FAIL_REASON_AGENT_END = "pi agent turn ended";
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
+
+/** True when a turn outcome error came from a deliberate compaction or
+ *  agent_end preempt, so onTurnEnd logs the recycle at info instead of warn. */
+export function isRoutinePreemptError(error?: string): boolean {
+	if (!error) return false;
+	return (
+		error.includes(`recycled mid-turn (${AGENT_END_PREEMPT_CAUSE})`) ||
+		error.includes(`recycled mid-turn (${COMPACTION_PREEMPT_CAUSE})`)
+	);
+}
 
 export interface PreemptOpts {
 	/** Bounds driver.close(): a stuck child teardown must not stall pi's
@@ -86,7 +97,7 @@ export async function preemptParkedTurnOnAgentEnd(
 	opts: PreemptOpts = {},
 ): Promise<boolean> {
 	if (roundTrips.pendingIds.length === 0) return false;
-	roundTrips.dropPending("pi agent turn ended", { includeEscalated: true });
+	roundTrips.dropPending(FAIL_REASON_AGENT_END, { includeEscalated: true });
 	if (!driver.activeHandle) return false;
 	return closeParkedTurn(driver, AGENT_END_PREEMPT_CAUSE, "agent-end-preempt", opts);
 }

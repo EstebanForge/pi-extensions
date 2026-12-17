@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Text-only `sync` history rebuilds and `onSessionLoadFailed` swaps over the 3 MiB outbound frame budget now fall back to `digest` (when `digest` is enabled) and latch `sync.digestFallback` permanently for the session instead of deadlocking without triggering auto-compaction, and `OutboundFrameBudgetError` prefixes `prompt is too long:` so non-sync overflows trigger `pi-ai`'s `isContextOverflow()` (issue #66, reported by @atztao). [src/provider.ts](src/provider.ts), [src/acp/frame-pack.ts](src/acp/frame-pack.ts), [tests/provider-sync.test.ts](tests/provider-sync.test.ts).
+- Routine `preemptParkedTurnOnAgentEnd()` teardowns no longer emit spurious `"warn"` logs (`round-trip-fail`, `call-tool-fail`, `turn-end`): non-tombstoned `dropPending` failures and `FAIL_REASON_AGENT_END` tool aborts log at `"debug"`, and `onTurnEnd` logs deliberate `agent-end` / `compaction` recycles at `"info"` via `isRoutinePreemptError()` (issue #66, reported by @atztao). [src/provider.ts](src/provider.ts), [src/compaction-preempt.ts](src/compaction-preempt.ts), [extensions/index.ts](extensions/index.ts), [tests/compaction-preempt.test.ts](tests/compaction-preempt.test.ts).
 - Real-filesystem-path guidance (`Your native file tools such as view_file only read brain artifacts...`) now lives in `ACP_TOOL_NOTE` instead of `TOOL_PRIORITY_NOTE`, so it only ships when ACP runs with `bridgeTools: "all"` and active builtins rather than advertising unbridged tools under `bridgeTools: "none"`, `stream-json`, or narrowed toolsets (issue #65, reported by @choisunwoo715-alt). [src/provider.ts](src/provider.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts).
 
 ## [1.23.5] - 2026-12-16

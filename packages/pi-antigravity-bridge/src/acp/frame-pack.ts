@@ -187,6 +187,6 @@ export function packPromptFrame(
 		}
 	}
 	throw new OutboundFrameBudgetError(
-		`turn exceeds the outbound frame budget (${measured} bytes, limit ${OUTBOUND_FRAME_BUDGET_BYTES}) with every image removed; compact the session to shrink history, or shorten the prompt, then retry`,
+		`prompt is too long: turn exceeds the outbound frame budget (${measured} bytes, limit ${OUTBOUND_FRAME_BUDGET_BYTES}) with every image removed; compact the session to shrink history, or shorten the prompt, then retry`,
 	);
 }

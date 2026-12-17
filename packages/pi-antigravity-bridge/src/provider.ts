@@ -59,6 +59,7 @@ import path from "node:path";
 import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput } from "./diff-render.js";
 import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.js";
 import { buildImageNote, stagePromptImages } from "./prompt-images.js";
+import { FAIL_REASON_AGENT_END } from "./compaction-preempt.js";
 
 const DEFAULT_TIMEOUT_MIN = 10;
 
@@ -1445,7 +1446,7 @@ export class ToolRoundTrips {
 	/** Clear pending calls without recording #dead tombstones (used when Pi's
 	 *  agent loop terminates via `terminate: true` / `agent_end` so
 	 *  already-finished tools do not re-trigger a spurious late delivery). */
-	dropPending(reason: string = "pi agent turn ended", opts: { includeEscalated?: boolean } = {}): number {
+	dropPending(reason: string = FAIL_REASON_AGENT_END, opts: { includeEscalated?: boolean } = {}): number {
 		let dropped = 0;
 		for (const id of [...this.#pending.keys()]) {
 			const entry = this.#pending.get(id);
@@ -1505,7 +1506,7 @@ export class ToolRoundTrips {
 		}
 		entry.reject!(new Error(reason));
 		this.#getDriver().kickIdle();
-		this.#log("round-trip-fail", { callId, name: entry.name, reason });
+		this.#log("round-trip-fail", { callId, name: entry.name, reason }, tombstone ? undefined : "debug");
 	}
 
 	/** Park the MCP call: inject into the live agy turn. Fast calls settle
@@ -2324,6 +2325,8 @@ async function runTurnDriver(
 	// settle (and the park persist) sit outside the fresh-pass block, so the
 	// binding is function-level (the round-1 settle scope trap).
 	let syncTurn: AcpHistorySync | undefined;
+	let syncBudgetFallbackSync: AgySession["sync"] | undefined;
+	let syncBudgetFresh = false;
 	// The mid-session system-prompt decision for THIS dispatching pass (issue
 	// #45). Set by the sync gate or the digest gate below; read by the settle
 	// and park writes, which claim hash+count only on delivery proof.
@@ -2511,6 +2514,28 @@ async function runTurnDriver(
 		if ((!resume && !compactionResume && late.length === 0) || steerLedFresh) {
 			steerCursors.set(key, { dispatchedAt: messageCount, deliveredThrough: 0 });
 		}
+		const wantDigest = (config.digest || compactionHandoff || compactionResume) && !runTruncated;
+		const buildFreshDigestSwap = (imgs: Array<{ data: string; mimeType: string }>) => {
+			const fbSys = config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
+			const freshDigest = wantDigest
+				? buildContextDigestResult(context.messages, 0, {
+						bound: false,
+						maxChars: config.acp.digestMaxChars,
+						end: run.runStart,
+						includeLast: compactionResume,
+					})
+				: null;
+			if (!fbSys && !freshDigest?.text) return undefined;
+			return {
+				prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text }) + stageImageNote(imgs),
+				contextBlock: freshDigest?.text
+					? {
+							uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
+							text: `${DIGEST_PREAMBLE}\n\n${freshDigest.text}`,
+						}
+					: undefined,
+			};
+		};
 		const handoffRuntime = deps.handoffRuntime;
 		const syncTurnRequested = config.handoff === "sync" && engine === "acp";
 		if (
@@ -2563,82 +2588,116 @@ async function runTurnDriver(
 			}
 			const sys = sysPlan.ship === "fresh" || sysPlan.ship === "update" ? syncSys : undefined;
 			const syncImages = [...images, ...late.flatMap((l) => l.images ?? [])];
+			let syncInput: ReturnType<AcpHistorySync["inputFor"]> | undefined;
 			try {
-				// inputFor hard-fails past the outbound frame budget and the
-				// coordinator calls throw on invariants: both must fail the turn
-				// visibly, not surface as an unhandled rejection.
-				const input = turn.inputFor({
+				syncInput = turn.inputFor({
 					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text, sysPromptUpdate: sysPlan.ship === "update" }) + stageImageNote(syncImages),
 					images: syncImages,
 				});
-				turn.bound(key);
-				turn.dispatching();
-				handle = await deps.driver.run({
-					cwd,
-					model: agyModel,
-					effort,
-					mode: config.mode,
-					skipPermissions: config.skipPermissions,
-					timeoutMin: config.turnTimeoutMin,
-					inactivityMin: config.inactivityTimeoutMin,
-					conversationId: turn.boundConversationId,
-					prompt: input.prompt,
-					images: input.images,
-					agent: config.agent,
-					contextBlock: input.contextBlock,
-					onSessionBound: ({ sessionId }) => {
-						turn.adoptBinding(sessionId);
-						if (!rotationGuardArmed()) {
-							const rec = turn.record();
-							if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId, ...sysRecordFields(false) });
-						}
-					},
-					onSessionLoadFailed: () => {
-						// session/load died: re-plan as a rebuild and ship the whole
-						// history to a fresh conversation; the gate re-opens there.
-						// The swap prompt is a fresh block into a NEW conversation:
-						// re-plan so the settle claims that decision. Keeping the
-						// bound plan would land the dead binding's update claim on
-						// the new conversation (inflated update count, or a capped
-						// plan pinning the new conversation to the old hash).
-						sysPlan = planSystemPrompt({
-							enabled: Boolean(config.systemPrompt),
-							engineIsAcp: true,
-							current: sysWithAppend(syncSys),
-							bound: false,
-							storedHash: undefined,
-							storedUpdates: undefined,
-							plain: true,
-						});
-						const fresh = turn.loadFailed({
-							prompt:
-								buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text }) +
-								stageImageNote(syncImages),
-							images: syncImages,
-						});
-						// Re-arm the settle: loadFailed invalidated and re-planned
-						// (phase syncing), and the swap prompt below is the turn's
-						// real dispatch — without this the settle finds a
-						// non-settleable coordinator and forces a second rebuild.
-						turn.bound(key);
-						turn.dispatching();
-						return { prompt: fresh.prompt, contextBlock: fresh.contextBlock, images: fresh.images };
-					},
-					signal: options?.signal,
-				});
-				handoffRuntime?.mode.set(key, "sync");
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
-				deps.log?.("turn-error", { reason: "dispatch-failed", error: msg }, "error");
-				finalize(stream, blocks, "error", err instanceof OutboundFrameBudgetError ? msg : isAuthErrorMessage(msg) ? authErrorMessage() : `agy failed to start: ${msg}`);
-				return;
+				if (err instanceof OutboundFrameBudgetError && wantDigest && turn.plan.history.length > 0) {
+					turn.markDigestFallback();
+					syncBudgetFallbackSync = turn.record().sync;
+					syncBudgetFresh = turn.freshConversation;
+					syncTurn = undefined;
+					deps.log?.("sync-budget-fallback", { key, reason: turn.plan.reason, error: msg }, "warn");
+				} else {
+					deps.log?.("turn-error", { reason: "dispatch-failed", error: msg }, "error");
+					finalize(stream, blocks, "error", err instanceof OutboundFrameBudgetError ? msg : isAuthErrorMessage(msg) ? authErrorMessage() : `agy failed to start: ${msg}`);
+					return;
+				}
+			}
+			if (syncInput) {
+				try {
+					turn.bound(key);
+					turn.dispatching();
+					handle = await deps.driver.run({
+						cwd,
+						model: agyModel,
+						effort,
+						mode: config.mode,
+						skipPermissions: config.skipPermissions,
+						timeoutMin: config.turnTimeoutMin,
+						inactivityMin: config.inactivityTimeoutMin,
+						conversationId: turn.boundConversationId,
+						prompt: syncInput.prompt,
+						images: syncInput.images,
+						agent: config.agent,
+						contextBlock: syncInput.contextBlock,
+						onSessionBound: ({ sessionId }) => {
+							turn.adoptBinding(sessionId);
+							if (!rotationGuardArmed()) {
+								const rec = turn.record();
+								if (rec.conversationId) store.set(key, { ...rec, conversationId: rec.conversationId, ...sysRecordFields(false) });
+							}
+						},
+						onSessionLoadFailed: () => {
+							// session/load died: re-plan as a rebuild and ship the whole
+							// history to a fresh conversation; the gate re-opens there.
+							// The swap prompt is a fresh block into a NEW conversation:
+							// re-plan so the settle claims that decision. Keeping the
+							// bound plan would land the dead binding's update claim on
+							// the new conversation (inflated update count, or a capped
+							// plan pinning the new conversation to the old hash).
+							sysPlan = planSystemPrompt({
+								enabled: Boolean(config.systemPrompt),
+								engineIsAcp: true,
+								current: sysWithAppend(syncSys),
+								bound: false,
+								storedHash: undefined,
+								storedUpdates: undefined,
+								plain: true,
+							});
+							try {
+								const fresh = turn.loadFailed({
+									prompt:
+										buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text }) +
+										stageImageNote(syncImages),
+									images: syncImages,
+								});
+								// Re-arm the settle: loadFailed invalidated and re-planned
+								// (phase syncing), and the swap prompt below is the turn's
+								// real dispatch — without this the settle finds a
+								// non-settleable coordinator and forces a second rebuild.
+								turn.bound(key);
+								turn.dispatching();
+								return { prompt: fresh.prompt, contextBlock: fresh.contextBlock, images: fresh.images };
+							} catch (err) {
+								if (!(err instanceof OutboundFrameBudgetError) || !wantDigest) throw err;
+								const swap = buildFreshDigestSwap(syncImages);
+								if (!swap) throw err;
+								turn.markDigestFallback();
+								deps.log?.("sync-budget-fallback", { key, reason: "session-load-failed", error: err.message }, "warn");
+								const packedSwap = packPromptFrame(
+									{ prompt: swap.prompt, images: toFrameImages(syncImages, "request"), contextBlock: swap.contextBlock },
+									{ canReadFiles },
+								);
+								turn.bound(key);
+								turn.dispatching();
+								return {
+									prompt: packedSwap.prompt,
+									...(packedSwap.images.length ? { images: packedSwap.images } : {}),
+									...(packedSwap.contextBlock ? { contextBlock: packedSwap.contextBlock } : {}),
+								};
+							}
+						},
+						signal: options?.signal,
+					});
+					handoffRuntime?.mode.set(key, "sync");
+				} catch (err) {
+					const msg = err instanceof Error ? err.message : String(err);
+					deps.log?.("turn-error", { reason: "dispatch-failed", error: msg }, "error");
+					finalize(stream, blocks, "error", err instanceof OutboundFrameBudgetError ? msg : isAuthErrorMessage(msg) ? authErrorMessage() : `agy failed to start: ${msg}`);
+					return;
+				}
 			}
 		}
 		const promptBytes = Buffer.byteLength(deliveredPrompt, "utf8");
 		// A truncated run ships alone: the digest budget is spent, and a
 		// marker-only digest beside a sliced prompt is noise that also breaks
 		// agy's server-side prompt cache.
-		const wantDigest = (config.digest || compactionHandoff || compactionResume) && !runTruncated;
+		const digestBound = !syncBudgetFresh && Boolean(existing?.conversationId);
 		const maxChars = digestMaxCharsForEngine(engine, promptBytes, config.acp.digestMaxChars);
 		// A late delivery into a conversation agy already holds stays digest-less
 		// (the digest would re-send context agy has); into a fresh conversation
@@ -2648,9 +2707,9 @@ async function runTurnDriver(
 		const digestRes =
 			!syncTurn &&
 			wantDigest && maxChars !== null && !digestSkipsLate && !resume
-				? buildContextDigestResult(context.messages, watermark, {
-						bound: Boolean(existing?.conversationId),
-						seenSummaryId: existing?.digestSummaryId,
+				? buildContextDigestResult(context.messages, syncBudgetFresh ? 0 : watermark, {
+						bound: digestBound,
+						seenSummaryId: syncBudgetFresh ? undefined : existing?.digestSummaryId,
 						maxChars,
 						end: run.runStart,
 						includeLast: compactionResume,
@@ -2725,9 +2784,9 @@ async function runTurnDriver(
 				enabled: Boolean(config.systemPrompt),
 				engineIsAcp: deps.engine === "acp",
 				current: sysWithAppend(rawSysPrompt),
-				bound: Boolean(existing?.conversationId),
-				storedHash: existing?.systemPromptHash,
-				storedUpdates: existing?.systemPromptUpdates,
+				bound: digestBound,
+				storedHash: syncBudgetFresh ? undefined : existing?.systemPromptHash,
+				storedUpdates: syncBudgetFresh ? undefined : existing?.systemPromptUpdates,
 				// Late strands, resume seeds and compaction tails are synthetic
 				// prompts: the update waits for the next plain user turn.
 				plain: !resume && !compactionResume && late.length === 0,
@@ -2784,33 +2843,10 @@ async function runTurnDriver(
 		// This variant is built as-if-fresh; the driver swaps it in only when
 		// the load actually fails. stream-json cannot detect that drop, so it
 		// is ACP-only.
-		const requestConversation = redeliveryConversation ?? existing?.conversationId ?? null;
+		const requestConversation = syncBudgetFresh ? null : (redeliveryConversation ?? existing?.conversationId ?? null);
 		const acpFallback =
 			!syncTurn && engine === "acp" && requestConversation && !resume && late.length === 0
-				? (() => {
-						const fbSys = config.systemPrompt
-							? getCurrentSystemPrompt(context.messages) || undefined
-							: undefined;
-						const freshDigest = wantDigest
-							? buildContextDigestResult(context.messages, 0, {
-									bound: false,
-									maxChars: config.acp.digestMaxChars,
-									end: run.runStart,
-									includeLast: compactionResume,
-								})
-							: null;
-						// Both features off: the variant would equal the plain prompt.
-						if (!fbSys && !freshDigest?.text) return undefined;
-						return {
-							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text }) + stageImageNote(runImages),
-							contextBlock: freshDigest?.text
-								? {
-										uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
-										text: `${DIGEST_PREAMBLE}\n\n${freshDigest.text}`,
-									}
-								: undefined,
-						};
-					})()
+				? buildFreshDigestSwap(runImages)
 				: undefined;
 		// Late delivery keeps the context-free framing only when agy already
 		// holds the conversation; a fresh conversation gets the full composition
@@ -3292,10 +3328,10 @@ async function runTurnDriver(
 					digestBoundary: nextBoundary,
 					digestSummaryId: settleSummaryId,
 					...sysRecordFields(true),
-					// The churn latch must survive digest turns (store.set
+					// The churn / budget latch must survive digest turns (store.set
 					// replaces the record), or the gate re-opens next turn and
 					// the session alternates rebuild/digest forever.
-					...(existing?.sync?.digestFallback ? { sync: existing.sync } : {}),
+					...(syncBudgetFallbackSync ? { sync: syncBudgetFallbackSync } : existing?.sync?.digestFallback ? { sync: existing.sync } : {}),
 				});
 				deps.pendingCompactionHandoff?.delete(key);
 				if (stagedAgentName) stagedAgentByConversation.set(outcome.conversationId, stagedAgentName);

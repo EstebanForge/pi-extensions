@@ -53,7 +53,12 @@ import {
 import { handoffToast } from "../src/handoff-toast.js";
 import { hasAntigravityAuthMetadata } from "../src/auth-state.js";
 import { collectNativeFileOps } from "../src/native-fileops.js";
-import { preemptParkedTurnForCompaction, preemptParkedTurnOnAgentEnd } from "../src/compaction-preempt.js";
+import {
+	FAIL_REASON_AGENT_END,
+	isRoutinePreemptError,
+	preemptParkedTurnForCompaction,
+	preemptParkedTurnOnAgentEnd,
+} from "../src/compaction-preempt.js";
 import { PollRunFolder, type PollRunData } from "../src/poll-fold.js";
 import {
 	createShadowTool,
@@ -561,7 +566,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// Error text can embed the child's stderr tail; cap it in line with
 			// the ACP driver's 200-char stderr slices.
 			{ status: outcome.status, error: outcome.error?.slice(0, 500), aborted: outcome.aborted },
-			outcome.status === "OK" ? "info" : "warn",
+			outcome.status === "OK" || isRoutinePreemptError(outcome.error) ? "info" : "warn",
 		);
 		roundTrips.failAll(FAIL_REASON_TURN_END);
 		// Closes a poll run that no display event flushed.
@@ -1132,7 +1137,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const detail = (d as { msg?: string } | undefined)?.msg ?? "";
 			const routineAbort =
 				s === "call-tool-fail" &&
-				(detail.includes(FAIL_REASON_TURN_END) || detail.includes(FAIL_REASON_SHUTDOWN));
+				(detail.includes(FAIL_REASON_TURN_END) ||
+					detail.includes(FAIL_REASON_SHUTDOWN) ||
+					detail.includes(FAIL_REASON_AGENT_END));
 			const level = !failures.has(s)
 				? s === "call-tool" || s === "call-tool-ok"
 					? "info"
