@@ -149,7 +149,7 @@ function assistantMsg(
 	};
 }
 
-test("shows cache placeholder before any exact cacheRead arrives, records turn-usage, and persists across turns", async () => {
+test("shows cache placeholder before any exact cacheRead arrives, records turn-usage per run", async () => {
 	const h = await createHarness();
 	try {
 		await h.emit("agent_start");
@@ -170,22 +170,17 @@ test("shows cache placeholder before any exact cacheRead arrives, records turn-u
 		await h.emit("agent_end");
 		assert.equal(h.statuses[h.statuses.length - 1], undefined, "agent_end should clear status");
 
-		// Turn 2 streams with 0s (exactUsageSeen disables synthetic estimates): footer must retain Turn 1's 90% cache.
+		// Turn 2 streams with 0s (exactUsageSeen disables synthetic estimates): the
+		// per-run accumulator was cleared at agent_end, so the footer starts from 'cache —' again.
 		h.statuses.length = 0;
 		await h.emit("agent_start");
 		await h.emit("message_update", assistantMsg(2001, { input: 0, output: 0, cacheRead: 0 }, { stopReason: "toolUse" }));
 		assert.equal(h.statuses.length, 1);
-		assert.match(h.statuses[0] ?? "", /cache 90%/);
+		assert.match(h.statuses[0] ?? "", /cache —/);
 
-		// Turn 2 finishes with 330532 cacheRead -> cumulative (62607 + 330532) / (6647 + 14847 + 62607 + 330532) = 95%.
+		// Turn 2 finishes: exact 330532 / (14847 + 330532) = 95.7% -> 96% within this run.
 		await h.emit("message_end", assistantMsg(2002, { input: 14847, output: 2641, cacheRead: 330532 }, { stopReason: "stop" }));
 		await h.emit("agent_end");
-
-		h.statuses.length = 0;
-		await h.emit("agent_start");
-		await h.emit("message_update", assistantMsg(3001, { input: 0, output: 0, cacheRead: 0 }, { stopReason: "toolUse" }));
-		assert.equal(h.statuses.length, 1);
-		assert.match(h.statuses[0] ?? "", /cache 95%/);
 
 		// Verify turn-usage logs captured accurate per-turn cachePct (90% for Turn 1, 96% for Turn 2).
 		const logs = await h.readTurnUsageLogs();
@@ -217,40 +212,29 @@ test("queued warm follow-up in the same agent run does not erase an earlier comp
 	}
 });
 
-test("resets session usage accumulator on session_compact, session_start, and session_shutdown", async () => {
+test("resets the accumulator per agent run; session events leave the run alone", async () => {
 	const h = await createHarness();
 	try {
 		await h.emit("agent_start");
 		await h.emit("message_end", assistantMsg(1001, { input: 5000, output: 500, cacheRead: 95000 }));
+		// Compaction and session reload mid-run do not reset the run's totals.
+		await h.emit("session_compact");
+		await h.emit("session_start", { reason: "new" });
+		await h.emit("message_end", assistantMsg(1002, { input: 1000, output: 100, cacheRead: 9000 }));
 		await h.emit("agent_end");
 
-		// Compaction rotates the ACP conversation, so previous cache stats reset.
-		await h.emit("session_compact");
+		// agent_end cleared the map: the next run starts from zero again.
 		h.statuses.length = 0;
 		await h.emit("agent_start");
 		await h.emit("message_update", assistantMsg(2001, { input: 1000, output: 20, cacheRead: 0 }));
 		assert.match(h.statuses[0] ?? "", /cache —/);
-
-		// Populate again, then verify session_start resets.
-		await h.emit("message_end", assistantMsg(2002, { input: 1000, output: 100, cacheRead: 9000 }));
-		await h.emit("agent_end");
-		await h.emit("session_start", { reason: "new" });
-		h.statuses.length = 0;
-		await h.emit("agent_start");
-		await h.emit("message_update", assistantMsg(3001, { input: 1000, output: 20, cacheRead: 0 }));
-		assert.match(h.statuses[0] ?? "", /cache —/);
-
-		// Populate again, then verify session_shutdown resets (and doesn't double-log after agent_end).
-		await h.emit("message_end", assistantMsg(3002, { input: 1000, output: 100, cacheRead: 9000 }));
 		await h.emit("agent_end");
 		await h.emit("session_shutdown");
-		h.statuses.length = 0;
-		await h.emit("agent_start");
-		await h.emit("message_update", assistantMsg(4001, { input: 1000, output: 20, cacheRead: 0 }));
-		assert.match(h.statuses[0] ?? "", /cache —/);
 
 		const logs = await h.readTurnUsageLogs();
-		assert.equal(logs.length, 3, "session_shutdown after agent_end must not double-log turn-usage");
+		assert.equal(logs.length, 2, "session events must not double-log turn-usage");
+		assert.deepEqual(logs[0], { calls: 2, input: 6000, output: 600, cacheRead: 104000, cachePct: 95 });
+		assert.deepEqual(logs[1], { calls: 1, input: 1000, output: 20, cacheRead: 0, cachePct: 0 });
 	} finally {
 		await h.cleanup();
 	}

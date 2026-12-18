@@ -575,14 +575,14 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			log: (msg, data, level) => fileLog.log(msg, data, level ?? "info"),
 		});
 	});
-	// Pi's normal footer receives the incremental usage above. Mark the
-	// numbers as estimates in the status area too; ACP currently drops the
-	// SDK's exact usage metadata before it reaches the client.
+	// Pi's normal footer receives the incremental usage above. Mirror it in
+	// the status area: exact PromptResponse.usage (with cacheRead) arrives
+	// only at message_end, mid-turn updates carry synthetic estimates.
 	if (engine === "acp") {
 		type AcpUsageCounts = Pick<Usage, "input" | "output" | "cacheRead">;
 		type UsagePhase = "update" | "end";
 		let lastUsageStatus = "";
-		// Per-session usage accumulator. Replace-per-message, never sum-per-event:
+		// Per-run usage accumulator (agent_end clears). Replace-per-message, never sum-per-event:
 		// message_update refires with growing totals while an assistant message
 		// streams, so adding on every event would double-count. Exact
 		// PromptResponse.usage (with cachedReadTokens -> cacheRead) only arrives
@@ -602,11 +602,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				cacheRead += u.cacheRead;
 			}
 			return { input, output, cacheRead, calls: usageByMessage.size };
-		};
-		const resetSessionUsage = () => {
-			usageByMessage.clear();
-			pendingMidTurnTimestamps.clear();
-			usageTurnStart = { calls: 0, input: 0, output: 0, cacheRead: 0 };
 		};
 		const recordAssistantUsage = (
 			message: AssistantMessage,
@@ -647,7 +642,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		};
 		pi.on("agent_start", () => {
 			pendingMidTurnTimestamps.clear();
-			usageTurnStart = usageSums();
+			usageTurnStart = { calls: 0, input: 0, output: 0, cacheRead: 0 };
 		});
 		pi.on("message_update", (event, ctx) => {
 			if (event.message.role === "assistant") recordAssistantUsage(event.message, ctx, "update");
@@ -666,23 +661,20 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			if (turn.calls > 0) {
 				const base = turn.input + turn.cacheRead;
 				fileLog.log("turn-usage", { ...turn, cachePct: base > 0 ? Math.round((turn.cacheRead / base) * 100) : 0 });
-				usageTurnStart = sums;
 			}
 			lastUsageStatus = "";
 			if (ctx.hasUI) ctx.ui.setStatus("agy-usage", undefined);
 		};
 		pi.on("agent_end", (event, ctx) => {
 			clearUsageStatus(event, ctx);
+			usageByMessage.clear();
 			pendingMidTurnTimestamps.clear();
 			pendingNativeTools = 0;
 			closePollRun();
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
 		});
-		pi.on("session_start", () => resetSessionUsage());
-		pi.on("session_compact", () => resetSessionUsage());
 		pi.on("session_shutdown", (event, ctx) => {
 			clearUsageStatus(event, ctx);
-			resetSessionUsage();
 			pendingNativeTools = 0;
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
 		});
