@@ -19,6 +19,7 @@
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
@@ -578,11 +579,18 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// numbers as estimates in the status area too; ACP currently drops the
 	// SDK's exact usage metadata before it reaches the client.
 	if (engine === "acp") {
+		type AcpUsageCounts = Pick<Usage, "input" | "output" | "cacheRead">;
+		type UsagePhase = "update" | "end";
 		let lastUsageStatus = "";
 		// Per-session usage accumulator. Replace-per-message, never sum-per-event:
 		// message_update refires with growing totals while an assistant message
-		// streams, so adding on every event would double-count.
-		const usageByMessage = new Map<number, { input: number; output: number; cacheRead: number }>();
+		// streams, so adding on every event would double-count. Exact
+		// PromptResponse.usage (with cachedReadTokens -> cacheRead) only arrives
+		// at message_end, where a completed prompt supersedes any synthetic/empty
+		// mid-turn toolUse entries from the same prompt without touching earlier
+		// completed prompts in the same agent run.
+		const usageByMessage = new Map<number, AcpUsageCounts>();
+		const pendingMidTurnTimestamps = new Set<number>();
 		let usageTurnStart = { calls: 0, input: 0, output: 0, cacheRead: 0 };
 		const usageSums = () => {
 			let input = 0;
@@ -595,23 +603,57 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			}
 			return { input, output, cacheRead, calls: usageByMessage.size };
 		};
-		pi.on("agent_start", () => {
-			usageTurnStart = usageSums();
-		});
-		pi.on("message_update", (event, ctx) => {
-			if (!ctx.hasUI || event.message.role !== "assistant" || event.message.provider !== "antigravity" || loadConfig().acp.usageEstimate === "off") return;
-			const { input, output, cacheRead } = event.message.usage;
+		const resetSessionUsage = () => {
+			usageByMessage.clear();
+			pendingMidTurnTimestamps.clear();
+			usageTurnStart = { calls: 0, input: 0, output: 0, cacheRead: 0 };
+		};
+		const recordAssistantUsage = (
+			message: AssistantMessage,
+			ctx: { hasUI: boolean; ui: ExtensionUIContext },
+			phase: UsagePhase,
+		) => {
+			if (!ctx.hasUI || message.provider !== "antigravity" || loadConfig().acp.usageEstimate === "off") return;
+			const { input, output, cacheRead } = message.usage;
+			const ts = message.timestamp;
+			const isCompletedPrompt = phase === "end" && message.stopReason !== "toolUse";
+			if (isCompletedPrompt) {
+				if (cacheRead > 0) {
+					// Exact PromptResponse.usage covers the entire ACP prompt; drop any
+					// earlier synthetic/empty mid-turn toolUse entries from this prompt
+					// so they don't dilute cachePct or double-count calls.
+					for (const prevTs of pendingMidTurnTimestamps) {
+						if (prevTs !== ts && (usageByMessage.get(prevTs)?.cacheRead ?? 0) === 0) {
+							usageByMessage.delete(prevTs);
+						}
+					}
+				}
+				// End of this prompt: never let a later queued prompt erase this one.
+				pendingMidTurnTimestamps.clear();
+			} else {
+				pendingMidTurnTimestamps.add(ts);
+			}
 			// AssistantMessage carries no id; the request-start timestamp is the
 			// per-inference key and is stable across streaming updates.
-			usageByMessage.set(event.message.timestamp, { input, output, cacheRead });
+			usageByMessage.set(ts, { input, output, cacheRead });
 			const sums = usageSums();
 			const cacheBase = sums.input + sums.cacheRead;
-			const cachePct = cacheBase > 0 ? Math.round((sums.cacheRead / cacheBase) * 100) : 0;
-			const status = ctx.ui.theme.fg("dim", `ACP ≈ ${input} in / ${output} out · cache ${cachePct}% · ${sums.calls} calls`);
+			const cacheLabel = sums.cacheRead > 0 && cacheBase > 0 ? `${Math.round((sums.cacheRead / cacheBase) * 100)}%` : "—";
+			const status = ctx.ui.theme.fg("dim", `ACP ≈ ${input} in / ${output} out · cache ${cacheLabel} · ${sums.calls} calls`);
 			if (status !== lastUsageStatus) {
 				lastUsageStatus = status;
 				ctx.ui.setStatus("agy-usage", status);
 			}
+		};
+		pi.on("agent_start", () => {
+			pendingMidTurnTimestamps.clear();
+			usageTurnStart = usageSums();
+		});
+		pi.on("message_update", (event, ctx) => {
+			if (event.message.role === "assistant") recordAssistantUsage(event.message, ctx, "update");
+		});
+		pi.on("message_end", (event, ctx) => {
+			if (event.message.role === "assistant") recordAssistantUsage(event.message, ctx, "end");
 		});
 		const clearUsageStatus = (_event: unknown, ctx: { hasUI: boolean; ui: ExtensionUIContext }) => {
 			const sums = usageSums();
@@ -624,19 +666,23 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			if (turn.calls > 0) {
 				const base = turn.input + turn.cacheRead;
 				fileLog.log("turn-usage", { ...turn, cachePct: base > 0 ? Math.round((turn.cacheRead / base) * 100) : 0 });
+				usageTurnStart = sums;
 			}
 			lastUsageStatus = "";
 			if (ctx.hasUI) ctx.ui.setStatus("agy-usage", undefined);
 		};
 		pi.on("agent_end", (event, ctx) => {
 			clearUsageStatus(event, ctx);
-			usageByMessage.clear();
+			pendingMidTurnTimestamps.clear();
 			pendingNativeTools = 0;
 			closePollRun();
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
 		});
+		pi.on("session_start", () => resetSessionUsage());
+		pi.on("session_compact", () => resetSessionUsage());
 		pi.on("session_shutdown", (event, ctx) => {
 			clearUsageStatus(event, ctx);
+			resetSessionUsage();
 			pendingNativeTools = 0;
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
 		});
