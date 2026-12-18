@@ -1,7 +1,7 @@
 /** Warn-to-toast text classifier (pure): maps a driver/bridge warn event to
  *  the toast copy shown in the pi UI, or null when the UI must stay silent.
  *  Both drivers feed it: the ACP driver logs bare "stall"/"timeout", the
- *  stream-json driver logs suffixed "stall:<ms>"/"timeout:<ms>" — both spellings
+ *  stream-json driver logs suffixed "stall:<turnId>"/"timeout:<turnId>" — both spellings
  *  must reach the friendly copy (the bare names previously fell to the generic
  *  branch, issue #67). Null events are surfaced elsewhere already: aborts (pi
  *  shows "Operation aborted"), connection exits and turn-end (the turn's own

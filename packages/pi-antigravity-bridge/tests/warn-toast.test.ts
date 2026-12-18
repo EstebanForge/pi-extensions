@@ -4,19 +4,21 @@ import { warnToastText } from "../src/warn-toast.js";
 
 // The warn-to-toast wrapper must classify BOTH drivers' event names: the ACP
 // driver logs bare "stall"/"timeout" (src/acp/driver.ts) while the stream-json
-// driver logs suffixed "stall:<ms>"/"timeout:<ms>" (src/driver.ts). The bare
+// driver logs suffixed "stall:<turnId>"/"timeout:<turnId>" (src/driver.ts). The bare
 // names fell to the generic branch and shipped raw toasts (issue #67). The
 // silent set lists events whose failure the pi UI already surfaces another
 // way; warnToastText returns null for them.
 
 test("stall: bare ACP name and suffixed stream-json name share the friendly copy", () => {
-	assert.equal(warnToastText("stall", { idleMs: 300000 }), "Antigravity stalled with no output; the turn was stopped");
-	assert.equal(warnToastText("stall:300000"), "Antigravity stalled with no output; the turn was stopped");
+	assert.equal(warnToastText("stall"), "Antigravity stalled with no output; the turn was stopped");
+	assert.equal(warnToastText("stall:t1"), "Antigravity stalled with no output; the turn was stopped");
+	// Loose prefix matching would swallow unrelated warn names.
+	assert.equal(warnToastText("stalled-x"), "Antigravity warning: stalled-x");
 });
 
 test("timeout: bare ACP name and suffixed stream-json name share the friendly copy", () => {
-	assert.equal(warnToastText("timeout", { min: 10 }), "Antigravity turn timed out");
-	assert.equal(warnToastText("timeout:600000"), "Antigravity turn timed out");
+	assert.equal(warnToastText("timeout"), "Antigravity turn timed out");
+	assert.equal(warnToastText("timeout:t1"), "Antigravity turn timed out");
 });
 
 test("timeout-shaped names that are neither stall nor timeout stay generic", () => {
