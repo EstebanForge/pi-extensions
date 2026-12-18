@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- `FALLBACK_MODELS` (the offline picker used when `agy models` fails at load) now mirrors the agy 1.6.0 catalog: adds `gemini-4-neon`, `gemini-4-carbon`, `gemini-helium` (effort tiers as offered; carbon has no xhigh), the fixed-slug Orchestrator pair, and `claude-opus-5-5`; drops the retired `gemini-3.8-flash` / `gemini-3.1-pro` bases; `gemini-4-hydrogen` gains its xhigh tier and keeps the first slot as the offline default. [src/models.ts](src/models.ts).
+
 ## [1.23.7] - 2026-12-18
 
 ### Fixed
