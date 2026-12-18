@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { test } from "vitest";
+import { warnToastText } from "../src/warn-toast.js";
+
+// The warn-to-toast wrapper must classify BOTH drivers' event names: the ACP
+// driver logs bare "stall"/"timeout" (src/acp/driver.ts) while the stream-json
+// driver logs suffixed "stall:<ms>"/"timeout:<ms>" (src/driver.ts). The bare
+// names fell to the generic branch and shipped raw toasts (issue #67). The
+// silent set lists events whose failure the pi UI already surfaces another
+// way; warnToastText returns null for them.
+
+test("stall: bare ACP name and suffixed stream-json name share the friendly copy", () => {
+	assert.equal(warnToastText("stall", { idleMs: 300000 }), "Antigravity stalled with no output; the turn was stopped");
+	assert.equal(warnToastText("stall:300000"), "Antigravity stalled with no output; the turn was stopped");
+});
+
+test("timeout: bare ACP name and suffixed stream-json name share the friendly copy", () => {
+	assert.equal(warnToastText("timeout", { min: 10 }), "Antigravity turn timed out");
+	assert.equal(warnToastText("timeout:600000"), "Antigravity turn timed out");
+});
+
+test("timeout-shaped names that are neither stall nor timeout stay generic", () => {
+	assert.equal(warnToastText("session-op-timeout", { method: "session/prompt" }), "Antigravity warning: session-op-timeout");
+});
+
+test("exit: nonzero exits toast, clean exit stays generic", () => {
+	assert.equal(warnToastText("exit:1"), "Antigravity process exited unexpectedly");
+	assert.equal(warnToastText("exit:0"), "Antigravity warning: exit:0");
+});
+
+test("silent set: aborts, connection exits and turn-end are surfaced elsewhere", () => {
+	assert.equal(warnToastText("abort:manual"), null);
+	assert.equal(warnToastText("abort:stall"), null);
+	assert.equal(warnToastText("connection-exited", { code: 1 }), null);
+	// onTurnEnd logs warn for every failed turn, but the turn already
+	// finalizes with an error block in pi; the toast duplicated it (issue #67).
+	assert.equal(warnToastText("turn-end", { status: "ERROR", error: "ACP stalled" }), null);
+});
+
+test("turn-error keeps its reason copy", () => {
+	assert.equal(warnToastText("turn-error", { reason: "dispatch-failed" }), "Antigravity turn issue: dispatch-failed");
+	assert.equal(warnToastText("turn-error"), "Antigravity turn issue: unknown");
+});
+
+test("round-trip-fail names the bridge tool and reason", () => {
+	assert.equal(warnToastText("round-trip-fail", { name: "bash", reason: "escalation expired" }), "Bridge tool call failed: bash (escalation expired)");
+	assert.equal(warnToastText("round-trip-fail"), "Bridge tool call failed: tool (unknown)");
+});
+
+test("unknown events keep the generic shape", () => {
+	assert.equal(warnToastText("auth-required"), "Antigravity warning: auth-required");
+});

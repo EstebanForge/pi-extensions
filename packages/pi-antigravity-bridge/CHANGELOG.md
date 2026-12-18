@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- ACP driver stall/timeout warns now reach their friendly toasts ("Antigravity stalled with no output; the turn was stopped" / "Antigravity turn timed out") instead of the raw "Antigravity warning: stall" generic: the ACP driver logs bare `stall` / `timeout` event names while the warn-to-toast wrapper matched only the stream-json suffixed forms (`stall:<ms>` / `timeout:<ms>`) (issue #67, reported by @atztao). `turn-end` joins the silent set next to `abort:` / `connection-exited`: every failed turn already finalizes with an error block in pi, so the extra "Antigravity warning: turn-end" toast was duplicate noise. Classification moved into the pure `warnToastText()` (both drivers' event-name contract pinned by tests). [src/warn-toast.ts](src/warn-toast.ts), [extensions/index.ts](extensions/index.ts), [tests/warn-toast.test.ts](tests/warn-toast.test.ts).
+
 ## [1.23.6] - 2026-12-17
 
 ### Fixed
