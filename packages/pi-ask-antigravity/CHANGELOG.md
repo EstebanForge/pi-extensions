@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - **The AskAntigravity default model is now `gemini-helium` (was `gemini-4-hydrogen`).** Google's helium line replaces hydrogen as the current fast all-rounder; the stable slug is `gemini-helium` (no `-4-`), hydrogen stays in the agy catalog and remains valid by exact id. The `/agy` picker values, config dialog description, and the tool's `model` param description follow the new line. [extensions/index.ts](extensions/index.ts), [README.md](README.md).
+- The `@estebanforge/pi-ask-shared` floor moves to `^0.1.7`: the `model` param description examples the `xhigh` tier suffix (`gemini-helium-xhigh`), and the tier-suffix grammar that parses it landed in shared 0.1.7 — on the `^0.1.6` floor a stale lockfile would pass the whole slug unsplit. Shared 0.1.7 is already on npm, so no publish ordering applies. [package.json](package.json).
 
 ## [1.3.8] - 2026-12-10
 
