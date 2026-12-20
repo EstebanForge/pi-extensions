@@ -29,10 +29,17 @@ import {
 import { logsDir } from "./config.js";
 import { unregisterBridgeServer } from "./mcp-registration.js";
 import { startMcpServer, type McpBridgeDeps, type McpServerHandle, type McpStartResult } from "./mcp-server.js";
-import { SessionStore } from "./sessions.js";
+import { SessionStore, type AgySession } from "./sessions.js";
 
 const REALM_KEY = Symbol.for("pi-antigravity-bridge.runtime");
 const REALM_BRAND = Symbol.for("pi-antigravity-bridge.realm.brand");
+const PENDING_FORK_TTL_MS = 30_000;
+
+interface PendingForkEntry {
+	record: AgySession;
+	entryCount: number;
+	createdAt: number;
+}
 
 /** The approval hook script of this realm (one per process, realmToken embedded). */
 export function approvalHookScriptPath(): string {
@@ -91,6 +98,17 @@ export interface BridgeRealm {
 	readonly store: SessionStore;
 	readonly streamSimple: BridgeStreamSimple;
 	join(port: SessionPort): RealmSession;
+	/** Stash a native ACP `session/fork` binding across Pi's reload for tip `/clone`. */
+	stashFork(previousSessionFile: string, entryCount: number, record: AgySession): void;
+	/** Consume a stashed fork binding once when `entryCount` matches and the TTL holds. */
+	consumeFork(
+		previousSessionFile: string,
+		entryCount: number,
+	): { record?: AgySession; miss?: "expired" | "entry-count-mismatch" };
+	/** Drop any stashed fork for one session file (e.g. a non-tip `/fork`). */
+	clearForkFor(previousSessionFile: string): void;
+	/** Drop all stashed forks (e.g. any non-`fork` `session_start`). */
+	clearForks(): void;
 }
 
 interface Member {
@@ -109,6 +127,7 @@ class Realm implements BridgeRealm {
 	#store: SessionStore | undefined;
 	readonly #members = new Set<Member>();
 	readonly #claims = new WeakMap<AbortSignal, Member>();
+	readonly #pendingForks = new Map<string, PendingForkEntry>();
 	#starting: Promise<McpStartResult> | null = null;
 	#server: McpServerHandle | null = null;
 	#closing: Promise<void> = Promise.resolve();
@@ -143,7 +162,32 @@ class Realm implements BridgeRealm {
 		};
 	}
 
+	stashFork(previousSessionFile: string, entryCount: number, record: AgySession): void {
+		this.#pendingForks.set(previousSessionFile, { record, entryCount, createdAt: Date.now() });
+	}
+
+	consumeFork(
+		previousSessionFile: string,
+		entryCount: number,
+	): { record?: AgySession; miss?: "expired" | "entry-count-mismatch" } {
+		const entry = this.#pendingForks.get(previousSessionFile);
+		if (!entry) return {};
+		this.#pendingForks.delete(previousSessionFile);
+		if (Date.now() - entry.createdAt > PENDING_FORK_TTL_MS) return { miss: "expired" };
+		if (entry.entryCount !== entryCount) return { miss: "entry-count-mismatch" };
+		return { record: entry.record };
+	}
+
+	clearForkFor(previousSessionFile: string): void {
+		this.#pendingForks.delete(previousSessionFile);
+	}
+
+	clearForks(): void {
+		this.#pendingForks.clear();
+	}
+
 	async dispose(): Promise<void> {
+		this.#pendingForks.clear();
 		this.#members.clear();
 		await this.#teardown();
 	}

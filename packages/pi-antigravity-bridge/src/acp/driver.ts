@@ -1088,6 +1088,12 @@ export class AcpDriver implements TurnDriver {
 
 	// --- TurnDriver surface ----------------------------------------------------
 
+	/** Fork a held session on the live connection without spawning one. */
+	async fork(sessionId: string, timeoutMs = 5_000): Promise<string | undefined> {
+		if (this.#active || !this.#conn?.alive || !this.#conn.holds(sessionId)) return undefined;
+		return await this.#conn.forkSession(sessionId, timeoutMs);
+	}
+
 	async close(reason: "recycle" | "shutdown", cause?: string): Promise<void> {
 		this.#log(`close:${reason}${cause ? `:${cause}` : ""}`);
 		const turn = this.#active;

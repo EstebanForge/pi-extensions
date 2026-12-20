@@ -38,7 +38,7 @@ import {
 	toPiModel,
 	type AgyModelEntry,
 } from "../src/models.js";
-import type { SessionStore } from "../src/sessions.js";
+import { canForkSession, planForkRecord, type SessionStore } from "../src/sessions.js";
 import {
 	APPROVAL_PARK_MS,
 	POLL_TOOL_NAME,
@@ -125,6 +125,7 @@ import {
 	CALL_TOOL_NAME,
 	TOOL_INFO_TOOL_NAME,
 	type McpToolDef,
+	READ_ONLY_ANNOTATIONS,
 	bridgeCallToolDef,
 	bridgeToolInfoDef,
 	bridgeCatalogSplit,
@@ -737,6 +738,32 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// a settled twin re-arm; the settled record prevents any double wake.
 	pi.on("session_start", (event, ctx) => {
 		try {
+			const sm = ctx.sessionManager as {
+				getSessionId?: () => string;
+				getSessionFile?: () => string | undefined;
+				getBranch?: () => unknown[];
+			};
+			if (event.reason !== "fork") {
+				const sessionFile = sm.getSessionFile?.();
+				if (sessionFile) realm.clearForkFor(sessionFile);
+			} else if (event.previousSessionFile) {
+				const entryCount = sm.getBranch ? sm.getBranch().length : ctx.sessionManager.getEntries().length;
+				const { record, miss } = realm.consumeFork(event.previousSessionFile, entryCount);
+				if (record) {
+					const sid = sm.getSessionId?.();
+					const key = sessionKey(sid ? { sessionId: sid } : undefined, ctx.cwd, engine, leanAgent);
+					store.set(key, record);
+					fileLog.log("session-fork-bound", { key, conversationId: record.conversationId, entryCount }, "info");
+				} else if (miss) {
+					fileLog.log("session-fork-miss", { reason: miss, entryCount }, "warn");
+				}
+			}
+		} catch (err) {
+			fileLog.log("session-fork-bind-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
+		}
+	});
+	pi.on("session_start", (event, ctx) => {
+		try {
 			const records: Array<{ customType: string; data: unknown }> = [];
 			for (const e of ctx.sessionManager.getEntries()) {
 				if ("customType" in e && e.customType === "agy-background-watch") {
@@ -810,6 +837,57 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 	pi.on("session_before_tree", (event) => {
 		realmSession?.claim(event.signal);
+	});
+	pi.on("session_before_fork", async (event, ctx) => {
+		const sm = ctx.sessionManager as {
+			getSessionId?: () => string;
+			getSessionFile?: () => string | undefined;
+			getLeafId?: () => string | null;
+			getBranch?: () => unknown[];
+		};
+		const sessionFile = sm.getSessionFile?.();
+		try {
+			if (engine !== "acp" || !sessionFile || event.position !== "at") {
+				if (sessionFile) realm.clearForkFor(sessionFile);
+				return;
+			}
+			if (sm.getLeafId?.() !== event.entryId) {
+				realm.clearForkFor(sessionFile);
+				return;
+			}
+			const sid = sm.getSessionId?.();
+			const key = sessionKey(sid ? { sessionId: sid } : undefined, ctx.cwd, engine, leanAgent);
+			const parent = store.get(key);
+			const guards = {
+				compactionPending: pendingCompactionHandoff.has(key),
+				roundTripBusy: roundTrips.pendingIds.length > 0,
+			};
+			if (!canForkSession(parent, guards)) {
+				realm.clearForkFor(sessionFile);
+				return;
+			}
+			const forkedId = await acpDriver.fork(parent.conversationId);
+			if (!forkedId) {
+				realm.clearForkFor(sessionFile);
+				return;
+			}
+			// Re-check after the await in case parent state mutated during the RPC.
+			const record = planForkRecord(parent, forkedId, guards);
+			if (!record) {
+				realm.clearForkFor(sessionFile);
+				return;
+			}
+			const entryCount = sm.getBranch ? sm.getBranch().length : ctx.sessionManager.getEntries().length;
+			realm.stashFork(sessionFile, entryCount, record);
+			fileLog.log(
+				"session-fork-stashed",
+				{ key, parentConversationId: parent.conversationId, forkedConversationId: forkedId, entryCount },
+				"info",
+			);
+		} catch (err) {
+			if (sessionFile) realm.clearForkFor(sessionFile);
+			fileLog.log("session-fork-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
+		}
 	});
 	pi.on("session_compact", (_event, ctx) => {
 		try {
@@ -1214,6 +1292,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					name: ACTIVATE_SKILL_TOOL_NAME,
 					description: `Activate a pi Agent Skill by name. Catalog:\n${catalogSummary(skills)}`,
 					inputSchema: activateSkillSchema(skills) as object,
+					annotations: READ_ONLY_ANNOTATIONS,
 				});
 			}
 			// Bridge-local, like activate_skill: answered from the escalation
@@ -1228,6 +1307,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					properties: { callId: { type: "string", description: "callId from the STILL RUNNING answer" } },
 					required: ["callId"],
 				},
+				annotations: READ_ONLY_ANNOTATIONS,
 			});
 			if (extras.size > 0) {
 				// agy acp silently drops large tool declarations over its per-model

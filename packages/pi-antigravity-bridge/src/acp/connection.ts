@@ -352,6 +352,30 @@ export class AcpConnection {
 		this.#heldSessions.delete(sessionId);
 	}
 
+	/** True when this process already created or loaded `sessionId`. */
+	holds(sessionId: string): boolean {
+		return this.#heldSessions.has(sessionId);
+	}
+
+	/** Fork a held session via ACP `session/fork` (returns a fresh id persisted
+	 *  synchronously by agy). Never throws and never alters the selected session. */
+	async forkSession(sessionId: string, timeoutMs = 5_000): Promise<string | undefined> {
+		if (!this.alive || !this.#rpc || !this.#heldSessions.has(sessionId)) return undefined;
+		try {
+			const result = (await this.guarded("session/fork", { sessionId }, timeoutMs)) as
+				| Record<string, unknown>
+				| undefined;
+			const forked = result?.sessionId;
+			return typeof forked === "string" && forked.length > 0 ? forked : undefined;
+		} catch (err) {
+			this.#opts.log("session-fork-failed", {
+				sessionId,
+				error: err instanceof Error ? err.message : String(err),
+			});
+			return undefined;
+		}
+	}
+
 	async loadSession(sessionId: string, cwd: string): Promise<void> {
 		this.#updateSessionId = sessionId;
 		this.updateSuppression = true;

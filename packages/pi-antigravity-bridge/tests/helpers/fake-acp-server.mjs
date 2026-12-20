@@ -192,7 +192,7 @@ async function handle(msg) {
           loadSession: true,
           promptCapabilities: { image: true, audio: true, embeddedContext: true },
           mcpCapabilities: { http: true, sse: true },
-          sessionCapabilities: { list: {}, resume: {} },
+          sessionCapabilities: { list: {}, resume: {}, fork: {} },
           auth: { logout: {} },
         },
         authMethods: [],
@@ -243,6 +243,17 @@ async function handle(msg) {
         return;
       }
       result(id, { configOptions: [] });
+      return;
+
+    case "session/fork":
+      if (scenario === "fork-fails") {
+        error(id, -32000, "fork failed");
+        return;
+      }
+      if (scenario === "fork-hang") {
+        return;
+      }
+      result(id, { sessionId: `forked-${params?.sessionId ?? sessionId}` });
       return;
 
     case "session/set_config_option":

@@ -308,13 +308,24 @@ Verified semantics:
   snapshot time (the probe's own `session/new` sessions never appeared
   there either, so persistence is lazy or lives elsewhere).
 
-Not yet probed: fork of a zero-turn session; fork after the parent's
-`session/close`; `session/load` of the forked id after a process restart
-(persistence across connections); fork of a fork; whether fork works
+Not yet probed: fork after the parent's `session/close` (output line was
+truncated in the 2026-12-20 run); fork of a fork; whether fork works
 against a session owned by a DEAD connection (relevant to the TODO
 branch-rebind plan, where the driver respawns before we could fork).
 Only `sessionId` was sent as a param; a -32602 `loc` correction would be
 the oracle if the server expects more.
+
+### agy 1.6.1 live probe update (2026-12-20)
+
+- `initialize` advertises `sessionCapabilities: { resume, close, load, list, additionalDirectories, fork }`.
+- `session/fork` on a zero-turn session works (returns a fresh `sessionId`).
+- `session/load` of a forked session ID across a fresh `agy acp` process works, and the follow-up turn recalled the parent's code word (`PAPAYA`).
+- `session/fork` persists synchronously before any turn runs on the fork: killing `agy acp` immediately after `session/fork` returned `B` (27ms, zero turns on `B`) and running `session/load(B)` in a fresh second process succeeded (`ok: true`) and recalled the parent's code word (`MANGO`).
+- Fork after `session/close` remains unverified.
+- `session/load` of a parent session from disk followed by `session/fork` works (returns a fresh `sessionId`).
+- MCP `tools/list` is fetched once during `session/new` (not re-listed on subsequent turns).
+- MCP `tools/call` carries `_meta.progressToken` (plus `antigravity.google/artifacts_dir`, `conversation_id`, `root_conversation_id`); whether `notifications/progress` extends the ~180s client deadline is still unprobed.
+- MCP `annotations: { readOnlyHint: true, destructiveHint: false }` skips `session/request_permission` in `mode: "auto"` (unannotated and `destructiveHint: true` still prompt). In `mode: "default"`, both annotated and unannotated tools prompt.
 
 ToS guardrail: this method is the ONLY sanctioned fork path. Never clone
 or inject rows into agy's conversation SQLite db (the onprs

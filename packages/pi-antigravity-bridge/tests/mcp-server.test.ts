@@ -148,6 +148,51 @@ test("mcp-server: tools/list preserves _meta['antigravity/alwaysLoad'] on the wi
 	assert.equal(tools.find((t) => t.name === "bridge_tool_info")?._meta, undefined);
 });
 
+test("mcp-server: tools/list preserves annotations on the wire", async () => {
+	const r = await startMcpServer(
+		fakeDeps({
+			listTools: () => [
+				{
+					name: "bridge_poll_result",
+					description: "Poll escalated result",
+					inputSchema: { type: "object", properties: {} },
+					annotations: { readOnlyHint: true, destructiveHint: false },
+				},
+				{
+					name: "bridge_call_tool",
+					description: "Call proxied tool",
+					inputSchema: { type: "object", properties: {} },
+				},
+			],
+		}),
+	);
+	handle = r.handle!;
+	assert.equal(r.ok, true);
+	const res = await fetch(`http://127.0.0.1:${handle.port}/mcp`, {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			accept: "application/json, text/event-stream",
+			[TOKEN_HEADER]: handle.token,
+		},
+		body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+	});
+	assert.equal(res.status, 200);
+	const text = await res.text();
+	const dataLine = text.split("\n").find((l) => l.startsWith("data:"));
+	assert.ok(dataLine, "expected an SSE data line");
+	const payload = JSON.parse(dataLine.slice(5).trim()) as {
+		result?: { tools?: Array<{ name: string; annotations?: Record<string, unknown> }> };
+	};
+	const tools = payload.result?.tools ?? [];
+	assert.equal(tools.length, 2);
+	assert.deepEqual(tools.find((t) => t.name === "bridge_poll_result")?.annotations, {
+		readOnlyHint: true,
+		destructiveHint: false,
+	});
+	assert.equal(tools.find((t) => t.name === "bridge_call_tool")?.annotations, undefined);
+});
+
 test("mcp-server: no stale config before start", () => {
 	// Sanity: the per-pid path is only present while a server runs in this pid.
 	assert.equal(bridgeMcpConfigExists(), fs.existsSync(bridgeMcpConfigPathForTest()));

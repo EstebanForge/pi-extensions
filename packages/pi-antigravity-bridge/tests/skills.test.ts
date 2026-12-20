@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { scanSkills, skillLocations } from "../src/skills.js";
+import { activateSkillSchema, catalogSummary, scanSkills, skillLocations } from "../src/skills.js";
 
 function tmp(): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "agy-skills-"));
@@ -144,4 +144,17 @@ test("skills: location order is pi global, agents global, then project dirs", ()
 		path.join(project, ".agents", "skills"),
 		path.join(repo, ".agents", "skills"),
 	]);
+});
+
+test("skills: scanSkills returns skills in deterministic codepoint order", () => {
+	const { home, agentDir } = homeWithAgentDir();
+	const root = path.join(home, ".agents", "skills");
+	writeDirSkill(root, "zeta");
+	writeDirSkill(root, "alpha");
+	writeDirSkill(root, "Mid");
+	const found = scanSkills({ home, agentDir });
+	assert.deepEqual(found.map((s) => s.name), ["Mid", "alpha", "zeta"]);
+	assert.equal(catalogSummary(found), "- Mid: Mid does things\n- alpha: alpha does things\n- zeta: zeta does things");
+	const schema = activateSkillSchema(found) as { properties: { name: { enum: string[] } } };
+	assert.deepEqual(schema.properties.name.enum, ["Mid", "alpha", "zeta"]);
 });

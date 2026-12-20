@@ -51,6 +51,34 @@ export interface AgySession {
 	sync?: SessionSyncState;
 }
 
+export interface ForkGuardInput {
+	compactionPending?: boolean;
+	roundTripBusy?: boolean;
+}
+
+/** True when a parent binding is clean enough to clone via ACP `session/fork`
+ *  (no unsettled sync journal, pending compaction rotation, or busy round-trip). */
+export function canForkSession(
+	parent: AgySession | null | undefined,
+	guards: ForkGuardInput = {},
+): parent is AgySession {
+	if (!parent) return false;
+	if (parent.sync?.inFlight || parent.sync?.invalidReason) return false;
+	if (guards.compactionPending || guards.roundTripBusy) return false;
+	return true;
+}
+
+/** Build the cloned binding for a tip `/clone` via ACP `session/fork`, or
+ *  return null when the parent carries unsettled state. */
+export function planForkRecord(
+	parent: AgySession | null | undefined,
+	forkedConversationId: string,
+	guards: ForkGuardInput = {},
+): AgySession | null {
+	if (!forkedConversationId || !canForkSession(parent, guards)) return null;
+	return { ...parent, conversationId: forkedConversationId };
+}
+
 type StoreMap = Record<string, AgySession>;
 
 /** Narrow untrusted parsed JSON into a clean StoreMap, validating each entry's

@@ -19,9 +19,33 @@ const MAX_INFO_TOOLS_PER_CALL = 20;
 
 /** Pi's seven built-in default tools; only these stay always-loaded when active. */
 const PI_DEFAULT_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+/** Strictly read-only core builtins eligible for MCP readOnlyHint. */
+const PI_READ_ONLY_BUILTINS = new Set(["read", "grep", "find", "ls"]);
+/** MCP tool annotations for provably read-only tools; probe-verified 2026-12-20
+ *  that agy 1.6.1 skips session/request_permission for these in auto mode. */
+export interface McpToolAnnotations {
+	readOnlyHint?: boolean;
+	destructiveHint?: boolean;
+}
+export const READ_ONLY_ANNOTATIONS: Readonly<McpToolAnnotations> = Object.freeze({
+	readOnlyHint: true,
+	destructiveHint: false,
+});
 /** Pi 1.x builtin extensions whose tools run pi-side (the engine has no native
  *  twin), so they bridge on both engines through the proxied info/call pair. */
 const PI_BUILTIN_MCP_PATHS = new Set(["builtin:mcp", "builtin:tool-search"]);
+
+function compareCodepoint(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function isReadOnlyBuiltin(tool: BridgeToolInfo): boolean {
+	return (
+		tool.sourceInfo?.source === "builtin" &&
+		tool.sourceInfo.path === `builtin:${tool.name}` &&
+		PI_READ_ONLY_BUILTINS.has(tool.name)
+	);
+}
 
 function isBuiltinMcp(tool: BridgeToolInfo): boolean {
 	const info = tool.sourceInfo;
@@ -115,6 +139,7 @@ export interface McpToolDef {
 	name: string;
 	description: string;
 	inputSchema: object;
+	annotations?: McpToolAnnotations;
 	_meta?: Record<string, unknown>;
 }
 
@@ -125,12 +150,14 @@ export interface DirectBridgeToolDef extends McpToolDef {
 }
 
 function toDirectToolDef(tool: BridgeToolInfo): DirectBridgeToolDef {
-	return {
+	const def: DirectBridgeToolDef = {
 		name: tool.name,
 		description: tool.description ?? tool.name,
 		inputSchema: serializeToolSchema(tool.parameters),
 		_meta: { "antigravity/alwaysLoad": true },
 	};
+	if (isReadOnlyBuiltin(tool)) def.annotations = READ_ONLY_ANNOTATIONS;
+	return def;
 }
 
 /** Codemode-only catalog projection: pi's codemode tool, active model-only
@@ -164,22 +191,22 @@ export function bridgeCatalogSplit<T extends BridgeToolInfo>(
 ): { directDefs: DirectBridgeToolDef[]; proxiedForInfo: T[] } {
 	if (opts.mode === "codemode") {
 		const cm = codemodeCatalog(authorized, opts.lean ? undefined : opts.extras);
+		cm.direct.sort((a, b) => compareCodepoint(a.name, b.name));
 		return { directDefs: cm.direct, proxiedForInfo: opts.lean ? [...authorized] : cm.proxied };
 	}
 	const { direct, proxied } = partitionBridgeTools(authorized, opts.lean ? undefined : opts.extras);
 	return {
-		directDefs: direct.map(toDirectToolDef),
+		directDefs: direct.map(toDirectToolDef).sort((a, b) => compareCodepoint(a.name, b.name)),
 		proxiedForInfo: opts.lean ? [...authorized] : proxied,
 	};
 }
 
 /** Build the bridge_tool_info MCP tool definition listing proxied extension tool names. */
-export function bridgeToolInfoDef(proxied: readonly BridgeToolInfo[]): {
-	name: string;
-	description: string;
-	inputSchema: object;
-} {
-	const cleaned = proxied.map((t) => t.name.replace(/[\r\n]+/g, " ").trim()).filter(Boolean);
+export function bridgeToolInfoDef(proxied: readonly BridgeToolInfo[]): McpToolDef {
+	const cleaned = proxied
+		.map((t) => t.name.replace(/[\r\n]+/g, " ").trim())
+		.filter(Boolean)
+		.sort(compareCodepoint);
 	let namesText = "";
 	let shown = 0;
 	for (const n of cleaned) {
@@ -204,11 +231,12 @@ export function bridgeToolInfoDef(proxied: readonly BridgeToolInfo[]): {
 			},
 			required: ["names"],
 		},
+		annotations: READ_ONLY_ANNOTATIONS,
 	};
 }
 
 /** Build the bridge_call_tool MCP tool definition for invoking proxied extension tools. */
-export function bridgeCallToolDef(): { name: string; description: string; inputSchema: object } {
+export function bridgeCallToolDef(): McpToolDef {
 	return {
 		name: CALL_TOOL_NAME,
 		description: `Invoke an extension Pi tool listed in ${TOOL_INFO_TOOL_NAME}. Inspect its schema with ${TOOL_INFO_TOOL_NAME} first, then pass its exact name and a stringified JSON object in arguments_json.`,
@@ -238,7 +266,7 @@ export function formatBridgeToolInfo(
 		return { content: [{ type: "text", text: "Error: names must be a non-empty array of tool names" }], isError: true };
 	}
 	if (names.includes("*")) {
-		const list = authorized.map((t) => t.name).join(", ") || "(none)";
+		const list = authorized.map((t) => t.name).sort(compareCodepoint).join(", ") || "(none)";
 		return {
 			content: [{ type: "text", text: `Available extension tools (${authorized.length}): ${list}` }],
 			isError: false,

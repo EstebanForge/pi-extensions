@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Deterministic codepoint sorting for the advertised MCP bridge catalog: `directDefs` in `bridgeCatalogSplit()` (both `all` and `codemode` modes), proxied tool names before truncation in `bridgeToolInfoDef()`, `names: ["*"]` output in `formatBridgeToolInfo()`, and `scanSkills()` (covering both `catalogSummary()` and `activateSkillSchema()`'s `enum`, sorted after first-wins collision dedupe) (issue #70, requested by @atztao). [src/bridge-catalog.ts](src/bridge-catalog.ts), [src/skills.ts](src/skills.ts), [tests/bridge-catalog.test.ts](tests/bridge-catalog.test.ts), [tests/skills.test.ts](tests/skills.test.ts).
+- MCP `annotations: { readOnlyHint: true, destructiveHint: false }` (frozen `READ_ONLY_ANNOTATIONS`) on bridge-local read-only tools (`bridge_tool_info`, `bridge_poll_result`, `activate_skill`) and strictly `sourceInfo`-verified builtin read-only tools (`read`, `grep`, `find`, `ls`) — `source === "builtin"` and `path === "builtin:<name>"`; spoofed overrides, missing paths, `codemode`, `bash`, `edit`, `write`, and `bridge_call_tool` stay unannotated (issue #70, requested by @atztao). **Behavior change:** live-verified on agy 1.6.1 (2026-12-20) that `mode: "auto"` skips `session/request_permission` for these tools; Pi-side permission extensions still gate the real tool round-trip. [src/bridge-catalog.ts](src/bridge-catalog.ts), [extensions/index.ts](extensions/index.ts), [tests/bridge-catalog.test.ts](tests/bridge-catalog.test.ts), [tests/mcp-server.test.ts](tests/mcp-server.test.ts).
+- Native ACP `session/fork` for tip `/clone` (issue #70, requested by @atztao): `session_before_fork` forks the live held ACP session before respawn when `position === "at"` and `entryId === getLeafId()` with clean parent state (`canForkSession()` / `planForkRecord()` refuse `sync.inFlight`, `sync.invalidReason`, pending compaction handoff, or busy round-trips). The cloned binding travels through `BridgeRealm`'s pending-fork `Map` (keyed by `previousSessionFile`, 30s TTL, entry-count check, cleared on non-`fork` `session_start` or non-tip `session_before_fork`) into an early `session_start(reason: "fork")` handler. `AcpDriver.fork()` never spawns a connection, requires `holds(sessionId)`, and bounds the RPC to 5s without tearing down the live connection. `/fork` (`position: "before"`) and mid-history `/tree` remain on replay. [src/acp/connection.ts](src/acp/connection.ts), [src/acp/driver.ts](src/acp/driver.ts), [src/runtime.ts](src/runtime.ts), [src/sessions.ts](src/sessions.ts), [extensions/index.ts](extensions/index.ts), [tests/acp-fork.test.ts](tests/acp-fork.test.ts), [tests/acp-fork-handler.test.ts](tests/acp-fork-handler.test.ts), [tests/helpers/fake-acp-server.mjs](tests/helpers/fake-acp-server.mjs).
+
 ## [1.23.9] - 2026-12-20
 
 ### Fixed

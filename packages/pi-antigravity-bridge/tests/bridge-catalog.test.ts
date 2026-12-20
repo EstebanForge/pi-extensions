@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	READ_ONLY_ANNOTATIONS,
 	bridgeCallToolDef,
 	bridgeToolInfoDef,
 	bridgeCatalogSplit,
@@ -264,6 +265,87 @@ describe("codemodeCatalog projection", () => {
 	});
 });
 
+describe("deterministic ordering and read-only annotations (issue #70)", () => {
+	it("produces byte-identical directDefs and bridgeToolInfoDef output regardless of input order", () => {
+		const toolsA = [
+			{ name: "read", sourceInfo: { source: "builtin", path: "builtin:read" } },
+			{ name: "z_ext", description: "Z tool", sourceInfo: { source: "ext" } },
+			{ name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } },
+			{ name: "a_ext", description: "A tool", sourceInfo: { source: "ext" } },
+			{ name: "grep", sourceInfo: { source: "builtin", path: "builtin:grep" } },
+			{ name: "M_ext", description: "M tool", sourceInfo: { source: "ext" } },
+		];
+		const toolsB = [...toolsA].reverse();
+		const toolsC = [toolsA[3], toolsA[5], toolsA[0], toolsA[4], toolsA[1], toolsA[2]];
+
+		const splitA = bridgeCatalogSplit(toolsA, { mode: "all", lean: false });
+		const splitB = bridgeCatalogSplit(toolsB, { mode: "all", lean: false });
+		const splitC = bridgeCatalogSplit(toolsC, { mode: "all", lean: false });
+		expect(JSON.stringify(splitA.directDefs)).toBe(JSON.stringify(splitB.directDefs));
+		expect(JSON.stringify(splitA.directDefs)).toBe(JSON.stringify(splitC.directDefs));
+		// Codepoint order puts uppercase before lowercase and keeps direct sorted.
+		expect(splitA.directDefs.map((t) => t.name)).toEqual(["bash", "grep", "read"]);
+
+		const infoA = bridgeToolInfoDef(splitA.proxiedForInfo);
+		const infoB = bridgeToolInfoDef(splitB.proxiedForInfo);
+		const infoC = bridgeToolInfoDef(splitC.proxiedForInfo);
+		expect(JSON.stringify(infoA)).toBe(JSON.stringify(infoB));
+		expect(JSON.stringify(infoA)).toBe(JSON.stringify(infoC));
+		expect(infoA.description).toContain("M_ext, a_ext, z_ext");
+
+		const starA = formatBridgeToolInfo(splitA.proxiedForInfo, ["*"]);
+		const starB = formatBridgeToolInfo(splitB.proxiedForInfo, ["*"]);
+		const starC = formatBridgeToolInfo(splitC.proxiedForInfo, ["*"]);
+		expect(starA.content[0].text).toBe(starB.content[0].text);
+		expect(starA.content[0].text).toBe(starC.content[0].text);
+		expect(starA.content[0].text).toBe("Available extension tools (3): M_ext, a_ext, z_ext");
+	});
+
+	it("sorts bridgeToolInfoDef names before truncation so the visible subset is stable", () => {
+		const many = Array.from({ length: 250 }, (_, i) => ({ name: `ext_tool_${String(249 - i).padStart(3, "0")}_padding_name` }));
+		const reversed = [...many].reverse();
+		const defA = bridgeToolInfoDef(many);
+		const defB = bridgeToolInfoDef(reversed);
+		expect(defA.description).toBe(defB.description);
+		expect(defA.description).toContain("ext_tool_000_padding_name, ext_tool_001_padding_name");
+	});
+
+	it("marks only strict builtin read-only tools and bridge_tool_info with readOnlyHint", () => {
+		const tools = [
+			{ name: "read", sourceInfo: { source: "builtin", path: "builtin:read" } },
+			{ name: "grep", sourceInfo: { source: "builtin", path: "builtin:grep" } },
+			{ name: "find", sourceInfo: { source: "builtin", path: "builtin:find" } },
+			{ name: "ls", sourceInfo: { source: "builtin", path: "builtin:ls" } },
+			{ name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } },
+			{ name: "edit", sourceInfo: { source: "builtin", path: "builtin:edit" } },
+			{ name: "write", sourceInfo: { source: "builtin", path: "builtin:write" } },
+			{ name: "codemode", sourceInfo: { source: "builtin", path: "builtin:codemode" } },
+		];
+		const { directDefs } = bridgeCatalogSplit(tools, { mode: "all", lean: false });
+		const byName = new Map(directDefs.map((t) => [t.name, t]));
+		for (const ro of ["read", "grep", "find", "ls"]) {
+			expect(byName.get(ro)?.annotations).toEqual(READ_ONLY_ANNOTATIONS);
+		}
+		for (const rw of ["bash", "edit", "write"]) {
+			expect(byName.get(rw)?.annotations).toBeUndefined();
+		}
+
+		const cmSplit = bridgeCatalogSplit(tools, { mode: "codemode", lean: false });
+		expect(cmSplit.directDefs.find((t) => t.name === "codemode")?.annotations).toBeUndefined();
+
+		// Extension overriding a builtin name must never receive readOnlyHint.
+		const spoofed = [{ name: "read", sourceInfo: { source: "extension", path: "ext:read" } }];
+		expect(bridgeCatalogSplit(spoofed, { mode: "all", lean: false }).directDefs[0]?.annotations).toBeUndefined();
+
+		// Missing builtin path must also stay unannotated (fail closed).
+		const noPath = [{ name: "read", sourceInfo: { source: "builtin" } }];
+		expect(bridgeCatalogSplit(noPath, { mode: "all", lean: false }).directDefs[0]?.annotations).toBeUndefined();
+
+		expect(bridgeToolInfoDef([]).annotations).toEqual(READ_ONLY_ANNOTATIONS);
+		expect(bridgeCallToolDef().annotations).toBeUndefined();
+	});
+});
+
 describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 	const mcpTool = (name: string, path = "builtin:mcp") => ({ name, sourceInfo: { source: "builtin", path } });
 	const tools = [
@@ -391,7 +473,7 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 
 		it("codemode mode: extras promote to directDefs and leave the pair listing", () => {
 			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(authorized, { mode: "codemode", lean: false, extras });
-			expect(directDefs.map((t) => t.name)).toEqual(["todo", "codemode"]);
+			expect(directDefs.map((t) => t.name)).toEqual(["codemode", "todo"]);
 			expect(proxiedForInfo.map((t) => t.name)).toEqual(["read"]);
 		});
 
@@ -407,7 +489,7 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 				{ name: "mcp__lazy__tool", description: "Deferred MCP tool", exposure: "deferred" },
 			];
 			const { directDefs, proxiedForInfo } = bridgeCatalogSplit(exposureTools, { mode: "codemode", lean: false });
-			expect(directDefs.map((t) => t.name)).toEqual(["codemode", "tool_search", "subagent"]);
+			expect(directDefs.map((t) => t.name)).toEqual(["codemode", "subagent", "tool_search"]);
 			for (const def of directDefs) {
 				expect(def._meta).toEqual({ "antigravity/alwaysLoad": true });
 			}
