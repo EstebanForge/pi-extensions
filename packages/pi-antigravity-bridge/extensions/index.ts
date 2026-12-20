@@ -1565,11 +1565,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// exit. The drivers are process-lifetime singletons; closing them with
 			// "shutdown" latched them permanently and every later turn failed with
 			// "ACP driver is shut down." (regression 2026-09-07). Recycle kills the
-			// connection now; the next turn respawns it. event.reason is
-			// deliberately ignored: recycle is correct even on real process exit
-			// ("quit") - the connection kill is identical and nothing runs after.
+			// connection now; the next turn respawns it. Always release the staged
+			// home here so /reload never leaks old-factory dirs; surviving drivers
+			// re-stage at the exact same path via their fixed #homeTag.
 			await streamDriver.close("recycle", "session shutdown");
 			await acpDriver.close("recycle", "session shutdown");
+			acpDriver.releaseHome();
 			roundTrips.failAll(FAIL_REASON_SHUTDOWN);
 			await h?.close();
 			hiddenBridgeTools.clear();

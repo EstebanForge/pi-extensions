@@ -11,7 +11,40 @@ function record(value: unknown, label: string): Record<string, unknown> {
 }
 
 function linkDirectory(source: string, target: string): void {
+	try {
+		const stat = fs.lstatSync(target);
+		if (stat.isSymbolicLink()) {
+			if (fs.readlinkSync(target) === source) return;
+			fs.unlinkSync(target);
+		} else {
+			fs.rmSync(target, { recursive: true, force: true });
+		}
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+	}
 	fs.symlinkSync(source, target, "junction");
+}
+
+function writeFileAtomic(target: string, data: string, mode: number): void {
+	const tmp = `${target}.tmp-${process.pid}`;
+	try {
+		fs.writeFileSync(tmp, data, { mode });
+		fs.renameSync(tmp, target);
+	} catch (err) {
+		fs.rmSync(tmp, { force: true });
+		throw err;
+	}
+}
+
+function copyFileAtomic(source: string, target: string): void {
+	const tmp = `${target}.tmp-${process.pid}`;
+	try {
+		fs.copyFileSync(source, tmp);
+		fs.renameSync(tmp, target);
+	} catch (err) {
+		fs.rmSync(tmp, { force: true });
+		throw err;
+	}
 }
 
 /** Staging root for isolated agy homes. The directory name predates the
@@ -27,6 +60,11 @@ export interface StageAgyHomeOptions {
 	/** Dir-name prefix: "acp-home" (ACP engine, default) or "agy-home"
 	 *  (stream-json). The sweep accepts both. */
 	prefix?: string;
+	/** Per-driver tag for reusing `<prefix>-<pid>-<tag>` across respawns.
+	 *  agy embeds `--gemini-dir` verbatim in its system prompt, so keeping the
+	 *  path stable preserves Gemini's prefix cache on session/load while
+	 *  keeping same-pid drivers isolated (issue #71). */
+	stableTag?: string;
 	/** This session's bridge entry, written ENABLED straight into the staged
 	 *  config (issue #14). Never ride the suppression marker here: the marker
 	 *  hides bridges from an agy reading the GLOBAL config, and a private-home
@@ -72,20 +110,38 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 	const parentDir = opts.parentDir ?? agyHomeStagingDir();
 	const prefix = opts.prefix ?? "acp-home";
 	fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-	const staged = fs.mkdtempSync(path.join(parentDir, `${prefix}-${process.pid}-`));
+	let staged: string;
+	let existed = false;
+	if (opts.stableTag !== undefined) {
+		if (!/^[A-Za-z0-9_-]+$/.test(opts.stableTag)) {
+			throw new Error(`Invalid stableTag: ${opts.stableTag}`);
+		}
+		staged = path.join(parentDir, `${prefix}-${process.pid}-${opts.stableTag}`);
+		existed = fs.existsSync(staged);
+	} else {
+		staged = fs.mkdtempSync(path.join(parentDir, `${prefix}-${process.pid}-`));
+	}
 	try {
-		fs.mkdirSync(path.join(staged, "config"), { mode: 0o700 });
-		fs.writeFileSync(path.join(staged, "config", "mcp_config.json"), JSON.stringify({ ...config, mcpServers: filtered }), { mode: 0o600 });
+		const stagedConfigDir = path.join(staged, "config");
+		fs.mkdirSync(stagedConfigDir, { recursive: true, mode: 0o700 });
+		writeFileAtomic(path.join(stagedConfigDir, "mcp_config.json"), JSON.stringify({ ...config, mcpServers: filtered }), 0o600);
 
 		const appData = path.join(geminiHome, "antigravity-cli");
-		if (fs.existsSync(appData)) linkDirectory(appData, path.join(staged, "antigravity-cli"));
+		const stagedAppData = path.join(staged, "antigravity-cli");
+		if (fs.existsSync(appData)) linkDirectory(appData, stagedAppData);
+		else if (existed) fs.rmSync(stagedAppData, { recursive: true, force: true });
+
 		const instructions = path.join(geminiHome, "GEMINI.md");
-		if (fs.existsSync(instructions)) fs.copyFileSync(instructions, path.join(staged, "GEMINI.md"));
+		const stagedInstructions = path.join(staged, "GEMINI.md");
+		if (fs.existsSync(instructions)) copyFileAtomic(instructions, stagedInstructions);
+		else if (existed) fs.rmSync(stagedInstructions, { force: true });
+
+		const stagedConfigNames = new Set<string>(["mcp_config.json"]);
 		if (fs.existsSync(globalConfigDir)) {
 			for (const entry of fs.readdirSync(globalConfigDir, { withFileTypes: true })) {
 				if (entry.name === "mcp_config.json") continue;
 				const source = path.join(globalConfigDir, entry.name);
-				const target = path.join(staged, "config", entry.name);
+				const target = path.join(stagedConfigDir, entry.name);
 				let stat: fs.Stats | fs.Dirent = entry;
 				if (entry.isSymbolicLink()) {
 					try {
@@ -95,13 +151,21 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 						throw err;
 					}
 				}
+				stagedConfigNames.add(entry.name);
 				if (stat.isDirectory()) linkDirectory(source, target);
-				else if (stat.isFile()) fs.copyFileSync(source, target);
+				else if (stat.isFile()) copyFileAtomic(source, target);
+			}
+		}
+		if (existed) {
+			for (const entry of fs.readdirSync(stagedConfigDir)) {
+				if (!stagedConfigNames.has(entry)) {
+					fs.rmSync(path.join(stagedConfigDir, entry), { recursive: true, force: true });
+				}
 			}
 		}
 		return staged;
 	} catch (err) {
-		fs.rmSync(staged, { recursive: true, force: true });
+		if (!existed) fs.rmSync(staged, { recursive: true, force: true });
 		throw err;
 	}
 }

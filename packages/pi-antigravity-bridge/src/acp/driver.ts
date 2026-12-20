@@ -26,6 +26,7 @@ import type { AcpPermissionHandler } from "./connection.js";
 import { JsonRpcTimeoutError } from "./jsonrpc.js";
 import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
 import { redactText } from "../redact.js";
+import { removeStagedAgyHome } from "./home.js";
 import { estimateTokens, synthesizeUsage } from "./usage-estimate.js";
 import {
 	effectiveIdleTimeoutMs,
@@ -172,6 +173,8 @@ export class AcpDriver implements TurnDriver {
 	#serverVersion: string | undefined;
 	#lastSessionId: string | undefined;
 	#agentInfo: { name?: string; title?: string } | undefined;
+	#homeTag = randomUUID().slice(0, 12);
+	#stagedHome: string | undefined;
 
 	constructor(opts: AcpDriverOptions) {
 		this.#opts = opts;
@@ -719,7 +722,7 @@ export class AcpDriver implements TurnDriver {
 		const conn = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
 			binArgs: lean ? [...(binArgs ?? []), "--agent", lean.name] : binArgs,
-			isolateHome: this.#opts.isolateHome,
+			isolateHome: this.#opts.isolateHome ? { stableTag: this.#homeTag, keepOnExit: true } : false,
 			leanAgent: lean,
 			extraEnv: this.#opts.extraEnv,
 			cwd: request.cwd,
@@ -746,6 +749,7 @@ export class AcpDriver implements TurnDriver {
 		return conn
 			.start()
 			.then(() => {
+				if (conn.stagedHome) this.#stagedHome = conn.stagedHome;
 				this.#serverVersion = conn.serverVersion();
 				const info = conn.agentInfo as { name?: unknown; title?: unknown } | undefined;
 				this.#agentInfo = {
@@ -758,6 +762,12 @@ export class AcpDriver implements TurnDriver {
 			.catch((err) => {
 				// A server that spawned but failed the handshake (init timeout,
 				// auth hang) must not leak: it is detached, so it outlives pi.
+				const failedHome = conn.stagedHome ?? this.#stagedHome;
+				conn.releaseHomeOnExit();
+				if (!conn.alive && failedHome) {
+					removeStagedAgyHome(failedHome);
+					if (this.#stagedHome === failedHome) this.#stagedHome = undefined;
+				}
 				this.#state = "dead";
 				this.#conn = undefined;
 				conn.kill();
@@ -1094,6 +1104,16 @@ export class AcpDriver implements TurnDriver {
 		return await this.#conn.forkSession(sessionId, timeoutMs);
 	}
 
+	/** Remove this driver's staged home once no live turn needs it (quit). */
+	releaseHome(): void {
+		if (this.#conn) {
+			this.#conn.releaseHomeOnExit();
+		} else if (this.#stagedHome) {
+			removeStagedAgyHome(this.#stagedHome);
+		}
+		this.#stagedHome = undefined;
+	}
+
 	async close(reason: "recycle" | "shutdown", cause?: string): Promise<void> {
 		this.#log(`close:${reason}${cause ? `:${cause}` : ""}`);
 		const turn = this.#active;
@@ -1108,6 +1128,7 @@ export class AcpDriver implements TurnDriver {
 			});
 		}
 		this.#conn?.abortAll(`driver ${reason}`);
+		if (reason === "shutdown") this.releaseHome();
 		this.#conn?.kill();
 		this.#conn = undefined;
 		this.#state = "dead";

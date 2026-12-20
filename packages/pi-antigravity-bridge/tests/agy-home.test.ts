@@ -257,3 +257,52 @@ test("writeOwnBridgeEntry adds the own entry to an already-staged bridgeless hom
 		fs.rmSync(home, { recursive: true, force: true });
 	}
 });
+
+test("stableTag reuses a deterministic per-driver path and refreshes in place", () => {
+	const { geminiHome, parentDir } = fixture();
+	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({
+		mcpServers: { first: { serverUrl: "https://one.test/mcp" } },
+	}));
+	fs.writeFileSync(path.join(geminiHome, "GEMINI.md"), "first instructions\n");
+	fs.mkdirSync(path.join(geminiHome, "antigravity-cli"), { recursive: true });
+
+	const first = stageAgyHome({ geminiHome, parentDir, stableTag: "driverA" });
+	assert.equal(path.basename(first), `acp-home-${process.pid}-driverA`);
+	fs.writeFileSync(path.join(first, "config", "hooks.json"), '{"stale":true}');
+	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({
+		mcpServers: { second: { serverUrl: "https://two.test/mcp" } },
+	}));
+	fs.writeFileSync(path.join(geminiHome, "GEMINI.md"), "updated instructions\n");
+
+	const second = stageAgyHome({ geminiHome, parentDir, stableTag: "driverA" });
+	assert.equal(second, first);
+	const cfg = JSON.parse(fs.readFileSync(path.join(second, "config", "mcp_config.json"), "utf8")) as { mcpServers: Record<string, unknown> };
+	assert.deepEqual(Object.keys(cfg.mcpServers), ["second"]);
+	assert.equal(fs.readFileSync(path.join(second, "GEMINI.md"), "utf8"), "updated instructions\n");
+	assert.equal(fs.existsSync(path.join(second, "config", "hooks.json")), false);
+
+	// Different stableTag in the same PID gets a distinct directory.
+	const other = stageAgyHome({ geminiHome, parentDir, stableTag: "driverB" });
+	assert.notEqual(other, first);
+	assert.equal(path.basename(other), `acp-home-${process.pid}-driverB`);
+
+	// Removing global GEMINI.md and antigravity-cli drops stale copies/links on refresh.
+	fs.rmSync(path.join(geminiHome, "GEMINI.md"), { force: true });
+	fs.rmSync(path.join(geminiHome, "antigravity-cli"), { recursive: true, force: true });
+	const third = stageAgyHome({ geminiHome, parentDir, stableTag: "driverA" });
+	assert.equal(third, first);
+	assert.equal(fs.existsSync(path.join(third, "GEMINI.md")), false);
+	assert.equal(fs.existsSync(path.join(third, "antigravity-cli")), false);
+
+	removeStagedAgyHome(first);
+	removeStagedAgyHome(other);
+	assert.equal(fs.existsSync(first), false);
+	assert.equal(fs.existsSync(other), false);
+});
+
+test("stableTag rejects unsafe path characters", () => {
+	const { geminiHome, parentDir } = fixture();
+	assert.throws(() => stageAgyHome({ geminiHome, parentDir, stableTag: "../escape" }));
+	assert.throws(() => stageAgyHome({ geminiHome, parentDir, stableTag: "a/b" }));
+	assert.throws(() => stageAgyHome({ geminiHome, parentDir, stableTag: "" }));
+});

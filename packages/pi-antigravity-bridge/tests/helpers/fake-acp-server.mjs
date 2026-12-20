@@ -109,6 +109,7 @@ function logReq(obj) {
 	// the "driver should have probed session/cancel" assertion flake ~1-in-3.
 	if (logPath) fs.appendFileSync(logPath, JSON.stringify(obj) + "\n");
 }
+if (process.env.ACP_FAKE_LOG_ARGV === "1") logReq({ _argv: process.argv.slice(2) });
 
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {

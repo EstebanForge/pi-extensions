@@ -1829,3 +1829,81 @@ rl.on("line", (line) => {
 		assert.match(parkOutcome.response, /park-stretch-ok/);
 	}, 10_000);
 });
+
+describe("acp driver stable --gemini-dir", () => {
+	function readGeminiDirs(logPath: string): string[] {
+		const lines = fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean);
+		const dirs: string[] = [];
+		for (const line of lines) {
+			const parsed = JSON.parse(line) as { _argv?: string[] };
+			if (!parsed._argv) continue;
+			const idx = parsed._argv.indexOf("--gemini-dir");
+			if (idx >= 0 && parsed._argv[idx + 1]) dirs.push(parsed._argv[idx + 1]!);
+		}
+		return dirs;
+	}
+
+	test("reuses identical --gemini-dir across recycle and deletes it on releaseHome", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-stable-driver-"));
+		const logPath = path.join(dir, "acp.log");
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [fileURLToPath(new URL("./helpers/fake-acp-server.mjs", import.meta.url))],
+			isolateHome: true,
+			extraEnv: { ACP_FAKE_SCENARIO: "happy", ACP_FAKE_LOG: logPath, ACP_FAKE_LOG_ARGV: "1" },
+		});
+		try {
+			const h1 = await driver.run({ cwd: dir, model: "gemini-4-hydrogen", effort: "low", mode: "accept-edits", skipPermissions: true, prompt: "one" });
+			assert.equal((await h1.outcome).status, "OK");
+			await driver.close("recycle", "test");
+			const h2 = await driver.run({ cwd: dir, model: "gemini-4-hydrogen", effort: "low", mode: "accept-edits", skipPermissions: true, prompt: "two" });
+			assert.equal((await h2.outcome).status, "OK");
+
+			const dirs = readGeminiDirs(logPath);
+			assert.equal(dirs.length, 2);
+			assert.equal(dirs[0], dirs[1]);
+			assert.equal(fs.existsSync(dirs[0]!), true);
+
+			await driver.close("recycle", "quit");
+			driver.releaseHome();
+			assert.equal(fs.existsSync(dirs[0]!), false);
+		} finally {
+			await driver.close("shutdown");
+			driver.releaseHome();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("separate drivers in the same pid get distinct --gemini-dir paths", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-stable-two-"));
+		const logA = path.join(dir, "a.log");
+		const logB = path.join(dir, "b.log");
+		const mk = (logPath: string) => new AcpDriver({
+			bin: process.execPath,
+			binArgs: [fileURLToPath(new URL("./helpers/fake-acp-server.mjs", import.meta.url))],
+			isolateHome: true,
+			extraEnv: { ACP_FAKE_SCENARIO: "happy", ACP_FAKE_LOG: logPath, ACP_FAKE_LOG_ARGV: "1" },
+		});
+		const driverA = mk(logA);
+		const driverB = mk(logB);
+		try {
+			const hA = await driverA.run({ cwd: dir, model: "gemini-4-hydrogen", effort: "low", mode: "accept-edits", skipPermissions: true, prompt: "a" });
+			const hB = await driverB.run({ cwd: dir, model: "gemini-4-hydrogen", effort: "low", mode: "accept-edits", skipPermissions: true, prompt: "b" });
+			assert.equal((await hA.outcome).status, "OK");
+			assert.equal((await hB.outcome).status, "OK");
+
+			const dirsA = readGeminiDirs(logA);
+			const dirsB = readGeminiDirs(logB);
+			assert.equal(dirsA.length, 1);
+			assert.equal(dirsB.length, 1);
+			assert.notEqual(dirsA[0], dirsB[0]);
+
+			await driverA.close("shutdown");
+			assert.equal(fs.existsSync(dirsB[0]!), true);
+		} finally {
+			await driverA.close("shutdown");
+			await driverB.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
