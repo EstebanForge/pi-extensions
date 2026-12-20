@@ -89,14 +89,14 @@ Set `digest: true` to prefix the prompt with `(Use compact digests, not full fil
 
 ```json
 {
-  "defaultModel": "gemini-4-hydrogen",
+  "defaultModel": "gemini-helium",
   "defaultThinking": "medium"
 }
 ```
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `defaultModel` | `gemini-4-hydrogen` | Alias or exact id used when the tool call omits `model`. A bare base id picks its tier from `defaultThinking`. |
+| `defaultModel` | `gemini-helium` | Alias or exact id used when the tool call omits `model`. A bare base id picks its tier from `defaultThinking`. |
 | `defaultThinking` | `medium` | Tier used when an alias doesn't name one. Applies only if the family offers it; otherwise the family default (Pro → High). |
 | `skipPermissions` | `true` | Pass `--dangerously-skip-permissions` on accept-edits runs so commands don't hang on the unanswerable y/n prompt in `-p` mode; DANGEROUS: agy executes commands without per-action review. `false` prompts instead (hangs any `run_command` in `-p` mode). Accepts JSON booleans, the string aliases `on`/`off`/`1`/`0`, and the numbers `0`/`1` (issue #23); junk keeps the safe default and warns on startup. The `AGY_SKIP_PERMISSIONS` env var wins over the file and only `1`/`true` enable there. |
 
