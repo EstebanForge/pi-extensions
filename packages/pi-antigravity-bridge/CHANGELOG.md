@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **The AskAntigravity default model is now `gemini-helium` (was `gemini-4-hydrogen`).** Google's helium line replaces hydrogen as the current fast all-rounder; the stable slug is `gemini-helium` (no `-4-`), and hydrogen stays in the agy 1.6.1 catalog, so existing configs pinned to `gemini-4-hydrogen` keep resolving. `DEFAULTS.defaultModel` ([src/config.ts](src/config.ts)), the ask-tool `model` param description ([src/ask-tool.ts](src/ask-tool.ts)), and the `/agy` dialog values ([extensions/index.ts](extensions/index.ts)) follow the new line. `FALLBACK_MODELS` moves `gemini-helium` into the first slot so the offline picker default stays aligned with the configured default (hydrogen keeps its second slot; tier comment re-synced against agy 1.6.1, 2026-12-20). [src/models.ts](src/models.ts).
+
 ## [1.23.10] - 2026-12-20
 
 ### Added

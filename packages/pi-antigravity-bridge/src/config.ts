@@ -286,7 +286,7 @@ const DEFAULTS: AgyConfig = {
 	handoff: "digest",
 	readOnly: false,
 	skipPermissions: true,
-	defaultModel: "gemini-4-hydrogen",
+	defaultModel: "gemini-helium",
 	defaultThinking: "medium",
 	askTool: true,
 	webTools: false,
