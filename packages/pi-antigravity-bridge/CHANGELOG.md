@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `auth-metadata` joins `warnToastText()`'s silent set next to `turn-end` so non-TUI UIs that surface `activeUi.notify` calls (e.g. gentle-desk) no longer show a persistent generic `Antigravity warning: auth-metadata` notice, and TUI/headless runs no longer get a duplicate warning alongside `checkAgySetup()`'s friendly credential hint (issue #69, reported by @ashcroft08). `AGY_DEBUG=1` still records the event in the daily log. [src/warn-toast.ts](src/warn-toast.ts), [tests/warn-toast.test.ts](tests/warn-toast.test.ts).
+
 ## [1.23.8] - 2026-12-18
 
 ### Changed

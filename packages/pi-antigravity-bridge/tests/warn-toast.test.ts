@@ -30,13 +30,16 @@ test("exit: nonzero exits toast, clean exit stays generic", () => {
 	assert.equal(warnToastText("exit:0"), "Antigravity warning: exit:0");
 });
 
-test("silent set: aborts, connection exits and turn-end are surfaced elsewhere", () => {
+test("silent set: aborts, connection exits, turn-end and auth-metadata are surfaced elsewhere", () => {
 	assert.equal(warnToastText("abort:manual"), null);
 	assert.equal(warnToastText("abort:stall"), null);
 	assert.equal(warnToastText("connection-exited", { code: 1 }), null);
 	// onTurnEnd logs warn for every failed turn, but the turn already
 	// finalizes with an error block in pi; the toast duplicated it (issue #67).
 	assert.equal(warnToastText("turn-end", { status: "ERROR", error: "ACP stalled" }), null);
+	// checkAgySetup emits its own friendly hint in TUI and stderr otherwise;
+	// the warn log duplicated it as a generic toast (issue #69).
+	assert.equal(warnToastText("auth-metadata", { found: false }), null);
 });
 
 test("turn-error keeps its reason copy", () => {
