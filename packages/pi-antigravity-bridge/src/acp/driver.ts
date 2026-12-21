@@ -26,6 +26,7 @@ import type { AcpPermissionHandler } from "./connection.js";
 import { JsonRpcTimeoutError } from "./jsonrpc.js";
 import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
 import { redactText } from "../redact.js";
+import { raceQueuedRun } from "../turn-queue.js";
 import { removeStagedAgyHome } from "./home.js";
 import { estimateTokens, synthesizeUsage } from "./usage-estimate.js";
 import {
@@ -251,7 +252,7 @@ export class AcpDriver implements TurnDriver {
 		let release!: () => void;
 		const prev = this.#queueTail;
 		this.#queueTail = new Promise<void>((r) => (release = r));
-		return prev
+		const pending = prev
 			.then(() => this.#runExclusive(request))
 			.then((handle) => {
 				void handle.outcome.catch(() => {}).then(() => release());
@@ -261,6 +262,7 @@ export class AcpDriver implements TurnDriver {
 				release();
 				throw err;
 			});
+		return raceQueuedRun(pending, request.signal);
 	}
 
 	reentry(): TurnHandle | null {

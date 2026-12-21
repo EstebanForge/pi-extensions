@@ -2,9 +2,9 @@
 // an agy turn is parked on a pi tool round-trip, the summarizer's driver turn
 // queues behind the parked turn and can only be unparked by the very
 // continuation compaction itself blocks - a hard stall. The helper closes the
-// pi-blocked parked turn (fail-closed parks, tombstones kept for late
-// delivery) so the summarizer can dispatch. Escalated calls are spared: agy
-// answered them with a poll handle and the turn is not blocked on pi.
+// parked turn (fail-closed parks, tombstones kept for late delivery) so the
+// summarizer can dispatch. Escalated calls are closed too: their results can
+// only reach agy through the continuation compaction blocks.
 //
 // Run: npm test
 
@@ -112,15 +112,17 @@ describe("preemptParkedTurnForCompaction", () => {
 		assert.equal(h.closeCalls.length, 0);
 	});
 
-	test("no-ops when only escalated calls are pending (turn not blocked on pi)", async () => {
+	test("closes an escalated-only parked turn and spares the escalation for late delivery", async () => {
 		const h = makeHarness(true);
 		const ack = h.rt.onToolCall("esc-1", "run_command", {}, new AbortController().signal);
 		await delay(20);
 		const settled = (await ack) as { escalated?: boolean };
 		assert.equal(settled.escalated, true);
 		const preempted = await preemptParkedTurnForCompaction(h.driver, h.rt, { closeTimeoutMs: 100 });
-		assert.equal(preempted, false);
-		assert.equal(h.closeCalls.length, 0);
+		assert.equal(preempted, true);
+		assert.equal(h.closeCalls.length, 1);
+		assert.ok(h.rt.poll("esc-1"), "escalated entry must stay pollable");
+		for (const release of h.closeReleases) release();
 	});
 
 	test("closes a pi-blocked parked turn and tombstones its parks for late delivery", async () => {

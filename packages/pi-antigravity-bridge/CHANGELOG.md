@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- The startup credential hint no longer fires on a keychain-only agy login (issue #73). `antigravityAuthMetadataPaths()` now also watches the unified-session marker (`~/.gemini/antigravity-unified-session`) and the unified file-store pair (`~/.gemini/antigravity-cli/antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session`), still by stat metadata only and never by reading contents. Observed on agy 1.6.1 on macOS, the keychain-only login leaves the empty session marker; agy 1.5.30+ uses that marker to select the unified keychain slot, so the hint stays quiet without a keychain probe ([src/auth-state.ts](src/auth-state.ts), [tests/auth-state.test.ts](tests/auth-state.test.ts)).
+- Compaction and `/tree` summaries no longer deadlock behind a parked ACP turn whose bridge call escalated (issue #72). The preempt now closes escalated parks too (their results can only reach agy through the blocked continuation, and they stay pollable for late delivery), and `runTurnDriver` guards every `cacheRetention: "none"` pass with the same preempt so handler order cannot reopen the gap. A queued `run()` in both drivers now rejects immediately when its abort signal fires (FIFO slot preserved, no dispatch), and the provider finalizes that rejection as aborted, so Escape terminates a waiting summary instead of hanging until the parked turn ends. [src/compaction-preempt.ts](src/compaction-preempt.ts), [src/turn-queue.ts](src/turn-queue.ts), [src/acp/driver.ts](src/acp/driver.ts), [src/driver.ts](src/driver.ts), [src/provider.ts](src/provider.ts), [tests/compaction-preempt.test.ts](tests/compaction-preempt.test.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts), [tests/driver.test.ts](tests/driver.test.ts), [tests/provider-compaction-lifecycle.test.ts](tests/provider-compaction-lifecycle.test.ts).
+
 ## [1.23.11] - 2026-12-20
 
 ### Changed

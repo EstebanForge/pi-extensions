@@ -816,8 +816,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			fileLog.log("native-fileops-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
 		}
 		try {
-			// A parked turn can only be unparked by the continuation the
-			// summarizer itself blocks, so close it before the summary runs (#33).
+			// A parked turn (escalated included) can only be unparked by the
+			// continuation the summarizer blocks, so close it before the summary runs (#33).
 			const preempted = await preemptParkedTurnForCompaction(activeDriver(), roundTrips, {
 				log: (msg, data, level) => fileLog.log(msg, data, level ?? "info"),
 			});

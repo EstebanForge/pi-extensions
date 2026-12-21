@@ -1,7 +1,8 @@
-// Compaction preempt (#33): closes the pi-blocked parked agy turn so the
-// compaction summarizer can dispatch instead of queueing behind it forever.
-// Tombstoned parks keep late delivery after the rotation; escalated calls
-// are spared (agy holds their poll handle, the turn is not blocked on pi).
+// Compaction preempt (#33): closes a parked agy turn so an ephemeral summary
+// can dispatch instead of queueing behind it forever. Tombstoned parks keep
+// late delivery after the rotation; escalated calls stay pollable for late
+// delivery too, since their result can only reach agy through the continuation
+// the summary blocks.
 
 import type { TurnDriver } from "./driver-types.js";
 import type { ToolRoundTrips } from "./provider.js";
@@ -29,13 +30,6 @@ export interface PreemptOpts {
 	 *  compaction flow, which awaits this handler. */
 	closeTimeoutMs?: number;
 	log?: (msg: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
-}
-
-/** True when the active turn is waiting on pi: any pending park that is not
- *  an escalated bridge call (approvals and native rt round-trips included -
- *  all of them settle only via a pi toolResult). */
-export function turnBlockedOnPi(roundTrips: ToolRoundTrips): boolean {
-	return roundTrips.pendingIds.some((id) => !roundTrips.poll(id));
 }
 
 async function closeParkedTurn(
@@ -72,17 +66,27 @@ async function closeParkedTurn(
 	return true;
 }
 
-/** Close the pi-blocked parked turn so the compaction summarizer can
- *  dispatch. Returns false when there is nothing to preempt (no active
- *  turn, or every pending park is escalated). The existing onTurnEnd hook
- *  denies approval parks and moves bridge parks to tombstones; late
- *  delivery re-prompts agy with the results after the rotation. */
+/** Close a parked turn before an ephemeral summary dispatches. Returns false
+ *  when there is no active turn or no pending park. The existing onTurnEnd
+ *  hook denies approval parks, moves bridge parks to tombstones, and spares
+ *  escalated entries for late delivery after the rotation. */
+export async function preemptParkedTurnForEphemeral(
+	driver: TurnDriver,
+	roundTrips: ToolRoundTrips,
+	opts: PreemptOpts = {},
+): Promise<boolean> {
+	if (!driver.activeHandle || roundTrips.pendingIds.length === 0) return false;
+	return closeParkedTurn(driver, COMPACTION_PREEMPT_CAUSE, "ephemeral-preempt", opts);
+}
+
+/** Close the parked turn from the compaction handler so the summarizer can
+ *  dispatch and the user gets the warning notice. */
 export async function preemptParkedTurnForCompaction(
 	driver: TurnDriver,
 	roundTrips: ToolRoundTrips,
 	opts: PreemptOpts = {},
 ): Promise<boolean> {
-	if (!driver.activeHandle || !turnBlockedOnPi(roundTrips)) return false;
+	if (!driver.activeHandle || roundTrips.pendingIds.length === 0) return false;
 	return closeParkedTurn(driver, COMPACTION_PREEMPT_CAUSE, "compaction-preempt", opts);
 }
 

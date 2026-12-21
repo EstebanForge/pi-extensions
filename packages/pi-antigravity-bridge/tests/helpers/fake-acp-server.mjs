@@ -502,6 +502,20 @@ async function streamPrompt() {
   streaming = true;
   promptCount += 1;
   if (scenario === "slow") return; // never emits, never completes
+  if (scenario === "queue") {
+    if (promptCount === 1) {
+      await sleep(300);
+      notifyChunk("A-DONE");
+    } else {
+      notifyChunk(`C-DONE-${promptCount}`);
+    }
+    if (pendingPromptId !== null) {
+      result(pendingPromptId, { stopReason: "end_turn" });
+      pendingPromptId = null;
+    }
+    streaming = false;
+    return;
+  }
   if (scenario === "cancel") {
     notifyChunk("C1");
     const t = setInterval(() => {

@@ -4,6 +4,30 @@
 # simulating a pipe boundary landing mid-line.
 read -r _line
 case "$_line" in
+  *QUEUE-SLOW*)
+    # Two queued turns on one process: turn 1 waits long enough for a queued
+    # turn to abort while waiting, then reads turn 2 (the aborted turn must
+    # never be written).
+    printf '%s\n' '{"event":"init","init":{"conversation_id":"conv-queue"}}'
+    sleep 0.3
+    printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"A-DONE"}}'
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"A-DONE","conversation_id":"conv-queue"}}'
+    read -r _line2
+    printf '%s\n' '{"event":"init","init":{"conversation_id":"conv-queue"}}'
+    sleep 0.05
+    printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"C-DONE"}}'
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"C-DONE","conversation_id":"conv-queue"}}'
+    sleep 0.1
+    exit 0
+    ;;
+  *QUEUE-FAST*)
+    printf '%s\n' '{"event":"init","init":{"conversation_id":"conv-queue"}}'
+    sleep 0.05
+    printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"C-DONE"}}'
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"C-DONE","conversation_id":"conv-queue"}}'
+    sleep 0.1
+    exit 0
+    ;;
   *SILENT-DROP*)
     # Issue #2 signature: agy accepts the line, commits NOTHING (no
     # agent_response step), and reports SUCCESS with empty response and

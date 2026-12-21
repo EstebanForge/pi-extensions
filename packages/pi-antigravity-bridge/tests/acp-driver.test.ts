@@ -1907,3 +1907,66 @@ describe("acp driver stable --gemini-dir", () => {
 		}
 	});
 });
+
+describe("acp/driver queue abort and FIFO", () => {
+	test("an aborted queued run rejects immediately, never dispatches, and preserves order", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "fake-log.jsonl");
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: { ACP_FAKE_SCENARIO: "queue", ACP_FAKE_LOG: logPath },
+			log: () => {},
+		});
+		const aCtl = new AbortController();
+		const bCtl = new AbortController();
+		const cCtl = new AbortController();
+		try {
+			const base = {
+				cwd: dir,
+				model: "gemini-3.8-flash",
+				mode: "accept-edits" as const,
+				skipPermissions: true,
+				conversationId: null,
+				timeoutMin: 5,
+				inactivityMin: 5,
+			};
+			const hA = await driver.run({ ...base, prompt: "A", signal: aCtl.signal });
+			const bPromise = driver.run({ ...base, prompt: "B", signal: bCtl.signal });
+			await new Promise((r) => setTimeout(r, 30));
+			const abortAt = Date.now();
+			bCtl.abort();
+			await assert.rejects(bPromise, /aborted before start/);
+			assert.ok(Date.now() - abortAt < 200, "queued abort must reject without waiting for the active turn");
+
+			let aSettled = false;
+			const aOutcomePromise = hA.outcome.then((outcome) => {
+				aSettled = true;
+				return outcome;
+			});
+			const cPromise = driver.run({ ...base, prompt: "C", signal: cCtl.signal });
+			const race = await Promise.race([
+				cPromise.then(() => "resolved" as const),
+				new Promise<"pending">((r) => setTimeout(() => r("pending"), 50)),
+			]);
+			assert.equal(race, "pending", "C must wait behind A");
+
+			const aOutcome = await aOutcomePromise;
+			assert.equal(aOutcome.status, "OK");
+			const hC = await cPromise;
+			assert.equal(aSettled, true);
+			assert.equal((await hC.outcome).status, "OK");
+
+			const prompts = sentRequests(logPath)
+				.filter((r) => r.method === "session/prompt")
+				.map((r) => ((r.params as { prompt: Array<{ text: string }> }).prompt[0]?.text ?? ""));
+			assert.deepEqual(prompts, ["A", "C"]);
+		} finally {
+			aCtl.abort();
+			bCtl.abort();
+			cCtl.abort();
+			await driver.close("shutdown").catch(() => {});
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	}, 15_000);
+});

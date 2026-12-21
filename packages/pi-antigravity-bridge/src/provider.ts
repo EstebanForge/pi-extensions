@@ -59,7 +59,7 @@ import path from "node:path";
 import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput } from "./diff-render.js";
 import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.js";
 import { buildImageNote, stagePromptImages } from "./prompt-images.js";
-import { FAIL_REASON_AGENT_END } from "./compaction-preempt.js";
+import { FAIL_REASON_AGENT_END, preemptParkedTurnForEphemeral } from "./compaction-preempt.js";
 
 const DEFAULT_TIMEOUT_MIN = 10;
 
@@ -2066,6 +2066,9 @@ async function runTurnDriver(
 	// binding, never claim dead/stranded tool results, and never arm
 	// background watchers for throwaway turns.
 	const ephemeral = options?.cacheRetention === "none" || options?.disableContinuation === true;
+	if (options?.cacheRetention === "none" && !options.signal?.aborted) {
+		await preemptParkedTurnForEphemeral(deps.driver, deps.roundTrips, { log: deps.log });
+	}
 	const existing = ephemeral ? null : store.get(key);
 	const compactionHandoff =
 		!ephemeral && !existing?.conversationId && Boolean(deps.pendingCompactionHandoff?.has(key));
@@ -2686,6 +2689,10 @@ async function runTurnDriver(
 					});
 					handoffRuntime?.mode.set(key, "sync");
 				} catch (err) {
+					if (options?.signal?.aborted) {
+						finalize(stream, blocks, "aborted", "Operation aborted");
+						return;
+					}
 					const msg = err instanceof Error ? err.message : String(err);
 					deps.log?.("turn-error", { reason: "dispatch-failed", error: msg }, "error");
 					finalize(stream, blocks, "error", err instanceof OutboundFrameBudgetError ? msg : isAuthErrorMessage(msg) ? authErrorMessage() : `agy failed to start: ${msg}`);
@@ -2913,11 +2920,15 @@ async function runTurnDriver(
 				if (!ephemeral) handoffRuntime?.mode.set(key, "digest");
 				digestDispatched = true;
 			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
 				// Release stranded claims: the delivery never started, so the next
 				// pass must find them undelivered (tombstone-borne items have no
 				// callId and stay consumed, as before).
 				for (const l of late) if (l.callId) deps.roundTrips.unclaim(l.callId);
+				if (options?.signal?.aborted) {
+					finalize(stream, blocks, "aborted", "Operation aborted");
+					return;
+				}
+				const msg = err instanceof Error ? err.message : String(err);
 				deps.log?.("turn-error", { reason: "driver-start-failed", error: msg }, "error");
 				finalize(
 					stream,
@@ -3196,6 +3207,10 @@ async function runTurnDriver(
 				} catch (err) {
 					// Release the claims so the next pass can retry the delivery.
 					for (const l of more) if (l.callId) deps.roundTrips.unclaim(l.callId);
+					if (options?.signal?.aborted) {
+						finalize(stream, blocks, "aborted", "Operation aborted");
+						return;
+					}
 					// A steer has no registry to re-arm, only the digest window: hold
 					// the watermark AND the boundary fingerprint at the first
 					// undelivered message, or the next turn reads the mismatched

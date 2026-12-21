@@ -95,7 +95,7 @@ test("resolveAntigravityUserConfigDir: platform and XDG/APPDATA overrides", () =
 	assert.equal(resolveAntigravityUserConfigDir("win32", home, {}), path.join(home, "AppData", "Roaming"));
 });
 
-test("antigravityAuthMetadataPaths: all five credential locations, XDG honored", () => {
+test("antigravityAuthMetadataPaths: all eight credential locations, XDG honored", () => {
 	const { home, env } = fixture();
 	const xdg = path.join(home, "custom-xdg");
 	const paths = antigravityAuthMetadataPaths({ home, env: { ...env, XDG_CONFIG_HOME: xdg }, platform: "linux" });
@@ -104,7 +104,10 @@ test("antigravityAuthMetadataPaths: all five credential locations, XDG honored",
 		path.join(gemini, "jetski-standalone-oauth-token"),
 		path.join(gemini, "oauth_creds.json"),
 		path.join(gemini, "google_accounts.json"),
+		path.join(gemini, "antigravity-unified-session"),
 		path.join(gemini, "antigravity-cli", "antigravity-oauth-token"),
+		path.join(gemini, "antigravity-cli", "antigravity-oauth-token-unified"),
+		path.join(gemini, "antigravity-cli", "antigravity-oauth-token-unified-session"),
 		path.join(xdg, "antigravity", "credential-user-scope"),
 	]);
 });
@@ -120,6 +123,26 @@ test("hasAntigravityAuthMetadata: any credential marker flips it true", () => {
 	fs.mkdirSync(scopeDir, { recursive: true });
 	fs.writeFileSync(path.join(scopeDir, "credential-user-scope"), "scope");
 	assert.equal(hasAntigravityAuthMetadata({ home, env, platform: "linux" }), true);
+});
+
+test("hasAntigravityAuthMetadata: keychain-only unified login leaves an empty session marker", () => {
+	const { home, env } = fixture();
+	const marker = path.join(home, ".gemini", "antigravity-unified-session");
+	fs.mkdirSync(path.dirname(marker), { recursive: true });
+	fs.writeFileSync(marker, "");
+	assert.equal(hasAntigravityAuthMetadata({ home, env, platform: "darwin" }), true);
+});
+
+test("hasAntigravityAuthMetadata: every listed marker path is detected", () => {
+	const { home, env } = fixture();
+	const xdg = path.join(home, "custom-xdg");
+	const options = { home, env: { ...env, XDG_CONFIG_HOME: xdg }, platform: "linux" as const };
+	for (const marker of antigravityAuthMetadataPaths(options)) {
+		fs.rmSync(home, { recursive: true, force: true });
+		fs.mkdirSync(path.dirname(marker), { recursive: true });
+		fs.writeFileSync(marker, "");
+		assert.equal(hasAntigravityAuthMetadata(options), true, marker);
+	}
 });
 
 test("hasAntigravityAuthMetadata: unreadable file is still detected (stat-only)", () => {

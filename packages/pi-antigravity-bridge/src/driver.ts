@@ -23,6 +23,7 @@ import { gateHooksStaged } from "./approval-hook.js";
 import { parkedTurnAnswer } from "./parked-turn.js";
 import { defaultCliSettingsPath, ensureQueuedMessagesInFile } from "./queued-messages.js";
 import { redactText } from "./redact.js";
+import { raceQueuedRun } from "./turn-queue.js";
 import { StreamSanitizer, sanitizeSystemMessage } from "./stream-sanitizer.js";
 import {
 	effectiveIdleTimeoutMs,
@@ -299,7 +300,7 @@ export class StreamDriver implements TurnDriver {
 		let release!: () => void;
 		const prev = this.#queueTail;
 		this.#queueTail = new Promise<void>((r) => (release = r));
-		return prev
+		const pending = prev
 			.then(() => this.#runExclusive(request))
 			.then((handle) => {
 				void handle.outcome.catch(() => {}).then(() => release());
@@ -309,6 +310,7 @@ export class StreamDriver implements TurnDriver {
 				release();
 				throw err;
 			});
+		return raceQueuedRun(pending, request.signal);
 	}
 
 	/** Re-attach to the active turn (pi toolUse continuation). */
@@ -326,6 +328,7 @@ export class StreamDriver implements TurnDriver {
 		const cause = this.#recycleCause(request);
 		if (cause) await this.close("recycle", cause);
 		else if (this.#child) this.#stats.reused += 1;
+		if (request.signal?.aborted) throw new Error("aborted before start");
 		if (!this.#child) this.#start(request);
 
 		const turn = this.#createTurn(request);

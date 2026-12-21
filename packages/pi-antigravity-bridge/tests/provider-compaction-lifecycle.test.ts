@@ -525,6 +525,159 @@ describe("ephemeral turn isolation (cacheRetention: 'none')", () => {
 	});
 });
 
+describe("ephemeral summary parked-turn guard (issue #72)", () => {
+	function makeGuardedDriver(requests: DriverTurnRequest[], closes: Array<{ reason: string; cause?: string }>) {
+		let live: TurnHandle | null = {
+			id: "parked-turn",
+			outcome: new Promise<never>(() => {}),
+			next: async () => null,
+			pushExternal: () => {},
+		};
+		let idx = 0;
+		const driver = {
+			get activeHandle() {
+				return live;
+			},
+			kickIdle: () => {},
+			reentry: () => live,
+			snapshot: () => ({ state: "ready", stats: {} }),
+			close: async (reason: "recycle" | "shutdown", cause?: string) => {
+				closes.push({ reason, cause });
+				live = null;
+			},
+			run: async (opts: DriverTurnRequest) => {
+				requests.push(opts);
+				return {
+					id: `fake-turn-${++idx}`,
+					outcome: Promise.resolve(okOutcome("conv-summary", "summary")),
+					next: async () => null,
+					pushExternal: () => {},
+				} satisfies TurnHandle;
+			},
+		} as unknown as StreamDriver;
+		return driver;
+	}
+
+	test("cacheRetention none preempts a live parked turn before the summary dispatches", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ephemeral-guard-"));
+		try {
+			const requests: DriverTurnRequest[] = [];
+			const closes: Array<{ reason: string; cause?: string }> = [];
+			const driver = makeGuardedDriver(requests, closes);
+			const rt = new ToolRoundTrips(driver);
+			rt.track("rt-1", "bash");
+			const store = new SessionStore(path.join(dir, "sessions.json"));
+			const streamSimple = createStreamSimple({
+				entries: [{ id: model.id, full: "gemini-3.8-flash" }],
+				store,
+				driver,
+				acpDriver: driver,
+				engine: "acp",
+				roundTrips: rt,
+			});
+			const terminal = await drainTerminal(
+				streamSimple(
+					model,
+					normalizeContext({ systemPrompt: "Summarize", messages: [user("transcript")] }),
+					{ cwd: dir, sessionId: "summary-sess", cacheRetention: "none" } as unknown as SimpleStreamOptions,
+				),
+			);
+			assert.equal(terminal.type, "done");
+			assert.deepEqual(closes, [{ reason: "recycle", cause: "compaction" }]);
+			assert.equal(requests.length, 1);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("disableContinuation alone does not preempt a live parked turn", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ephemeral-guard-warm-"));
+		try {
+			const requests: DriverTurnRequest[] = [];
+			const closes: Array<{ reason: string; cause?: string }> = [];
+			const driver = makeGuardedDriver(requests, closes);
+			const rt = new ToolRoundTrips(driver);
+			rt.track("rt-1", "bash");
+			const store = new SessionStore(path.join(dir, "sessions.json"));
+			const streamSimple = createStreamSimple({
+				entries: [{ id: model.id, full: "gemini-3.8-flash" }],
+				store,
+				driver,
+				acpDriver: driver,
+				engine: "acp",
+				roundTrips: rt,
+			});
+			const terminal = await drainTerminal(
+				streamSimple(
+					model,
+					normalizeContext({ messages: [user("cache warm")] }),
+					{ cwd: dir, sessionId: "warm-sess", disableContinuation: true } as unknown as SimpleStreamOptions,
+				),
+			);
+			assert.equal(terminal.type, "done");
+			assert.equal(closes.length, 0);
+			assert.equal(requests.length, 1);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("an ephemeral dispatch aborted while queued finalizes as aborted", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ephemeral-abort-"));
+		try {
+			const requests: DriverTurnRequest[] = [];
+			const driver = {
+				get activeHandle() {
+					return null;
+				},
+				kickIdle: () => {},
+				reentry: () => null,
+				snapshot: () => ({ state: "ready", stats: {} }),
+				run: (opts: DriverTurnRequest) => {
+					requests.push(opts);
+					return new Promise<never>((_resolve, reject) => {
+						const signal = opts.signal;
+						if (!signal) {
+							reject(new Error("test request has no signal"));
+							return;
+						}
+						if (signal.aborted) {
+							reject(new Error("aborted before start"));
+							return;
+						}
+						signal.addEventListener("abort", () => reject(new Error("aborted before start")), { once: true });
+					});
+				},
+			} as unknown as StreamDriver;
+			const store = new SessionStore(path.join(dir, "sessions.json"));
+			const streamSimple = createStreamSimple({
+				entries: [{ id: model.id, full: "gemini-3.8-flash" }],
+				store,
+				driver,
+				acpDriver: driver,
+				engine: "acp",
+				roundTrips: new ToolRoundTrips(driver),
+			});
+			const ctl = new AbortController();
+			const terminalPromise = drainTerminal(
+				streamSimple(
+					model,
+					normalizeContext({ systemPrompt: "Summarize", messages: [user("transcript")] }),
+					{ cwd: dir, sessionId: "abort-sess", cacheRetention: "none", signal: ctl.signal } as unknown as SimpleStreamOptions,
+				),
+			);
+			await new Promise((r) => setTimeout(r, 20));
+			ctl.abort();
+			const terminal = await terminalPromise;
+			assert.equal(terminal.type, "error");
+			assert.equal(terminal.message.stopReason, "aborted");
+			assert.equal(requests.length, 1);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("post-compaction session rotation and handoff", () => {
 	test("rotateSessionOnCompaction clears bound key and returns rotated conversation id", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-rotate-"));
@@ -926,11 +1079,12 @@ describe("post-compaction session rotation and handoff", () => {
 
 describe("issue #33: compaction vs parked turns", () => {
 	for (const engine of ["stream-json", "acp"] as const) {
-		test(`[${engine}] ephemeral pass never resolves a pending park or reenters the live turn`, async () => {
+		test(`[${engine}] ephemeral pass preempts a parked turn instead of resolving its park or reentering`, async () => {
 			const dir = fs.mkdtempSync(path.join(os.tmpdir(), `agy-33-ephemeral-${engine}-`));
 			try {
 				const requests: DriverTurnRequest[] = [];
-				const parkedHandle = {
+				const closeCalls: Array<{ reason: string; cause?: string }> = [];
+				let parkedHandle: TurnHandle | null = {
 					id: "parked-turn",
 					outcome: Promise.resolve(okOutcome("conv-old", "hijacked summary")),
 					next: async () => null,
@@ -943,6 +1097,10 @@ describe("issue #33: compaction vs parked turns", () => {
 					kickIdle: () => {},
 					reentry: () => parkedHandle,
 					snapshot: () => ({ state: "ready", conversationId: "conv-old", stats: {} }),
+					close: async (reason: "recycle" | "shutdown", cause?: string) => {
+						closeCalls.push({ reason, cause });
+						parkedHandle = null;
+					},
 					run: async (opts: DriverTurnRequest) => {
 						requests.push(opts);
 						return {
@@ -983,9 +1141,10 @@ describe("issue #33: compaction vs parked turns", () => {
 						{ ...opts, cacheRetention: "none" } as unknown as SimpleStreamOptions,
 					),
 				);
-				// The gated pass falls through to the unbound-toolResult-tail rule:
-				// a throwaway caller errors visibly instead of consuming the live
-				// turn, and the park stays pending for the real continuation.
+				// The live parked turn is closed before the summary can queue behind
+				// it (issue #72); the throwaway caller never resolves the park and
+				// still errors visibly on the unbound toolResult tail.
+				assert.deepEqual(closeCalls, [{ reason: "recycle", cause: "compaction" }]);
 				assert.equal(terminal.type, "error");
 				assert.equal(await raced(), "pending");
 				assert.equal(requests.length, 0);
