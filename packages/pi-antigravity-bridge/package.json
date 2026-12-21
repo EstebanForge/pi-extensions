@@ -1,6 +1,6 @@
 {
   "name": "@estebanforge/pi-antigravity-bridge",
-  "version": "1.23.11",
+  "version": "1.23.12",
   "description": "Gemini provider bridge for Pi over Google's official Antigravity ACP. Use antigravity/* models in Pi with full /model picker and tool support. ToS-compliant.",
   "keywords": [
     "pi-package",
