@@ -11,8 +11,10 @@ import path from "node:path";
  *
  * Settles on stream `close`, never on process `exit`: buffered stdout
  * flushes at close, and settling early would truncate trailing output.
- * Spawned detached so the whole process group can be signalled (peers spawn
- * their own subprocesses; a direct kill would orphan grandchildren).
+ * Spawned detached on POSIX so the whole process group can be signalled (peers
+ * spawn their own subprocesses; a direct kill would orphan grandchildren).
+ * win32 stays attached: detached opens a new console window there, and
+ * windowsHide suppresses the console.
  */
 
 export const GRACE_AFTER_KILL_MS = 5000;
@@ -264,7 +266,8 @@ export function runProcess(opts: RunProcessOptions): Promise<RunProcessOutcome> 
 			cwd,
 			stdio: [stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
 			shell: false,
-			detached: true,
+			detached: platform !== "win32",
+			windowsHide: true,
 		});
 
 		if (stdin !== undefined) {
