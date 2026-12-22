@@ -433,6 +433,7 @@ export async function registerAskAntigravityTool(
 	 *  prompt text. Level matches DailyLogger: debug is the AGY_DEBUG-only
 	 *  verbose tier; info/warn/error always land. */
 	log?: (event: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void,
+	getGateUnavailable?: () => string | undefined,
 ): Promise<void> {
 	// Orphan sweep for the plan-mode reviewer agents (SIGKILL can skip the
 	// run's finally): same pid-marker doctrine as the web delegates.
@@ -820,12 +821,16 @@ export async function registerAskAntigravityTool(
 			// Provider-parity gate wiring: the delegated spawn must ride the staged gate (driver.ts adds it to every turn) or AskAntigravity is an ungated spawn path around it; gateHooksStaged implies a live listener (a failed listener never stages).
 			const gateWanted =
 				resolveGateMode(config.approvals.gateMode, detectPermissionGateExtensions()) !== "off";
-			if (gateWanted && !gateHooksStaged()) {
+			const gateProblem = getGateUnavailable?.();
+			if (gateWanted && (gateProblem || !gateHooksStaged())) {
+				const detail = gateProblem
+					? `${gateProblem}. Check /agy doctor; if the problem persists, set approvals.gateMode to off.`
+					: "Restart pi and check /agy doctor; if the problem persists, set approvals.gateMode to off.";
 				return {
 					content: [
 						{
 							type: "text",
-							text: "Error: the approval gate is required but not staged for this session, so a delegated agy run would bypass it. Restart pi and check /agy doctor; if the problem persists, set approvals.gateMode to off.",
+							text: `Error: the approval gate is required but not staged for this session, so a delegated agy run would bypass it. ${detail}`,
 						},
 					],
 					details: emptyDetails(),

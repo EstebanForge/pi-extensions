@@ -19,13 +19,12 @@ a real PreToolUse hook from an add-dir. Still missing: OUR probe artifact
 with the full chain captured (hook stdout -> agy enforcement) per the
 checklist above.
 
-## 2. Explicit `antigravity_approve` variant (dedicated mode)
+## 2. Dedicated gate mode (implemented for issue #75)
 
-`approvals.gateMode: "dedicated"` currently stages the same shadow tools
-(warn-logged remap). Planned: one registered tool `antigravity_approve` with
-input `{toolName, args}`, for setups that prefer explicit names (gotgenes
-`shellTools` alias users). Full v2 spec preserved in git history:
-`dd7845b:docs/TODO.md` (sections 2.1-2.9).
+`approvals.gateMode: "dedicated"` now registers hidden `agy_bash`, `agy_write`,
+and `agy_edit` tools with builtin input shapes (`command`, `path`, `edits`),
+without replacing pi's builtins or exposing them over MCP. Full historical
+v2 spec preserved in git history: `dd7845b:docs/TODO.md` (sections 2.1-2.9).
 
 ## 3. ACP permission parking: live end-to-end verification
 

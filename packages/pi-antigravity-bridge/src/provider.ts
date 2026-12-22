@@ -53,7 +53,7 @@ import { authErrorMessage, detectAuthNotice, detectStrictAuthNotice, isAuthError
 import { detectExecutorNotice, executorErrorMessage } from "./executor-notice.js";
 import { redactText } from "./redact.js";
 import { DEFAULT_ACP_DIGEST_MAX_CHARS, loadConfig } from "./config.js";
-import { GATE_MARKER, mapNativeToShadow, stripMarkerFields } from "./approval-gate.js";
+import { GATE_MARKER, gateToolName, mapNativeToShadow, stripMarkerFields } from "./approval-gate.js";
 import type { ApprovalDecision, ApprovalPayload, ApprovalParkApi } from "./mcp-server.js";
 import path from "node:path";
 import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput } from "./diff-render.js";
@@ -1287,6 +1287,7 @@ export class ToolRoundTrips {
 	 *  only after at least one shadow tool is registered, so an approval
 	 *  toolUse can never dispatch to the REAL builtin and execute locally. */
 	#approvalPark?: ApprovalParkApi;
+	#approvalGateMode: "shadow" | "dedicated" = "shadow";
 
 	/** Accepts a driver or a getter: with two engines wired, the ACTIVE driver
 	 *  is resolved at call time from config (plan §9.5). */
@@ -1380,6 +1381,11 @@ export class ToolRoundTrips {
 		this.#approvalPark = api;
 	}
 
+	/** Active approval-gate tool naming mode for parked calls. */
+	set approvalGateMode(mode: "shadow" | "dedicated") {
+		this.#approvalGateMode = mode;
+	}
+
 	/** Approval gate (docs/TODO.md 2.5): a PreToolUse hook parked a native agy
 	 *  tool call. Interrupt the pi-side view of the still-running agy turn
 	 *  with a toolUse for the SHADOW tool (same bridge_call mechanism as G9,
@@ -1403,9 +1409,10 @@ export class ToolRoundTrips {
 			: {}) as Record<string, unknown>;
 		const mapped = mapNativeToShadow(native, args);
 		if (!mapped) return deny(`tool ${native} did not map to a shadow call (ungated or unresolved target path)`);
+		const gateTool = gateToolName(mapped.shadow, this.#approvalGateMode);
 		const entry: PendingRoundTrip = {
 			kind: "approval",
-			name: mapped.shadow,
+			name: gateTool,
 			nativeName: native,
 			started: Date.now(),
 			timer: setTimeout(() => {
@@ -1420,7 +1427,7 @@ export class ToolRoundTrips {
 		handle.pushExternal({
 			type: "bridge_call",
 			callId: ticket,
-			name: mapped.shadow,
+			name: gateTool,
 			args: {
 				...mapped.input,
 				[GATE_MARKER]: true,
@@ -1428,7 +1435,7 @@ export class ToolRoundTrips {
 				__agyTool: native,
 			},
 		});
-		this.#log("approval-parked", { ticket, native, shadow: mapped.shadow });
+		this.#log("approval-parked", { ticket, native, shadow: gateTool });
 	}
 
 	/** Settle a parked approval with a deny. Used by the park timeout and

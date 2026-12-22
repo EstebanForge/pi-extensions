@@ -45,6 +45,9 @@ export interface GateSession {
 	home: string;
 	cwd: string;
 	providerDef: { streamSimple?: BridgeStreamSimple } | undefined;
+	/** Simulate pi's /new lifecycle: session_shutdown then session_start on the
+	 *  same cached extension instance (registered tools stay in ext.tools). */
+	restart: () => Promise<void>;
 	shutdown: () => Promise<void>;
 }
 
@@ -53,6 +56,8 @@ export interface GateSession {
 export async function startSession(
 	config: Record<string, unknown>,
 	settings: { shellCommandPrefix?: string; shellPath?: string } | (() => never),
+	existingTools: ReadonlyArray<{ name: string; sourceInfo?: { source?: string; path?: string } }> = [],
+	options?: { blockedTools?: ReadonlyArray<string> },
 ): Promise<GateSession> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-"));
 	const agentDir = path.join(dir, "agent");
@@ -91,7 +96,16 @@ export async function startSession(
 			providerDef = def;
 		},
 		getSettings: typeof settings === "function" ? settings : () => settings,
-		getAllTools: () => [],
+		getAllTools: () => {
+			const blocked = new Set(options?.blockedTools ?? []);
+			const merged = new Map<string, { name: string; sourceInfo?: { source?: string; path?: string } }>();
+			for (const tool of existingTools) merged.set(tool.name, tool);
+			for (const name of tools.keys()) {
+				if (blocked.has(name)) continue;
+				merged.set(name, { name, sourceInfo: { source: "pi-antigravity-bridge", path: "/ext/pi-antigravity-bridge" } });
+			}
+			return [...merged.values()];
+		},
 		getActiveTools: () => [],
 		on: (name: string, handler: Handler) => {
 			(handlers[name] ??= []).push(handler);
@@ -126,7 +140,11 @@ export async function startSession(
 		}
 		throw err;
 	}
-	return { tools, home, cwd: workspace, providerDef, shutdown: runShutdown };
+	const runRestart = async () => {
+		for (const h of handlers["session_shutdown"] ?? []) await h({ reason: "new" }, ctx);
+		for (const h of handlers["session_start"] ?? []) await h({ reason: "new" }, ctx);
+	};
+	return { tools, home, cwd: workspace, providerDef, restart: runRestart, shutdown: runShutdown };
 }
 
 export function globalBridgeEntry(home: string): string {

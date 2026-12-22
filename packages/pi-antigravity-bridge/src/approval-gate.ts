@@ -85,8 +85,48 @@ export function stripMarkerFields(params: Record<string, unknown>): Record<strin
 }
 
 export interface ShadowMapping {
-	shadow: "bash" | "write" | "edit";
+	shadow: GateToolKind;
 	input: Record<string, unknown>;
+}
+
+/** Mutating builtin kinds covered by the approval gate. */
+export const GATE_TOOL_KINDS = ["bash", "write", "edit"] as const;
+export type GateToolKind = (typeof GATE_TOOL_KINDS)[number];
+
+/** Dedicated tool names that never replace pi's bash/write/edit builtins. */
+export const DEDICATED_GATE_TOOLS: Readonly<Record<GateToolKind, string>> = {
+	bash: "agy_bash",
+	write: "agy_write",
+	edit: "agy_edit",
+};
+
+export const DEDICATED_GATE_TOOL_NAMES: readonly string[] = Object.values(DEDICATED_GATE_TOOLS);
+
+/** Tool name the provider emits for a parked approval in the active gate mode. */
+export function gateToolName(kind: GateToolKind, mode: "shadow" | "dedicated"): string {
+	return mode === "dedicated" ? DEDICATED_GATE_TOOLS[kind] : kind;
+}
+
+export interface ToolCollision {
+	name: string;
+	source?: string;
+	path?: string;
+}
+
+/** Return any gate-target tool already owned by a non-builtin source. */
+export function findToolCollisions(
+	allTools: ReadonlyArray<{ name: string; sourceInfo?: { source?: string; path?: string } }>,
+	names: readonly string[] = GATE_TOOL_KINDS,
+): ToolCollision[] {
+	const wanted = new Set(names);
+	const collisions: ToolCollision[] = [];
+	for (const tool of allTools) {
+		if (!wanted.has(tool.name)) continue;
+		const info = tool.sourceInfo;
+		if (info?.source === "builtin" && info.path === `builtin:${tool.name}`) continue;
+		collisions.push({ name: tool.name, source: info?.source, path: info?.path });
+	}
+	return collisions;
 }
 
 /** Map an agy native tool call (hook stdin payload) onto the shadow surface.
@@ -168,6 +208,62 @@ export interface ShadowOptions {
 	verifyTicket?: (ticket: string) => boolean;
 }
 
+async function decideGateMarker(
+	params: Record<string, unknown>,
+	fallbackName: string,
+	policy: GatePolicy,
+	opts: ShadowOptions,
+	signal: AbortSignal | undefined,
+	ctx: ExtensionToolContext,
+): Promise<AgentToolResult<unknown>> {
+	const native = typeof params.__agyTool === "string" && params.__agyTool.length > 0 ? params.__agyTool : fallbackName;
+	// Ticket binding (peer review 2026-09-07): only calls the provider parked
+	// carry a live ticket. Anything else with the marker set was forged by
+	// the model (or the park is gone); fail closed without consulting the
+	// policy, so approvals.mode "allow" can never bless it either.
+	const ticket = typeof params.__agyTicket === "string" ? params.__agyTicket : "";
+	if (!ticket || !opts.verifyTicket?.(ticket)) {
+		throw new Error(
+			`approval gate: unrecognized or stale approval ticket; refusing to decide (${native}).`,
+		);
+	}
+	if (signal?.aborted) {
+		throw new Error(`approval gate aborted before a decision was reached (${native}).`);
+	}
+	let decision: GateDecision;
+	// Race the policy against the abort signal: a cancelled turn must
+	// unblock execute() instead of hanging on a human decision.
+	const aborted = new Error(`approval gate aborted before a decision was reached (${native}).`);
+	const abortp = new Promise<never>((_, reject) => {
+		signal?.addEventListener("abort", () => reject(aborted), { once: true });
+	});
+	abortp.catch(() => {}); // late rejection must not become unhandled
+	try {
+		decision = await Promise.race([Promise.resolve(policy({ tool: native, params, ctx })), abortp]);
+	} catch (err) {
+		if (signal?.aborted) throw aborted;
+		// Fail closed: a broken policy must never look like an approval.
+		throw new Error(`approval gate policy failed: ${err instanceof Error ? err.message : String(err)}`);
+	}
+	if (signal?.aborted) {
+		// Sync-abort inside the policy settles the policy promise BEFORE the
+		// race starts, so the rejection loses the ordering tie. Re-check.
+		throw aborted;
+	}
+	if (!decision.allow) {
+		throw new Error(decision.reason || `blocked by approval gate (${native}).`);
+	}
+	return {
+		content: [
+			{
+				type: "text",
+				text: `Approved by approval gate: ${native}. No local execution happened; the tool runs in the Antigravity agent loop.`,
+			},
+		],
+		details: { gate: "allow", native },
+	};
+}
+
 /** Build the shadow definition for one builtin. `base` MUST be a definition
  *  of the real builtin - the extension passes factory twins created with
  *  pi's public createBashToolDefinition/createWriteToolDefinition/
@@ -185,54 +281,43 @@ export function createShadowTool(base: AnyToolDefinition, policy: GatePolicy, op
 		if (p[GATE_MARKER] !== true) {
 			return base.execute(toolCallId, stripMarkerFields(p), signal, onUpdate, ctx);
 		}
-		const native = typeof p.__agyTool === "string" && p.__agyTool.length > 0 ? p.__agyTool : base.name;
-		// Ticket binding (peer review 2026-09-07): only calls the provider parked
-		// carry a live ticket. Anything else with the marker set was forged by
-		// the model (or the park is gone); fail closed without consulting the
-		// policy, so approvals.mode "allow" can never bless it either.
-		const ticket = typeof p.__agyTicket === "string" ? p.__agyTicket : "";
-		if (!ticket || !opts.verifyTicket?.(ticket)) {
-			throw new Error(
-				`approval gate: unrecognized or stale approval ticket; refusing to decide (${native}).`,
-			);
-		}
-		if (signal?.aborted) {
-			throw new Error(`approval gate aborted before a decision was reached (${native}).`);
-		}
-		let decision: GateDecision;
-		// Race the policy against the abort signal: a cancelled turn must
-		// unblock execute() instead of hanging on a human decision.
-		const aborted = new Error(`approval gate aborted before a decision was reached (${native}).`);
-		const abortp = new Promise<never>((_, reject) => {
-			signal?.addEventListener("abort", () => reject(aborted), { once: true });
-		});
-		abortp.catch(() => {}); // late rejection must not become unhandled
-		try {
-			decision = await Promise.race([Promise.resolve(policy({ tool: native, params: p, ctx })), abortp]);
-		} catch (err) {
-			if (signal?.aborted) throw aborted;
-			// Fail closed: a broken policy must never look like an approval.
-			throw new Error(`approval gate policy failed: ${err instanceof Error ? err.message : String(err)}`);
-		}
-		if (signal?.aborted) {
-			// Sync-abort inside the policy settles the policy promise BEFORE the
-			// race starts, so the rejection loses the ordering tie. Re-check.
-			throw aborted;
-		}
-		if (!decision.allow) {
-			throw new Error(decision.reason || `blocked by approval gate (${native}).`);
-		}
-		return {
-			content: [
-				{
-					type: "text",
-					text: `Approved by approval gate: ${native}. No local execution happened; the tool runs in the Antigravity agent loop.`,
-				},
-			],
-			details: { gate: "allow", native },
-		};
+		return decideGateMarker(p, base.name, policy, opts, signal, ctx);
 	};
 	return { ...base, parameters: withGateMarkerSchema(base.parameters), execute } as AnyToolDefinition;
+}
+
+/** Build a dedicated gate tool (agy_bash/agy_write/agy_edit) that never
+ *  replaces pi's builtin and never executes locally. Declarations stay hidden
+ *  from model requests; the provider dispatches parked calls to it directly. */
+export function createDedicatedGateTool(
+	kind: GateToolKind,
+	base: AnyToolDefinition,
+	policy: GatePolicy,
+	opts: ShadowOptions = {},
+): AnyToolDefinition {
+	const name = DEDICATED_GATE_TOOLS[kind];
+	const execute = async (
+		_toolCallId: string,
+		params: any,
+		signal: AbortSignal | undefined,
+		_onUpdate: AgentToolUpdateCallback<any> | undefined,
+		ctx: ExtensionToolContext,
+	): Promise<AgentToolResult<unknown>> => {
+		const p = (params ?? {}) as Record<string, unknown>;
+		if (p[GATE_MARKER] !== true) {
+			throw new Error(`approval gate: ${name} only accepts internal bridge approval calls.`);
+		}
+		return decideGateMarker(p, kind, policy, opts, signal, ctx);
+	};
+	return {
+		name,
+		label: `Antigravity ${base.label}`,
+		description: `Internal approval-gate tool for agy native ${kind} calls. Never call directly.`,
+		exposure: "model-only",
+		prepareLoadout: () => ({ hiddenDeclarations: [name] }),
+		parameters: withGateMarkerSchema(base.parameters),
+		execute,
+	} as AnyToolDefinition;
 }
 
 /** The shell options pi passes its own bash tool (shellCommandPrefix,

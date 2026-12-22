@@ -65,10 +65,11 @@ export type UsageEstimate = "estimate" | "direct" | "off";
  *  "shadow" mode so that extension gates agy's native tool calls with zero
  *  configuration on its side.
  *
- *  "shadow" / "dedicated": force the gate on in that shape. "off": never
- *  gate, even when a permission extension is installed. NOTE: "dedicated"
- *  currently stages the same shadow tools as "shadow" (warn-logged remap);
- *  the explicit antigravity_approve variant is planned - see docs/TODO.md. */
+ *  "shadow" / "dedicated": force the gate on in that shape. "dedicated"
+ *  registers hidden agy_bash/agy_write/agy_edit tools that never replace
+ *  pi's builtins and never execute locally (third-party extensions matching
+ *  bash/write/edit do not gate them, so approvals.mode is the sole policy).
+ *  "off": never gate, even when a permission extension is installed. */
 export type GateMode = "auto" | "shadow" | "dedicated" | "off";
 
 /** Fallback decision when no extension blocked a gated call: "ask" uses

@@ -66,11 +66,16 @@ import {
 } from "../src/compaction-preempt.js";
 import { PollRunFolder, type PollRunData } from "../src/poll-fold.js";
 import {
+	DEDICATED_GATE_TOOL_NAMES,
+	GATE_TOOL_KINDS,
+	createDedicatedGateTool,
 	createShadowTool,
+	findToolCollisions,
 	stripMarkerFields,
 	bashSettingsOptions,
 	type AnyToolDefinition,
 	type GatePolicy,
+	type GateToolKind,
 } from "../src/approval-gate.js";
 import { detectPermissionGateExtensions, resolveGateMode } from "../src/approval-detect.js";
 import { hookScriptSource, removeGateHooks, stageGateHooks, sweepWorkspaceGateGroups } from "../src/approval-hook.js";
@@ -238,6 +243,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Set while a required approval gate is not staged; provider turns are
 	// refused until the shadows are registered (fail closed).
 	let gateUnavailable: string | undefined;
+	// Track shadow names registered by this extension instance so /new, /resume,
+	// and /fork re-running session_start do not flag our own tools as collisions.
+	const registeredShadowTools = new Set<string>();
 	let managedAcpCleanupRan = false;
 	let legacyConfigCleanupRan = false;
 	let digestMigrationRan = false;
@@ -1007,7 +1015,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		engine,
 		leanAgent,
 		getMcpPort: () => mcpHandle?.port ?? null,
-	streamIsolated: streamHome.isolated,
+		getGateUnavailable: () => gateUnavailable,
+		streamIsolated: streamHome.isolated,
 		bridgeTools: getBridgeTools,
 		hiddenBridgeTools,
 		fileLog,
@@ -1027,7 +1036,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Note: the active flag below is set regardless of askTool, so
 	// pi-ask-antigravity keeps deferring even then: off means NO delegation
 	// tool from either package, not a fallback to pi-ask-antigravity.
-	if (loadConfig().askTool) await registerAskAntigravityTool(pi, toolModels, fileLog.log.bind(fileLog));
+	if (loadConfig().askTool) {
+		await registerAskAntigravityTool(pi, toolModels, fileLog.log.bind(fileLog), () => gateUnavailable);
+	}
 	// Web tools are opt-in (config.webTools, default off): Antigravity sessions
 	// already have native web tools; these serve NON-Antigravity providers.
 	if (loadConfig().webTools) registerWebTools(pi, { log: fileLog.log.bind(fileLog) });
@@ -1465,12 +1476,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 						fileLog.log("approval-gate-agy-version-unverified", { version: cli.raw }, "warn");
 					}
 				}
-				if (mode === "dedicated") {
-					// The explicit antigravity_approve variant is planned; until it
-					// ships, dedicated stages the same shadow tools. Say so, so the
-					// config value never lies silently.
-					fileLog.log("approval-dedicated-as-shadow", {}, "warn");
-				}
 				// Legacy cleanup (issue #5): 1.6.x staged the gate into the shared
 				// workspace hooks.json, where standalone IDE/CLI sessions load it.
 				// Staging now lives in the session-private add-dir; sweep groups left
@@ -1485,6 +1490,18 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					const unstaged = removeGateHooks();
 					if (unstaged.wrote) fileLog.log("approval-unstaged", unstaged, "info");
 				} else {
+					const shadowCheckNames = GATE_TOOL_KINDS.filter((name) => !registeredShadowTools.has(name));
+					const collisions = mode === "shadow" ? findToolCollisions(pi.getAllTools(), shadowCheckNames) : [];
+					if (collisions.length > 0) {
+						const summary = collisions
+							.map((c) => `${c.name} (${c.path || c.source || "unknown source"})`)
+							.join(", ");
+						const reason = `shadow approval gate collides with ${summary}; set approvals.gateMode to "dedicated" or disable the conflicting extension`;
+						removeGateHooks();
+						gateUnavailable = reason;
+						fileLog.log("approval-shadow-collision", { collisions }, "error");
+						return;
+					}
 					// Script: per-realm file; 0600 because the realm token is
 					// embedded (peer review 2026-09-07). Re-stage idempotently so
 					// a partial failure on an earlier session never leaves the
@@ -1510,17 +1527,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					});
 					fileLog.log("approval-staged", { mode, script: scriptPath, ...staged }, staged.wrote ? "info" : "debug");
 
-					// Shadow bases: factory twins of pi's own builtins (public API).
+					// Gate bases: factory twins of pi's own builtins (public API).
 					// pi.getAllTools() is unusable here: it returns ToolInfo, which
-					// strips execute. Marker calls never execute; non-marker calls
-					// delegate to the twins, so behavior matches the standard
-					// builtins. The shadow replaces bash for EVERY model, so the
-					// twin gets the same shellCommandPrefix/shellPath settings pi
-					// gives its own bash (session-level bash-operations overrides
-					// are still not inherited; documented in README).
+					// strips execute. Shadow mode delegates non-marker calls to the
+					// twins (keeping shellCommandPrefix/shellPath); dedicated mode
+					// uses only label and parameter schema and never executes locally.
 					const gateCwd = process.cwd();
-					const bases: Record<string, AnyToolDefinition> = {
-						bash: createBashToolDefinition(gateCwd, bashSettingsOptions(pi)) as unknown as AnyToolDefinition,
+					const bases: Record<GateToolKind, AnyToolDefinition> = {
+						bash: (mode === "shadow"
+							? createBashToolDefinition(gateCwd, bashSettingsOptions(pi))
+							: createBashToolDefinition(gateCwd)) as unknown as AnyToolDefinition,
 						write: createWriteToolDefinition(gateCwd) as unknown as AnyToolDefinition,
 						edit: createEditToolDefinition(gateCwd) as unknown as AnyToolDefinition,
 					};
@@ -1551,14 +1567,39 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 						return ok ? { allow: true } : { allow: false, reason: `declined in pi (agy ${tool})` };
 					};
 					const handle = r.handle;
-					for (const [name, base] of Object.entries(bases)) {
+					for (const [kind, base] of Object.entries(bases) as Array<[GateToolKind, AnyToolDefinition]>) {
 						pi.registerTool(
-							createShadowTool(base, policy, { verifyTicket: (t) => handle.approvals.has(t) }),
+							mode === "dedicated"
+								? createDedicatedGateTool(kind, base, policy, { verifyTicket: (t) => handle.approvals.has(t) })
+								: createShadowTool(base, policy, { verifyTicket: (t) => handle.approvals.has(t) }),
 						);
+						if (mode === "shadow") registeredShadowTools.add(kind);
 					}
-					// The park is wired ONLY after the shadows are registered: an
+					if (mode === "dedicated") {
+						const registeredNames = new Set(pi.getAllTools().map((t) => t.name));
+						const dropped = DEDICATED_GATE_TOOL_NAMES.filter((name) => !registeredNames.has(name));
+						if (dropped.length > 0) {
+							const reason = `dedicated approval gate tools were filtered out by pi (${dropped.join(", ")}); add them to --tools or avoid --no-tools`;
+							removeGateHooks();
+							gateUnavailable = reason;
+							fileLog.log("approval-dedicated-filtered", { dropped }, "error");
+							return;
+						}
+						if (askMode === "allow") {
+							fileLog.log(
+								"approval-dedicated-allow",
+								{
+									message:
+										"dedicated gate mode with approvals.mode=allow leaves agy_bash/agy_write/agy_edit ungated by third-party bash/write/edit extensions",
+								},
+								"warn",
+							);
+						}
+					}
+					// The park is wired ONLY after the gate tools are registered: an
 					// approval toolUse must never dispatch to the REAL builtin and
 					// execute locally.
+					roundTrips.approvalGateMode = mode === "dedicated" ? "dedicated" : "shadow";
 					roundTrips.approvalPark = handle.approvals;
 					gateUnavailable = undefined;
 				}
@@ -1611,6 +1652,7 @@ interface AgyCommandCtx {
 	/** Lean latch (engine acp + opt-in), same lifetime as engine. */
 	leanAgent: boolean;
 	getMcpPort: () => number | null;
+	getGateUnavailable: () => string | undefined;
 	/** stream-json MCP-home isolation state (issue #14): false when the CLI
 	 *  refused --gemini_dir or a sandbox override kept the legacy path. */
 	streamIsolated: boolean;
@@ -1982,7 +2024,14 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					for (const entry of snap.lifecycle.slice(-5)) lines.push(`    ${entry}`);
 				}
 				if (engine === "acp") lines.push("  acp transport: agy acp (shared CLI authentication, isolated MCP home)");
-			if (engine === "acp" && resolveGateMode(config.approvals.gateMode, detectPermissionGateExtensions()) !== "off"
+			const resolvedGateMode = resolveGateMode(config.approvals.gateMode, detectPermissionGateExtensions());
+			const gateProblem = ctx.getGateUnavailable();
+			if (gateProblem) {
+				lines.push(`  approval gate: UNAVAILABLE (${gateProblem})`);
+			} else if (resolvedGateMode === "dedicated") {
+				lines.push("  approval gate: dedicated (agy_bash, agy_write, agy_edit); third-party extensions matching bash/write/edit do not gate these calls, so approvals.mode is the sole policy");
+			}
+			if (engine === "acp" && resolvedGateMode !== "off"
 				&& rawCliCheck.status === "ok" && agyVersionVerdict(rawCliCheck.raw, "1.5.12").status === "unsupported") {
 				// Same condition as the session_start wiring warn, surfaced here
 				// because a daily-log-only signal is easy to miss (review S2).

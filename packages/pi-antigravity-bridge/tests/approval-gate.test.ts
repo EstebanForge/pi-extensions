@@ -9,9 +9,13 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import {
+	DEDICATED_GATE_TOOLS,
 	GATE_MARKER,
 	MARKER_FIELDS,
+	createDedicatedGateTool,
 	createShadowTool,
+	findToolCollisions,
+	gateToolName,
 	mapNativeToShadow,
 	stripMarkerFields,
 	withGateMarkerSchema,
@@ -376,4 +380,76 @@ test("mapNativeToShadow returns null for ungated names and tolerates junk args",
 		shadow: "bash",
 		input: { command: "" },
 	});
+});
+
+test("gateToolName maps kinds for shadow and dedicated modes", () => {
+	assert.equal(gateToolName("bash", "shadow"), "bash");
+	assert.equal(gateToolName("write", "shadow"), "write");
+	assert.equal(gateToolName("edit", "shadow"), "edit");
+	assert.equal(gateToolName("bash", "dedicated"), DEDICATED_GATE_TOOLS.bash);
+	assert.equal(gateToolName("write", "dedicated"), DEDICATED_GATE_TOOLS.write);
+	assert.equal(gateToolName("edit", "dedicated"), DEDICATED_GATE_TOOLS.edit);
+});
+
+test("findToolCollisions flags non-builtin owners and accepts real builtins", () => {
+	assert.deepEqual(
+		findToolCollisions([
+			{ name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } },
+			{ name: "write", sourceInfo: { source: "builtin", path: "builtin:write" } },
+			{ name: "edit", sourceInfo: { source: "builtin", path: "builtin:edit" } },
+			{ name: "custom_tool", sourceInfo: { source: "npm:other", path: "/x/other" } },
+		]),
+		[],
+	);
+	assert.deepEqual(
+		findToolCollisions([
+			{ name: "bash", sourceInfo: { source: "npm:pi-processes", path: "/x/pi-processes" } },
+			{ name: "write", sourceInfo: { source: "builtin", path: "builtin:write" } },
+			{ name: "edit", sourceInfo: { source: "sdk", path: "sdk:edit" } },
+		]),
+		[
+			{ name: "bash", source: "npm:pi-processes", path: "/x/pi-processes" },
+			{ name: "edit", source: "sdk", path: "sdk:edit" },
+		],
+	);
+	assert.deepEqual(findToolCollisions([{ name: "bash" }]), [
+		{ name: "bash", source: undefined, path: undefined },
+	]);
+});
+
+test("dedicated gate tool hides declarations, keeps schema, and rejects non-marker calls", async () => {
+	const { base, log } = baseBashTool();
+	const tool = createDedicatedGateTool("bash", base, allow, { verifyTicket: verifyLive });
+	assert.equal(tool.name, "agy_bash");
+	assert.equal(tool.exposure, "model-only");
+	assert.deepEqual(tool.prepareLoadout?.({} as never), { hiddenDeclarations: ["agy_bash"] });
+	const props = (tool.parameters as { properties: Record<string, unknown> }).properties;
+	assert.ok(props.command, "command prop preserved");
+	for (const field of MARKER_FIELDS) assert.ok(props[field], `marker field ${field} present`);
+	const baseProps = (base.parameters as { properties: Record<string, unknown> }).properties;
+	assert.equal(baseProps[GATE_MARKER], undefined);
+
+	await assert.rejects(
+		tool.execute("c1", { command: "echo hi" }, undefined, undefined, ctxStub),
+		/only accepts internal bridge approval calls/,
+	);
+	assert.equal(log.length, 0, "base builtin must never execute through dedicated tool");
+
+	await assert.rejects(
+		tool.execute("c2", { ...parked({ command: "echo hi" }), __agyTicket: "forged" }, undefined, undefined, ctxStub),
+		/unrecognized or stale approval ticket/,
+	);
+	assert.equal(log.length, 0);
+
+	const allowed = await tool.execute("c3", parked({ command: "npm test" }), undefined, undefined, ctxStub);
+	assert.equal(log.length, 0);
+	const text = (allowed.content as Array<{ text?: string }>)[0]?.text ?? "";
+	assert.match(text, /Approved by approval gate: run_command/);
+
+	const denying = createDedicatedGateTool("bash", base, denyWith("blocked"), { verifyTicket: verifyLive });
+	await assert.rejects(
+		denying.execute("c4", parked({ command: "rm -rf /" }), undefined, undefined, ctxStub),
+		/blocked/,
+	);
+	assert.equal(log.length, 0);
 });

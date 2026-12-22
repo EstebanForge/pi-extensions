@@ -1,3 +1,4 @@
+import { DEDICATED_GATE_TOOL_NAMES } from "./approval-gate.js";
 import type { BridgeTools, Engine } from "./config.js";
 import { POLL_TOOL_NAME } from "./provider.js";
 import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.js";
@@ -69,6 +70,7 @@ const BRIDGE_INTERNAL_TOOLS = new Set([
 	"antigravity",
 	"agy_web_search",
 	"agy_read_url",
+	...DEDICATED_GATE_TOOL_NAMES,
 	POLL_TOOL_NAME,
 	ACTIVATE_SKILL_TOOL_NAME,
 	TOOL_INFO_TOOL_NAME,

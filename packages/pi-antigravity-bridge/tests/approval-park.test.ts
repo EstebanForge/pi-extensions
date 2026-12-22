@@ -356,3 +356,16 @@ test("approval park budget matches the G9 envelope and the staged hook margin", 
 	assert.equal(APPROVAL_PARK_MS, APPROVAL_PARK_TIMEOUT_MS);
 	assert.equal(APPROVAL_PARK_MS, 480_000);
 });
+
+test("provider park: dedicated mode pushes agy_bash/agy_write/agy_edit tool names", () => {
+	const d = new RecordingDriver();
+	const rt = new ToolRoundTrips(d as unknown as StreamDriver);
+	const park = parkSpy(["td1", "td2"]);
+	rt.approvalGateMode = "dedicated";
+	rt.approvalPark = park;
+	rt.onApproval("td1", JSON.parse(hookPayload("run_command", { CommandLine: "npm test" })) as never);
+	rt.onApproval("td2", JSON.parse(hookPayload("write_file", { Path: "/w/a.txt", Content: "hi" })) as never);
+	assert.equal((d.pushed[0] as { name: string }).name, "agy_bash");
+	assert.equal((d.pushed[1] as { name: string }).name, "agy_write");
+	assert.equal((d.pushed[0] as { args: Record<string, unknown> }).args[GATE_MARKER], true);
+});
