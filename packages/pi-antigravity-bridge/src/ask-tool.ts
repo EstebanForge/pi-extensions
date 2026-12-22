@@ -28,6 +28,7 @@ import {
 	buildTimeBudgetNotice,
 	createStopHandler,
 	createWakeSender,
+	createKillTree,
 	MAX_TIMEOUT_MINUTES,
 	CONVERSATIONS_DIR,
 	CONV_ID_RE,
@@ -47,6 +48,7 @@ import { gateHooksStaged } from "./approval-hook.js";
 import { bridgeMcpConfigDir } from "./mcp-server.js";
 import { redactText } from "./redact.js";
 import { acquireBridgeSuppression } from "./mcp-registration.js";
+import { agySpawnDetached } from "./agy-spawn.js";
 import { AGY_EFFORT_ORDER, spawnAgyModelsRaw, toAgyEffort } from "./models.js";
 import { sweepStaleWebAgents, webAgentsRoot } from "./web-tools.js";
 
@@ -72,7 +74,6 @@ THINKING LEVEL (params: thinking, effort - SYNONYMS for one knob):
 // Delegations legitimately run long (research, review, analysis); a short
 // default kills the run mid-task and the caller re-pays the whole prompt.
 const DEFAULT_TIMEOUT_MIN = 30;
-const GRACE_AFTER_TIMEOUT_MS = 5000;
 const STATUS_INTERVAL_MS = 1000;
 const STATUS_TAIL_CHARS = 160;
 
@@ -251,7 +252,7 @@ async function runAgyProcess(o: {
 				cwd: o.cwd,
 				stdio: ["ignore", "pipe", "pipe"],
 				shell: false,
-				detached: true,
+				detached: agySpawnDetached,
 				// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
 				windowsHide: true,
 			});
@@ -285,27 +286,11 @@ async function runAgyProcess(o: {
 				});
 			}
 
-			let sigkillTimer: ReturnType<typeof setTimeout> | undefined;
 			let watchdog: ReturnType<typeof setTimeout> | undefined;
 			let settled = false;
 			let timedOut = false;
-
-			const killTree = () => {
-				try {
-					if (proc.pid) process.kill(-proc.pid, "SIGTERM");
-				} catch {
-					/* process group already gone */
-				}
-				if (!sigkillTimer) {
-					sigkillTimer = setTimeout(() => {
-						try {
-							if (proc.pid) process.kill(-proc.pid, "SIGKILL");
-						} catch {
-							/* give up */
-						}
-					}, GRACE_AFTER_TIMEOUT_MS);
-				}
-			};
+			const killHandle = createKillTree(proc);
+			const killTree = () => killHandle.kill();
 
 			// Hand the tree-kill switch to the background registry before the
 			// watchdog arms, so /agy-stop can land the moment the run exists.
@@ -313,7 +298,7 @@ async function runAgyProcess(o: {
 
 			const cleanup = () => {
 				if (watchdog) clearTimeout(watchdog);
-				if (sigkillTimer) clearTimeout(sigkillTimer);
+				killHandle.dispose();
 				if (o.signal) o.signal.removeEventListener("abort", onAbort);
 				releaseBridge();
 				o.onClose?.();

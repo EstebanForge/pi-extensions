@@ -121,3 +121,64 @@ describe("windowsHide contract (issue #42)", () => {
 		expect(violations).toEqual([]);
 	});
 });
+
+/** Contract test for issue #74: detached spawns on Windows open a new console
+ *  window that windowsHide cannot suppress. src spawns must keep detached off
+ *  win32 (agySpawnDetached) instead of hardcoding true. */
+describe("win32 detached contract (issue #74)", () => {
+	test("no src spawn hardcodes detached: true", () => {
+		const files = collectTsFiles(path.join(PACKAGE_ROOT, "src"));
+		const violations: string[] = [];
+
+		for (const file of files) {
+			const content = fs.readFileSync(file, "utf8");
+			const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true);
+			const importedNames = new Set<string>();
+			const namespaceOrDefaultNames = new Set<string>();
+
+			const visit = (node: ts.Node) => {
+				if (
+					ts.isImportDeclaration(node) &&
+					!node.importClause?.isTypeOnly &&
+					ts.isStringLiteral(node.moduleSpecifier) &&
+					(node.moduleSpecifier.text === "node:child_process" || node.moduleSpecifier.text === "child_process")
+				) {
+					if (node.importClause?.name) namespaceOrDefaultNames.add(node.importClause.name.text);
+					const bindings = node.importClause?.namedBindings;
+					if (bindings && ts.isNamespaceImport(bindings)) namespaceOrDefaultNames.add(bindings.name.text);
+					else if (bindings && ts.isNamedImports(bindings)) {
+						for (const el of bindings.elements) {
+							if (el.isTypeOnly) continue;
+							const orig = el.propertyName?.text ?? el.name.text;
+							if (CHILD_PROCESS_FNS.has(orig)) importedNames.add(el.name.text);
+						}
+					}
+				}
+
+				if (ts.isCallExpression(node)) {
+					const fnName = resolveChildProcessCall(node.expression, importedNames, namespaceOrDefaultNames);
+					const options = findOptionsArg(node.arguments);
+					if (fnName && options) {
+						for (const prop of options.properties) {
+							if (
+								ts.isPropertyAssignment(prop) &&
+								(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+								prop.name.text === "detached" &&
+								prop.initializer.kind === ts.SyntaxKind.TrueKeyword
+							) {
+								const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+								violations.push(`${path.relative(PACKAGE_ROOT, file)}:${line + 1} (${fnName})`);
+							}
+						}
+					}
+				}
+
+				ts.forEachChild(node, visit);
+			};
+
+			visit(sf);
+		}
+
+		expect(violations).toEqual([]);
+	});
+});
