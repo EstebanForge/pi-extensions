@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
+import { withLoopbackNoProxy } from "./proxy-env.js";
 import { redactText } from "./redact.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -154,6 +155,7 @@ export async function runWebAgent(opts: WebRunOptions): Promise<WebRunResult> {
 		stdio: ["ignore", "pipe", "pipe"],
 		detached: agySpawnDetached,
 		windowsHide: true,
+		env: withLoopbackNoProxy(process.env),
 	});
 	let stopped = false;
 	let escalate: ReturnType<typeof setTimeout> | undefined;

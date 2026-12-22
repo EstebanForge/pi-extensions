@@ -434,6 +434,25 @@ describe("acp/driver permission parking", () => {
 		assert.deepEqual(answers, ["always", "always"]);
 	});
 
+	test("allow_always is not reused when the same title carries different input", async () => {
+		let calls = 0;
+		const run = await tracked("permission-different-input", {
+			prompt: "make the file",
+			skipPermissions: false,
+			onPermissionRequest: async () => {
+				calls += 1;
+				return "always";
+			},
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		assert.equal(calls, 2);
+		const answers = (sentRequests(run._logPath) as Array<{ _permissionAnswer?: string }>)
+			.filter((r) => r._permissionAnswer !== undefined)
+			.map((r) => r._permissionAnswer);
+		assert.deepEqual(answers, ["always", "always"]);
+	});
+
 	test("skipPermissions stays synchronous: the handler is never called", async () => {
 		let calls = 0;
 		const run = await tracked("permission", {

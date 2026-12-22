@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `/agy quota` caches a successful usage report for 60 seconds in `<agentDir>/antigravity-bridge/usage-cache.json` (mode 0600, atomic write), so repeated checks skip the `agy --print /usage` spawn while stale, corrupt, or future-dated entries fall through to a fresh fetch ([src/usage.ts](src/usage.ts), [tests/usage.test.ts](tests/usage.test.ts)).
+- Tool argument normalization renames unambiguous string aliases (for example `path` to `file_path`), rejects missing required keys with a rendered signature for direct MCP tools and `bridge_call_tool`, and logs renamed keys ([src/tool-args.ts](src/tool-args.ts), [src/mcp-server.ts](src/mcp-server.ts), [src/bridge-catalog.ts](src/bridge-catalog.ts), [tests/tool-args.test.ts](tests/tool-args.test.ts), [tests/mcp-server.test.ts](tests/mcp-server.test.ts), [tests/bridge-catalog.test.ts](tests/bridge-catalog.test.ts)).
+
+### Changed
+
+- ACP `allow_always` / `reject_always` memory keys include a digest of `toolCall.rawInput` and `toolCall.locations`, so identical titles over different inputs prompt again ([src/acp/connection.ts](src/acp/connection.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts), [tests/permission-key.test.ts](tests/permission-key.test.ts)).
+
+### Fixed
+
+- Every spawned `agy` process inherits loopback hosts (`localhost`, `127.0.0.1`, `::1`) in both `NO_PROXY` and `no_proxy`, preserving existing entries and mirroring a single spelling to both, so user proxy settings cannot route local MCP traffic off loopback ([src/proxy-env.ts](src/proxy-env.ts), [tests/proxy-env.test.ts](tests/proxy-env.test.ts)).
+
 ## [1.23.13] - 2026-12-22
 
 ### Fixed

@@ -13,10 +13,50 @@
 // — but a pure-ACP install without the CLI cannot fetch it; the command
 // layer fails closed with a pointer instead of a raw error.
 
+import fs from "node:fs";
+import path from "node:path";
+import { writeJsonAtomic } from "./atomic-write.js";
+import { bridgeDir } from "./config.js";
 import { spawnAgyRaw } from "./models.js";
 
 export const USAGE_TIMEOUT_MS = 30_000;
+export const USAGE_CACHE_TTL_MS = 60_000;
 const USAGE_CAP_BYTES = 1024 * 1024;
+
+interface UsageCache {
+	raw: string;
+	savedAt: number;
+}
+
+export function usageCachePath(): string {
+	return path.join(bridgeDir(), "usage-cache.json");
+}
+
+function readUsageCache(cachePath: string): UsageCache | null {
+	try {
+		const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8")) as unknown;
+		if (
+			parsed &&
+			typeof parsed === "object" &&
+			!Array.isArray(parsed) &&
+			typeof (parsed as UsageCache).raw === "string" &&
+			typeof (parsed as UsageCache).savedAt === "number"
+		) {
+			return parsed as UsageCache;
+		}
+	} catch {
+		/* missing or corrupt: treat as no cache */
+	}
+	return null;
+}
+
+function writeUsageCache(raw: string, cachePath: string): void {
+	try {
+		writeJsonAtomic(cachePath, { raw, savedAt: Date.now() });
+	} catch {
+		/* best effort: next call re-spawns */
+	}
+}
 
 export interface AgyQuotaBucket {
 	id?: string;
@@ -115,7 +155,19 @@ export function parseAgyUsageJson(text: string): AgyQuotaReport {
  *  the model catalog; the caller renders the difference. The spawn watchdog
  *  runs 5s past agy's own --print-timeout so the CLI's clean timeout-exit
  *  always wins the race over our SIGKILL. */
-export async function fetchAgyQuota(binary: string): Promise<AgyQuotaReport | undefined> {
+export async function fetchAgyQuota(
+	binary: string,
+	cachePath: string = usageCachePath(),
+): Promise<AgyQuotaReport | undefined> {
+	const cached = readUsageCache(cachePath);
+	const age = cached ? Date.now() - cached.savedAt : -1;
+	if (cached && age >= 0 && age < USAGE_CACHE_TTL_MS) {
+		try {
+			return parseAgyUsageJson(cached.raw);
+		} catch {
+			/* corrupt cache: fall through to a fresh fetch */
+		}
+	}
 	const raw = await spawnAgyRaw(
 		binary,
 		["--print", "/usage", "--output-format", "json", "--print-timeout", `${Math.ceil(USAGE_TIMEOUT_MS / 1000)}s`],
@@ -124,7 +176,9 @@ export async function fetchAgyQuota(binary: string): Promise<AgyQuotaReport | un
 	);
 	if (raw === "") return undefined;
 	try {
-		return parseAgyUsageJson(raw);
+		const report = parseAgyUsageJson(raw);
+		writeUsageCache(raw, cachePath);
+		return report;
 	} catch {
 		return undefined;
 	}

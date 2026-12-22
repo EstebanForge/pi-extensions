@@ -160,6 +160,29 @@ async function handle(msg) {
       });
       return;
     }
+    if (scenario === "permission-different-input" && id === 100) {
+      send({
+        jsonrpc: "2.0",
+        id: 101,
+        method: "session/request_permission",
+        params: {
+          sessionId,
+          toolCall: {
+            toolCallId: "t2",
+            kind: "edit",
+            status: "pending",
+            title: "Run create_file?",
+            rawInput: { path: "/b" },
+          },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "always", name: "Always allow", kind: "allow_always" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        },
+      });
+      return;
+    }
     if (scenario === "permission-late" && id === 100) {
       // The client's dialog loses the park race (its answer lands late).
       // The second, identical request must NOT inherit the late answer.
@@ -424,14 +447,20 @@ async function handle(msg) {
         streaming = false;
         return;
       }
-      if (scenario === "permission" || scenario === "permission-twice" || scenario === "permission-late" || scenario === "permission-cancel") {
+      if (scenario === "permission" || scenario === "permission-twice" || scenario === "permission-different-input" || scenario === "permission-late" || scenario === "permission-cancel") {
         send({
           jsonrpc: "2.0",
           id: 100,
           method: "session/request_permission",
           params: {
             sessionId,
-            toolCall: { toolCallId: "t1", kind: "edit", status: "pending", title: "Run create_file?" },
+            toolCall: {
+              toolCallId: "t1",
+              kind: "edit",
+              status: "pending",
+              title: "Run create_file?",
+              ...(scenario === "permission-different-input" ? { rawInput: { path: "/a" } } : {}),
+            },
             options: [
               { optionId: "allow", name: "Allow", kind: "allow_once" },
               { optionId: "always", name: "Always allow", kind: "allow_always" },

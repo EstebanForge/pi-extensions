@@ -1,6 +1,11 @@
 import type { BridgeTools, Engine } from "./config.js";
 import { POLL_TOOL_NAME } from "./provider.js";
 import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.js";
+import {
+	inspectToolArguments,
+	missingArgumentsError,
+	normalizeToolArguments,
+} from "./tool-args.js";
 
 export interface BridgeToolInfo {
 	name: string;
@@ -303,15 +308,24 @@ export function parseBridgeCallRequest(
 ): { ok: true; name: string; args: Record<string, unknown> } | { ok: false; error: string } {
 	const name = typeof raw.name === "string" ? raw.name.trim() : "";
 	if (!name) return { ok: false, error: "Error: name must be a non-empty string" };
-	if (BRIDGE_INTERNAL_TOOLS.has(name) || !authorized.some((t) => t.name === name)) {
+	const target = authorized.find((t) => t.name === name);
+	if (BRIDGE_INTERNAL_TOOLS.has(name) || !target) {
 		return { ok: false, error: `Pi tool ${name} is not active or not exposed to Antigravity` };
 	}
+	const finish = (args: Record<string, unknown>): { ok: true; name: string; args: Record<string, unknown> } | { ok: false; error: string } => {
+		const normalized = normalizeToolArguments(target.parameters, args);
+		const { missing } = inspectToolArguments(target.parameters, normalized.arguments);
+		if (missing.length > 0) {
+			return { ok: false, error: `Error: ${missingArgumentsError(name, target.parameters, missing)}` };
+		}
+		return { ok: true, name, args: normalized.arguments };
+	};
 	const rawJson = raw.arguments_json;
 	if (rawJson === undefined || rawJson === null || rawJson === "") {
-		return { ok: true, name, args: {} };
+		return finish({});
 	}
 	if (typeof rawJson === "object" && !Array.isArray(rawJson)) {
-		return { ok: true, name, args: rawJson as Record<string, unknown> };
+		return finish(rawJson as Record<string, unknown>);
 	}
 	if (typeof rawJson !== "string") {
 		return { ok: false, error: "Error: arguments_json must be a stringified JSON object" };
@@ -321,7 +335,7 @@ export function parseBridgeCallRequest(
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 			return { ok: false, error: "Error: arguments_json must decode to a JSON object" };
 		}
-		return { ok: true, name, args: parsed as Record<string, unknown> };
+		return finish(parsed as Record<string, unknown>);
 	} catch (err) {
 		return { ok: false, error: `Error: invalid arguments_json (${err instanceof Error ? err.message : String(err)})` };
 	}

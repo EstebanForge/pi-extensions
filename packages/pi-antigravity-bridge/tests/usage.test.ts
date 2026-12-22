@@ -18,6 +18,7 @@ import {
 	parseAgyUsageJson,
 	quotaBar,
 	resetLabel,
+	USAGE_CACHE_TTL_MS,
 } from "../src/usage.js";
 
 /** Live-verified payload shape (probe 2026-09-24, agy 1.2.10). */
@@ -163,13 +164,81 @@ test("formatAgyQuotaReport: 5h before weekly, percent and reset rendered", () =>
 
 test("fetchAgyQuota: fake binary end-to-end", async () => {
 	const bin = makeFakeBinary(REAL_PAYLOAD);
-	const report = await fetchAgyQuota(bin);
-	assert.equal(report?.groups.length, 2);
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-usage-e2e-"));
+	try {
+		const report = await fetchAgyQuota(bin, path.join(dir, "usage-cache.json"));
+		assert.equal(report?.groups.length, 2);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("fetchAgyQuota: missing binary or junk degrades to undefined", async () => {
 	const missing = path.join(os.tmpdir(), `agy-missing-${process.pid}-${Math.random()}`);
-	assert.equal(await fetchAgyQuota(missing), undefined);
+	const cache = path.join(os.tmpdir(), `agy-usage-cache-missing-${process.pid}-${Math.random()}.json`);
+	assert.equal(await fetchAgyQuota(missing, cache), undefined);
 	const junk = makeFakeBinary("welcome to agy! enter your password:");
-	assert.equal(await fetchAgyQuota(junk), undefined);
+	const junkCache = path.join(os.tmpdir(), `agy-usage-cache-junk-${process.pid}-${Math.random()}.json`);
+	assert.equal(await fetchAgyQuota(junk, junkCache), undefined);
+});
+
+function makeCountingBinary(output: string): { bin: string; countFile: string; dir: string } {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-usage-count-"));
+	const bin = path.join(dir, "agy");
+	const out = path.join(dir, "out.txt");
+	const countFile = path.join(dir, "count.txt");
+	fs.writeFileSync(out, output);
+	fs.writeFileSync(
+		bin,
+		`#!/bin/sh\necho x >> ${JSON.stringify(countFile)}\ncat ${JSON.stringify(out)}\n`,
+		{ mode: 0o755 },
+	);
+	return { bin, countFile, dir };
+}
+
+test("fetchAgyQuota: fresh cache skips the spawn, stale cache refreshes", async () => {
+	const { bin, countFile, dir } = makeCountingBinary(REAL_PAYLOAD);
+	const cachePath = path.join(dir, "usage-cache.json");
+	try {
+		const first = await fetchAgyQuota(bin, cachePath);
+		assert.equal(first?.groups.length, 2);
+		const second = await fetchAgyQuota(bin, cachePath);
+		assert.equal(second?.groups.length, 2);
+		assert.equal(fs.readFileSync(countFile, "utf8").trim().split("\n").length, 1);
+
+		const cached = JSON.parse(fs.readFileSync(cachePath, "utf8")) as { raw: string; savedAt: number };
+		cached.savedAt = Date.now() - USAGE_CACHE_TTL_MS - 1_000;
+		fs.writeFileSync(cachePath, JSON.stringify(cached));
+		const third = await fetchAgyQuota(bin, cachePath);
+		assert.equal(third?.groups.length, 2);
+		assert.equal(fs.readFileSync(countFile, "utf8").trim().split("\n").length, 2);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("fetchAgyQuota: corrupt cache falls through to a fresh fetch", async () => {
+	const { bin, countFile, dir } = makeCountingBinary(REAL_PAYLOAD);
+	const cachePath = path.join(dir, "usage-cache.json");
+	try {
+		fs.writeFileSync(cachePath, "not json");
+		const report = await fetchAgyQuota(bin, cachePath);
+		assert.equal(report?.groups.length, 2);
+		assert.equal(fs.readFileSync(countFile, "utf8").trim().split("\n").length, 1);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("fetchAgyQuota: future cache timestamp is treated as stale", async () => {
+	const { bin, countFile, dir } = makeCountingBinary(REAL_PAYLOAD);
+	const cachePath = path.join(dir, "usage-cache.json");
+	try {
+		fs.writeFileSync(cachePath, JSON.stringify({ raw: REAL_PAYLOAD, savedAt: Date.now() + 60_000 }));
+		const report = await fetchAgyQuota(bin, cachePath);
+		assert.equal(report?.groups.length, 2);
+		assert.equal(fs.readFileSync(countFile, "utf8").trim().split("\n").length, 1);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 });

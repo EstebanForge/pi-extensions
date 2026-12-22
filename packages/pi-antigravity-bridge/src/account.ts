@@ -7,6 +7,7 @@
 
 import { spawn } from "node:child_process";
 import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
+import { withLoopbackNoProxy } from "./proxy-env.js";
 
 const DEFAULT_STATUS_TIMEOUT_MS = 5_000;
 const DEFAULT_ACP_TIMEOUT_MS = 15_000;
@@ -92,6 +93,7 @@ function probeLoginStatus(binary: string, timeoutMs: number): Promise<AgyLoginSt
 				shell: false,
 				detached: agySpawnDetached,
 				windowsHide: true,
+				env: withLoopbackNoProxy(process.env),
 			});
 		} catch {
 			finish({ status: "unavailable" });
@@ -138,6 +140,7 @@ function probeAcpTier(binary: string, timeoutMs: number): { promise: Promise<str
 				shell: false,
 				detached: agySpawnDetached,
 				windowsHide: true,
+				env: withLoopbackNoProxy(process.env),
 			});
 		} catch {
 			finish(undefined);

@@ -49,6 +49,7 @@ import { bridgeMcpConfigDir } from "./mcp-server.js";
 import { redactText } from "./redact.js";
 import { acquireBridgeSuppression } from "./mcp-registration.js";
 import { agySpawnDetached } from "./agy-spawn.js";
+import { withLoopbackNoProxy } from "./proxy-env.js";
 import { AGY_EFFORT_ORDER, spawnAgyModelsRaw, toAgyEffort } from "./models.js";
 import { sweepStaleWebAgents, webAgentsRoot } from "./web-tools.js";
 
@@ -255,6 +256,7 @@ async function runAgyProcess(o: {
 				detached: agySpawnDetached,
 				// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
 				windowsHide: true,
+				env: withLoopbackNoProxy(process.env),
 			});
 			proc.stdout?.setEncoding("utf8");
 			proc.stderr?.setEncoding("utf8");

@@ -24,6 +24,7 @@ import { parkedTurnAnswer } from "./parked-turn.js";
 import { defaultCliSettingsPath, ensureQueuedMessagesInFile } from "./queued-messages.js";
 import { redactText } from "./redact.js";
 import { raceQueuedRun } from "./turn-queue.js";
+import { withLoopbackNoProxy } from "./proxy-env.js";
 import { StreamSanitizer, sanitizeSystemMessage } from "./stream-sanitizer.js";
 import {
 	effectiveIdleTimeoutMs,
@@ -496,6 +497,7 @@ export class StreamDriver implements TurnDriver {
 			stdio: ["pipe", "pipe", "pipe"],
 			detached: process.platform !== "win32",
 			windowsHide: true,
+			env: withLoopbackNoProxy(process.env),
 		});
 		this.#child = child;
 		// Kept past #killChild: close() must wait on THIS pid even after the

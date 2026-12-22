@@ -15,6 +15,7 @@
 //     LIST; a dead URL is accepted at session time (lazy connect)
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { frameCarriesUsage } from "./events.js";
 import { buildPromptBlocks } from "./frame-pack.js";
 import type { AgyUsage } from "../driver-types.js";
@@ -23,6 +24,7 @@ import { JsonRpcResponseError, JsonRpcSession, JsonRpcTimeoutError } from "./jso
 import { mergeGateGroupIntoAcpHome } from "../approval-hook.js";
 import { stageLeanAgentInHome } from "../lean-agent.js";
 import { removeStagedAgyHome, stageAgyHome } from "./home.js";
+import { withLoopbackNoProxy } from "../proxy-env.js";
 
 export interface AcpMcpServer {
 	name: string;
@@ -104,7 +106,13 @@ export interface AcpPermissionOption {
 export interface AcpPermissionRequest {
 	sessionId?: string;
 	options: AcpPermissionOption[];
-	toolCall?: { toolCallId?: string; kind?: string; title?: string };
+	toolCall?: {
+		toolCallId?: string;
+		kind?: string;
+		title?: string;
+		rawInput?: unknown;
+		locations?: unknown;
+	};
 }
 
 export type AcpPermissionHandler = (req: AcpPermissionRequest) => Promise<string | null | undefined>;
@@ -121,6 +129,30 @@ function permissionToolIdentity(params: AcpPermissionRequest | undefined): Recor
 	return out;
 }
 
+
+function stableJson(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+	if (value !== null && typeof value === "object") {
+		const entries = Object.entries(value as Record<string, unknown>)
+			.filter(([, item]) => item !== undefined)
+			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+			.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`);
+		return `{${entries.join(",")}}`;
+	}
+	return JSON.stringify(value) ?? "null";
+}
+
+/** Memory identity for an allow_always/reject_always answer: kind, title, and
+ *  a digest of the request input/locations so identical titles over different
+ *  arguments cannot inherit a prior answer. */
+export function permissionMemoryKey(toolCall: AcpPermissionRequest["toolCall"]): string | undefined {
+	if (!toolCall || typeof toolCall.title !== "string" || toolCall.title.length === 0) return undefined;
+	const detail = createHash("sha256")
+		.update(stableJson({ rawInput: toolCall.rawInput, locations: toolCall.locations }))
+		.digest("hex")
+		.slice(0, 16);
+	return `${toolCall.kind ?? ""}|${toolCall.title}|${detail}`;
+}
 
 export class AcpConnection {
 	#opts: AcpConnectionOptions;
@@ -146,8 +178,8 @@ export class AcpConnection {
 	/** Parked permission dialogs: each entry settles its own request as
 	 *  cancelled. Cancellation and connection death drain the set. */
 	#permissionPending = new Set<() => void>();
-	/** allow_always / reject_always answers, keyed by toolCall kind|title for
-	 *  the life of this connection: identical requests skip the dialog. */
+	/** allow_always / reject_always answers, keyed by toolCall kind|title|input
+	 *  digest for the life of this connection: identical requests skip the dialog. */
 	#permissionMemory = new Map<string, string>();
 
 	constructor(opts: AcpConnectionOptions) {
@@ -236,7 +268,7 @@ export class AcpConnection {
 				stdio: ["pipe", "pipe", "pipe"],
 				detached: process.platform !== "win32",
 				windowsHide: true,
-				...(this.#opts.extraEnv ? { env: { ...process.env, ...this.#opts.extraEnv } } : {}),
+				env: withLoopbackNoProxy({ ...process.env, ...this.#opts.extraEnv }),
 			});
 		} catch (err) {
 			this.#releaseHome();
@@ -465,7 +497,7 @@ export class AcpConnection {
 	 *  parks the request — the reply waits for the human — while every other
 	 *  path fail-closes synchronously: no handler, esc, throw, timeout,
 	 *  connection death. A chosen *_always option is remembered per connection
-	 *  for identical later requests (same toolCall kind+title). */
+	 *  for identical later requests (same toolCall kind+title+input digest). */
 	#answerPermission(params: AcpPermissionRequest): Promise<unknown> {
 		const options = Array.isArray(params?.options) ? params.options : [];
 		const allow = options.find((o) => typeof o.kind === "string" && o.kind.startsWith("allow"));
@@ -485,9 +517,9 @@ export class AcpConnection {
 					: { outcome: { outcome: "cancelled" } },
 			);
 		}
-		// Always-memory needs a stable identity: the title. Without one, every
-		// untitled call would collapse onto one key and inherit its answer.
-		const memKey = params?.toolCall?.title ? `${params.toolCall.kind ?? ""}|${params.toolCall.title}` : undefined;
+		// Always-memory needs a stable identity: title plus the request input.
+		// Without a title every untitled call would collapse onto one key.
+		const memKey = permissionMemoryKey(params?.toolCall);
 		const remembered = memKey !== undefined ? this.#permissionMemory.get(memKey) : undefined;
 		if (remembered !== undefined && options.some((o) => o.optionId === remembered)) {
 			this.#opts.log("permission", { optionId: remembered, policy: "memory", tool: permissionToolIdentity(params) });

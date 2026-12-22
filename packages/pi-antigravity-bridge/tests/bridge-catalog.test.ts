@@ -589,3 +589,32 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 		expect(names(bridgedPiTools(legacy, legacyActive, "mcp", new Set(), "stream-json"))).toEqual([]);
 	});
 });
+
+it("parseBridgeCallRequest normalizes target tool aliases and reports missing keys", () => {
+	const authorized = [
+		{
+			name: "edit",
+			parameters: {
+				type: "object",
+				properties: { file_path: { type: "string" }, old: { type: "string" } },
+				required: ["file_path"],
+			},
+		},
+	];
+	expect(parseBridgeCallRequest({ name: "edit", arguments_json: '{"path":"/a","old":"x"}' }, authorized)).toEqual({
+		ok: true,
+		name: "edit",
+		args: { file_path: "/a", old: "x" },
+	});
+	const missing = parseBridgeCallRequest({ name: "edit", arguments_json: "{}" }, authorized);
+	expect(missing.ok).toBe(false);
+	if (!missing.ok) {
+		expect(missing.error).toContain("missing required argument file_path");
+		expect(missing.error).toContain("edit(file_path: string, old?: string)");
+	}
+	expect(parseBridgeCallRequest({ name: "edit", arguments_json: { path: "/a", old: "x" } }, authorized)).toEqual({
+		ok: true,
+		name: "edit",
+		args: { file_path: "/a", old: "x" },
+	});
+});

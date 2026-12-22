@@ -25,6 +25,7 @@ import type { Api, Model, ThinkingLevel, ThinkingLevelMap } from "@earendil-work
 
 import { bridgeDir } from "./config.js";
 import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
+import { withLoopbackNoProxy } from "./proxy-env.js";
 
 const DISCOVERY_TIMEOUT_MS = 8_000;
 
@@ -148,6 +149,7 @@ export async function spawnAgyRaw(
 				detached: agySpawnDetached,
 				// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
 				windowsHide: true,
+				env: withLoopbackNoProxy(process.env),
 			});
 			proc.stdout?.setEncoding("utf8");
 			let out = "";
