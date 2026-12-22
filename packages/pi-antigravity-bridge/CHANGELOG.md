@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.23.13] - 2026-12-22
+
+### Fixed
+
+- `AskAntigravity` no longer opens a console window on Windows (issue #74). The `agy` spawn keeps `detached` off win32 (`agySpawnDetached`) and tree kills go through `createKillTree` from `@estebanforge/pi-ask-shared`, so timeouts and `/agy-stop` use `taskkill /T /F` on Windows ([src/ask-tool.ts](src/ask-tool.ts), [tests/windows-hide.test.ts](tests/windows-hide.test.ts)).
+
 ## [1.23.12] - 2026-12-21
 
 ### Fixed
