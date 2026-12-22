@@ -2118,9 +2118,15 @@ describe("acp/driver elicitation opt-in", () => {
 		assert.equal(outcome.aborted, true);
 		assert.equal(aborted, true);
 		assert.equal(run.driver.snapshot().acp?.kills, 0);
-		const answer = (sentRequests(run._logPath) as Array<{ _elicitationResponse?: { action?: string } }>).find(
-			(r) => r._elicitationResponse !== undefined,
-		);
+		// Wait for the fake ACP child process to flush the cancel response to its log.
+		const deadline = Date.now() + 2_000;
+		let answer: { _elicitationResponse?: { action?: string } } | undefined;
+		while (!answer && Date.now() < deadline) {
+			answer = (sentRequests(run._logPath) as Array<{ _elicitationResponse?: { action?: string } }>).find(
+				(r) => r._elicitationResponse !== undefined,
+			);
+			if (!answer) await new Promise((r) => setTimeout(r, 20));
+		}
 		assert.equal(answer?._elicitationResponse?.action, "cancel");
 		run.cleanup();
 	}, 15_000);
