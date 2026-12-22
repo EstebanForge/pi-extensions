@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.8] - 2026-12-22
+
+### Fixed
+
+- `runProcess` no longer opens a console window on Windows (issue #74). It sets `windowsHide: true` and keeps `detached` off win32, where `detached` starts a new console window that `windowsHide` cannot suppress.
+
 ## [0.1.7] - 2026-11-24
 
 ### Changed
