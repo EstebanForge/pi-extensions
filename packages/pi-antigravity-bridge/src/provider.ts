@@ -328,7 +328,10 @@ export const SYSTEM_PROMPT_END = "[END SYSTEM PROMPT]";
  *  ask_user_question and the question never displayed. Rides the systemPrompt
  *  gate: the note ships only when the system prompt ships. */
 export const TOOL_PRIORITY_NOTE =
-	"[Tool priority: this conversation runs inside pi, not as a standalone agy session; the user only sees what surfaces in pi. Native interactive tools, for example ask_question, never reach the user. When a Pi Bridge tool covers the same purpose, always use the Pi Bridge tool; for user questions use ask_user_question. Image files are visible to you: the Pi Bridge read tool returns image files as visible images (png, jpg, webp, gif, bmp), so never claim you cannot view images. Extension Pi tools not declared directly are listed in bridge_tool_info; call bridge_tool_info to inspect their description and schema, then call bridge_call_tool to run them. When a bridge call answers STILL RUNNING, poll bridge_poll_result before doing other work: until you poll, the result (including any image) stays undelivered to you. If a poll answer tells you to stop polling and end your turn, obey it: the result is delivered as your next message. Delegate subagent work the same way: when pi's tool list includes a delegation tool (for example subagent, Agent, agent_spawn, agent_wait, or subagent_run), always delegate through it and never through the native invoke_subagent, run_subagent, or manage_subagents; use native ones only if no pi delegation tool is listed, because native subagents run inside agy and are invisible to pi and anything watching it. Long-running bridge calls do not fail: after ~20 seconds the bridge answers STILL RUNNING with a callId; fetch the result with bridge_poll_result and poll until it lands. Your turn ends when your reply ends, and pi never waits for agy's own wake-ups: never let a native run_command go to the background (keep WaitMsBeforeAsync at 0 for foreground runs and native commands under two minutes, since longer foreground waits hit pi's idle cap and kill the turn; wrap long commands in timeout and run anything longer through the Pi Bridge bash tool, which keeps it inside your turn, and poll bridge_poll_result if it answers STILL RUNNING) and never use the native schedule tool or timers. A task left running when you reply outlives your turn: its wake-up cannot call Pi Bridge tools, and a delegated subagent session is already gone when it fires.]";
+	"[Tool priority: this conversation runs inside pi, not as a standalone agy session; the user only sees what surfaces in pi. Native interactive tools, for example ask_question, never reach the user unless ACP elicitation is enabled. When a Pi Bridge tool covers the same purpose, always use the Pi Bridge tool; for user questions use ask_user_question. Image files are visible to you: the Pi Bridge read tool returns image files as visible images (png, jpg, webp, gif, bmp), so never claim you cannot view images. Extension Pi tools not declared directly are listed in bridge_tool_info; call bridge_tool_info to inspect their description and schema, then call bridge_call_tool to run them. When a bridge call answers STILL RUNNING, poll bridge_poll_result before doing other work: until you poll, the result (including any image) stays undelivered to you. If a poll answer tells you to stop polling and end your turn, obey it: the result is delivered as your next message. Delegate subagent work the same way: when pi's tool list includes a delegation tool (for example subagent, Agent, agent_spawn, agent_wait, or subagent_run), always delegate through it and never through the native invoke_subagent, run_subagent, or manage_subagents; use native ones only if no pi delegation tool is listed, because native subagents run inside agy and are invisible to pi and anything watching it. Long-running bridge calls do not fail: after ~20 seconds the bridge answers STILL RUNNING with a callId; fetch the result with bridge_poll_result and poll until it lands. Your turn ends when your reply ends, and pi never waits for agy's own wake-ups: never let a native run_command go to the background (keep WaitMsBeforeAsync at 0 for foreground runs and native commands under two minutes, since longer foreground waits hit pi's idle cap and kill the turn; wrap long commands in timeout and run anything longer through the Pi Bridge bash tool, which keeps it inside your turn, and poll bridge_poll_result if it answers STILL RUNNING) and never use the native schedule tool or timers. A task left running when you reply outlives your turn: its wake-up cannot call Pi Bridge tools, and a delegated subagent session is already gone when it fires.]";
+
+export const ELICITATION_NOTE =
+	"[ACP elicitation is enabled: native ask_question reaches the user through a structured dialog. Use it for structured questions when Pi Bridge ask_user_question is not the better fit.]";
 
 /** Assemble the full agy prompt: system prompt block, pi-side digest, user
  *  prompt. Empty parts are dropped. Pure; exported for unit testing.
@@ -368,7 +371,7 @@ export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpToolsDirect?: boolean; lean?: boolean; sysPromptUpdate?: boolean; userAppend?: string },
+	options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpToolsDirect?: boolean; lean?: boolean; sysPromptUpdate?: boolean; userAppend?: string; elicitation?: boolean },
 ): string {
 	const parts: string[] = [];
 	if (systemPrompt) {
@@ -392,9 +395,10 @@ export function buildFullPrompt(
  *  staged agent file (which concatenates the notes without buildFullPrompt).
  *  Lean sessions ship NO notes: every note asserts a typed per-tool surface
  *  a lean agent never has; the staged lean agent body is the protocol. */
-function toolNotes(options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpToolsDirect?: boolean; lean?: boolean }): string {
+function toolNotes(options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpToolsDirect?: boolean; lean?: boolean; elicitation?: boolean }): string {
 	if (options?.lean) return "";
 	const parts = [TOOL_PRIORITY_NOTE];
+	if (options?.elicitation) parts.push(ELICITATION_NOTE);
 	if (options?.acpToolsDirect) parts.push(ACP_TOOL_NOTE);
 	if (options?.codemodeMixed) parts.push(CODEMODE_MIXED_NOTE);
 	if (options?.codemodeOnly) parts.push(CODEMODE_NOTE);
@@ -2530,7 +2534,7 @@ async function runTurnDriver(
 				: null;
 			if (!fbSys && !freshDigest?.text) return undefined;
 			return {
-				prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text }) + stageImageNote(imgs),
+				prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text, elicitation: config.acp.elicitation }) + stageImageNote(imgs),
 				contextBlock: freshDigest?.text
 					? {
 							uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
@@ -2594,7 +2598,7 @@ async function runTurnDriver(
 			let syncInput: ReturnType<AcpHistorySync["inputFor"]> | undefined;
 			try {
 				syncInput = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text, sysPromptUpdate: sysPlan.ship === "update" }) + stageImageNote(syncImages),
+					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text, sysPromptUpdate: sysPlan.ship === "update", elicitation: config.acp.elicitation }) + stageImageNote(syncImages),
 					images: syncImages,
 				});
 			} catch (err) {
@@ -2655,7 +2659,7 @@ async function runTurnDriver(
 							try {
 								const fresh = turn.loadFailed({
 									prompt:
-										buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text }) +
+										buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpToolsDirect, lean, userAppend: userAppend.text, elicitation: config.acp.elicitation }) +
 										stageImageNote(syncImages),
 									images: syncImages,
 								});
@@ -2868,6 +2872,7 @@ async function runTurnDriver(
 						acpToolsDirect,
 						lean,
 						userAppend: userAppend.text,
+						elicitation: config.acp.elicitation,
 						// Inert unless sysPrompt is set (update ship): the preamble
 						// swap only applies inside a shipped block.
 						sysPromptUpdate: sysPlan?.ship === "update",

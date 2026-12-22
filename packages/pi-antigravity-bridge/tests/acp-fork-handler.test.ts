@@ -106,10 +106,14 @@ async function setupHarness() {
 
 	const mount = async () => {
 		const handlers: Record<string, Handler[]> = {};
+		const commands = new Map<string, (args: string, ctx: unknown) => Promise<void> | void>();
 		let streamSimple: BridgeStreamSimple | undefined;
 		const pi = nooped({
 			registerProvider: (_name: string, def: { streamSimple?: BridgeStreamSimple }) => {
 				streamSimple = def.streamSimple;
+			},
+			registerCommand: (name: string, opts: { handler: (args: string, ctx: unknown) => Promise<void> | void }) => {
+				commands.set(name, opts.handler);
 			},
 			getSettings: () => ({}),
 			getAllTools: () => [],
@@ -121,6 +125,7 @@ async function setupHarness() {
 		await factory(pi);
 		return {
 			handlers,
+			commands,
 			streamSimple: streamSimple!,
 			emit: async (name: string, event: unknown, ctx: unknown) => {
 				for (const h of handlers[name] ?? []) await h(event, ctx);
@@ -137,9 +142,11 @@ async function setupHarness() {
 			}),
 			{ sessionId },
 		);
-		for await (const _ev of stream) {
-			// drain
+		let text = "";
+		for await (const ev of stream) {
+			if (ev.type === "text_delta") text += ev.delta;
 		}
+		return text;
 	};
 
 	const cleanup = async () => {
@@ -286,5 +293,86 @@ describe("tip /clone handler handoff", () => {
 		expect(bridgeRealm().store.get(cloneKey)).toBeNull();
 		expect(bridgeRealm().consumeFork(parentFile, 3)).toEqual({});
 		await inst2.emit("session_shutdown", { reason: "quit" }, cloneCtx);
+	});
+});
+
+describe("/agy sessions import handler", () => {
+	test("imports a replayed session, binds the fork id, and writes messages", async () => {
+		const h = await setupHarness();
+		activeCleanup = h.cleanup;
+		process.env.ACP_FAKE_SCENARIO = "load-replay-rich";
+		const ctx = makeCtx(h.workspace, { sessionId: "cur-sid", sessionFile: path.join(h.dir, "cur.jsonl"), leafId: "leaf", branchLen: 0 });
+		const inst = await h.mount();
+		await inst.emit("session_start", { reason: "startup" }, ctx);
+		const notes: string[] = [];
+		const appended: unknown[] = [];
+		const info: string[] = [];
+		let replacedSessionId: string | undefined;
+		const cmdCtx = {
+			cwd: h.workspace,
+			model: undefined,
+			ui: {
+				hasUI: true,
+				select: async (_title: string, options: string[]) => options[0],
+				input: async () => undefined,
+				notify: (message: string) => notes.push(message),
+			},
+			newSession: async (opts: {
+				setup?: (sm: { appendMessage: (m: unknown) => void; appendSessionInfo: (t: string) => void }) => Promise<void>;
+				withSession?: (replacedCtx: unknown) => Promise<void>;
+			}) => {
+				const sm = {
+					appendMessage: (m: unknown) => appended.push(m),
+					appendSessionInfo: (t: string) => info.push(t),
+				};
+				await opts.setup?.(sm);
+				replacedSessionId = "new-sid";
+				await opts.withSession?.({
+					cwd: h.workspace,
+					sessionManager: { getSessionId: () => replacedSessionId },
+					ui: { notify: (message: string) => notes.push(message) },
+				});
+				return { cancelled: false };
+			},
+		};
+		await inst.commands.get("agy")!("sessions", cmdCtx);
+		expect(appended.length).toBe(4);
+		expect(info).toEqual(["Saved Session"]);
+		expect(notes.some((n) => n.includes("forked copy"))).toBe(true);
+		const key = sessionKey({ sessionId: "new-sid" }, h.workspace, "acp", false);
+		expect(bridgeRealm().store.get(key)?.conversationId).toBe("forked-saved-session-0001");
+		const requests = fs.readFileSync(h.logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		expect(requests.some((r) => r.method === "session/fork")).toBe(true);
+		await inst.emit("session_shutdown", { reason: "quit" }, ctx);
+	});
+});
+
+describe("/agy elicitation guards", () => {
+	test("config off cancels an unsolicited elicitation request", async () => {
+		const h = await setupHarness();
+		activeCleanup = h.cleanup;
+		process.env.ACP_FAKE_SCENARIO = "elicitation";
+		const ctx = makeCtx(h.workspace, { sessionId: "cur-sid", sessionFile: path.join(h.dir, "cur.jsonl"), leafId: "leaf", branchLen: 0 });
+		const inst = await h.mount();
+		await inst.emit("session_start", { reason: "startup" }, ctx);
+		const text = await h.runTurn(inst.streamSimple, "cur-sid");
+		expect(text).toContain("ELICIT-cancel");
+		await inst.emit("session_shutdown", { reason: "quit" }, ctx);
+	});
+
+	test("config on without a Pi UI still cancels fail-closed", async () => {
+		const h = await setupHarness();
+		activeCleanup = h.cleanup;
+		const cfgPath = path.join(h.dir, "agent", "antigravity-bridge", "config.json");
+		const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+		cfg.acp = { ...(cfg.acp ?? {}), elicitation: true };
+		fs.writeFileSync(cfgPath, JSON.stringify(cfg));
+		process.env.ACP_FAKE_SCENARIO = "elicitation";
+		const ctx = makeCtx(h.workspace, { sessionId: "cur-sid", sessionFile: path.join(h.dir, "cur.jsonl"), leafId: "leaf", branchLen: 0 });
+		const inst = await h.mount();
+		await inst.emit("session_start", { reason: "startup" }, ctx);
+		const text = await h.runTurn(inst.streamSimple, "cur-sid");
+		expect(text).toContain("ELICIT-cancel");
+		await inst.emit("session_shutdown", { reason: "quit" }, ctx);
 	});
 });

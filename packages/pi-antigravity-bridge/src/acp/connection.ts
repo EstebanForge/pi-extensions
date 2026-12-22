@@ -16,6 +16,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { frameCarriesUsage } from "./events.js";
 import { buildPromptBlocks } from "./frame-pack.js";
 import type { AgyUsage } from "../driver-types.js";
@@ -25,6 +26,16 @@ import { mergeGateGroupIntoAcpHome } from "../approval-hook.js";
 import { stageLeanAgentInHome } from "../lean-agent.js";
 import { removeStagedAgyHome, stageAgyHome } from "./home.js";
 import { withLoopbackNoProxy } from "../proxy-env.js";
+import { normalizeElicitationResponse, parseElicitationRequest, type AcpElicitationHandler, type AcpElicitationResponse } from "./elicitation.js";
+
+const PACKAGE_VERSION = (() => {
+	try {
+		const parsed = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: unknown };
+		return typeof parsed.version === "string" ? parsed.version : "0.0.0";
+	} catch {
+		return "0.0.0";
+	}
+})();
 
 export interface AcpMcpServer {
 	name: string;
@@ -35,6 +46,13 @@ export interface AcpMcpServer {
 
 export interface AcpSessionInfo {
 	sessionId: string;
+}
+
+export interface AcpSessionSummary {
+	sessionId: string;
+	cwd?: string;
+	title?: string;
+	updatedAt?: string;
 }
 
 /** Auth failed (-32000 family). Message carries the remediation the server
@@ -80,6 +98,10 @@ export interface AcpConnectionOptions {
 	onPermissionRequest?: AcpPermissionHandler;
 	/** Park budget for one permission dialog. Tests shrink it. */
 	permissionParkMs?: number;
+	/** Opt-in ACP form elicitation handler. Undefined = capability not advertised. */
+	onElicitationRequest?: AcpElicitationHandler;
+	/** Park budget for one elicitation form. Tests shrink it. */
+	elicitationParkMs?: number;
 	/** Timeout in ms for session/new, session/load, set_config_option, and
 	 *  session/close. Defaults to SESSION_OP_TIMEOUT_MS (20000). */
 	sessionOpTimeoutMs?: number | (() => number);
@@ -92,6 +114,8 @@ const SESSION_OP_TIMEOUT_MS = 20_000;
  *  approval-gate park budget (APPROVAL_PARK_TIMEOUT_MS): the dialog must
  *  deny by itself, never hold the agy prompt open forever. */
 const PERMISSION_PARK_MS = 480_000;
+const ELICITATION_PARK_MS = 480_000;
+const MAX_SESSION_LIST_PAGES = 10;
 
 /** One session/request_permission option block (the subset we consume). */
 export interface AcpPermissionOption {
@@ -170,6 +194,8 @@ export class AcpConnection {
 	#killed = false;
 	#suppressUpdates = false;
 	#updateSessionId: string | null = null;
+	/** Replay collector used only during session/load import. */
+	#replayUpdates: ((update: unknown) => void) | undefined;
 	/** Sessions this server process created or loaded and may reuse without session/load (issue #21). */
 	#heldSessions = new Set<string>();
 	agentInfo: Record<string, unknown> | undefined;
@@ -178,6 +204,8 @@ export class AcpConnection {
 	/** Parked permission dialogs: each entry settles its own request as
 	 *  cancelled. Cancellation and connection death drain the set. */
 	#permissionPending = new Set<() => void>();
+	/** Active elicitation forms: each entry aborts its handler and answers cancel. */
+	#elicitationPending = new Set<() => void>();
 	/** allow_always / reject_always answers, keyed by toolCall kind|title|input
 	 *  digest for the life of this connection: identical requests skip the dialog. */
 	#permissionMemory = new Map<string, string>();
@@ -331,11 +359,21 @@ export class AcpConnection {
 			this.#finish(detail, code, signal);
 		});
 
+		const elicitation = this.#opts.onElicitationRequest !== undefined;
 		const result = (await this.request(
 			"initialize",
 			{
 				protocolVersion: 1,
-				clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+				clientCapabilities: {
+					fs: { readTextFile: false, writeTextFile: false },
+					terminal: false,
+					...(elicitation ? { elicitation: { form: {} } } : {}),
+				},
+				clientInfo: {
+					name: "pi-antigravity-bridge",
+					title: "Pi Antigravity Bridge",
+					version: PACKAGE_VERSION,
+				},
 			},
 			INIT_TIMEOUT_MS,
 		)) as Record<string, unknown> | undefined;
@@ -431,6 +469,78 @@ export class AcpConnection {
 		}
 	}
 
+	async listSessions(cwd: string): Promise<AcpSessionSummary[]> {
+		const byId = new Map<string, AcpSessionSummary>();
+		const seenCursors = new Set<string>();
+		let cursor: string | undefined;
+		try {
+			for (let page = 0; page < MAX_SESSION_LIST_PAGES; page++) {
+				const result = (await this.request(
+					"session/list",
+					{ cwd, ...(cursor ? { cursor } : {}) },
+					this.#sessionOpTimeoutMs(),
+				)) as Record<string, unknown> | undefined;
+				const raw = Array.isArray(result?.sessions) ? result.sessions : [];
+				for (const item of raw) {
+					if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+					const s = item as Record<string, unknown>;
+					if (typeof s.sessionId !== "string" || s.sessionId.length === 0) continue;
+					const candidate: AcpSessionSummary = {
+						sessionId: s.sessionId,
+						...(typeof s.cwd === "string" && s.cwd.length > 0 ? { cwd: s.cwd } : {}),
+						...(typeof s.title === "string" && s.title.length > 0 ? { title: s.title } : {}),
+						...(typeof s.updatedAt === "string" && s.updatedAt.length > 0 ? { updatedAt: s.updatedAt } : {}),
+					};
+					const previous = byId.get(s.sessionId);
+					const prevTime = previous?.updatedAt ? Date.parse(previous.updatedAt) : Number.NaN;
+					const nextTime = candidate.updatedAt ? Date.parse(candidate.updatedAt) : Number.NaN;
+					if (!previous || (Number.isFinite(nextTime) && (!Number.isFinite(prevTime) || nextTime > prevTime))) {
+						byId.set(s.sessionId, candidate);
+					}
+				}
+				const next = typeof result?.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : undefined;
+				if (!next || seenCursors.has(next)) break;
+				seenCursors.add(next);
+				cursor = next;
+			}
+		} catch (err) {
+			if (err instanceof JsonRpcResponseError && err.code === -32601) {
+				throw new Error("ACP session/list is not supported by this agy version");
+			}
+			throw err;
+		}
+		return [...byId.values()].sort((a, b) => {
+			const at = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
+			const bt = b.updatedAt ? Date.parse(b.updatedAt) : Number.NaN;
+			const av = Number.isFinite(at) ? at : 0;
+			const bv = Number.isFinite(bt) ? bt : 0;
+			if (av !== bv) return bv - av;
+			return a.sessionId.localeCompare(b.sessionId);
+		});
+	}
+
+	/** Load a session to collect its history replay. The caller forks and
+	 *  drops it; the next normal turn loads the fork with bridge MCP servers. */
+	async replaySession(sessionId: string, cwd: string, onUpdate: (update: unknown) => void): Promise<void> {
+		const prevSessionId = this.#updateSessionId;
+		const prevSuppression = this.#suppressUpdates;
+		this.#updateSessionId = sessionId;
+		this.updateSuppression = true;
+		this.#replayUpdates = onUpdate;
+		try {
+			await this.request(
+				"session/load",
+				{ sessionId, cwd, mcpServers: [] },
+				this.#sessionOpTimeoutMs(),
+			);
+			this.#heldSessions.add(sessionId);
+		} finally {
+			this.#replayUpdates = undefined;
+			this.#updateSessionId = prevSessionId;
+			this.updateSuppression = prevSuppression;
+		}
+	}
+
 	async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
 		const result = (await this.guarded(
 			"session/set_config_option",
@@ -473,6 +583,7 @@ export class AcpConnection {
 		if (!this.#rpc || !this.alive) throw new Error("ACP connection is not running");
 		this.#rpc.notify("session/cancel", { sessionId });
 		for (const cancel of [...this.#permissionPending]) cancel();
+		for (const cancel of [...this.#elicitationPending]) cancel();
 	}
 
 	async closeSession(sessionId: string): Promise<void> {
@@ -485,6 +596,9 @@ export class AcpConnection {
 	#onServerRequest(method: string, params: unknown): Promise<unknown> {
 		if (method === "session/request_permission") {
 			return this.#answerPermission(params as AcpPermissionRequest);
+		}
+		if (method === "elicitation/create") {
+			return this.#answerElicitation(params);
 		}
 		// fs/* and terminal/* are declined: our client capabilities are off and
 		// agy keeps executing its own tools (plan §8 capability posture).
@@ -573,14 +687,65 @@ export class AcpConnection {
 		});
 	}
 
+	#answerElicitation(params: unknown): Promise<AcpElicitationResponse> {
+		const req = parseElicitationRequest(params);
+		const handler = this.#opts.onElicitationRequest;
+		if (!req || !handler) {
+			this.#opts.log("elicitation", { action: "cancel", reason: req ? "no-handler" : "invalid-request" });
+			return Promise.resolve({ action: "cancel" });
+		}
+		if (req.sessionId && this.#updateSessionId && req.sessionId !== this.#updateSessionId) {
+			this.#opts.log("elicitation", { action: "cancel", reason: "session-mismatch", sessionId: req.sessionId });
+			return Promise.resolve({ action: "cancel" });
+		}
+		const parkMs = this.#opts.elicitationParkMs ?? ELICITATION_PARK_MS;
+		return new Promise((resolve) => {
+			let settled = false;
+			const controller = new AbortController();
+			let timer: NodeJS.Timeout | undefined;
+			const finish = (value: unknown): void => {
+				if (settled) return;
+				settled = true;
+				if (timer) clearTimeout(timer);
+				this.#elicitationPending.delete(cancel);
+				const normalized = normalizeElicitationResponse(value);
+				this.#opts.log("elicitation", {
+					action: normalized.action,
+					...(req.sessionId ? { sessionId: req.sessionId } : {}),
+					fields: Object.keys((req.requestedSchema.properties as Record<string, unknown> | undefined) ?? {}).length,
+				});
+				resolve(normalized);
+			};
+			const cancel = (): void => {
+				controller.abort();
+				finish({ action: "cancel" });
+			};
+			this.#elicitationPending.add(cancel);
+			timer = setTimeout(() => {
+				this.#opts.log("elicitation-timeout", { parkMs });
+				cancel();
+			}, parkMs);
+			Promise.resolve()
+				.then(() => handler(req, controller.signal))
+				.then((response) => finish(response))
+				.catch((err: unknown) => {
+					this.#opts.log("elicitation-error", { message: err instanceof Error ? err.message : String(err) });
+					finish({ action: "cancel" });
+				});
+		});
+	}
+
 	#onNotification(method: string, params: unknown): void {
 		if (method === "session/update") {
 			// Latched before the suppression gate: history-replay frames are the
 			// server's payloads too, and they are the cheapest signal source.
 			if (!this.#usageSeen && frameCarriesUsage(params)) this.#usageSeen = true;
-			if (this.#suppressUpdates) return; // load replay: history, not live text
 			const p = typeof params === "object" && params !== null ? (params as Record<string, unknown>) : {};
 			const sessionId = typeof p.sessionId === "string" ? p.sessionId : this.#updateSessionId;
+			if (this.#suppressUpdates) {
+				if (this.#replayUpdates && sessionId === this.#updateSessionId) this.#replayUpdates(p.update);
+				return; // load replay: history, not live text
+			}
 			this.#opts.onUpdate(sessionId, p.update);
 			return;
 		}
@@ -669,6 +834,9 @@ export class AcpConnection {
 		const pendings = [...this.#permissionPending];
 		this.#permissionPending.clear();
 		for (const deny of pendings) deny();
+		const elicit = [...this.#elicitationPending];
+		this.#elicitationPending.clear();
+		for (const cancel of elicit) cancel();
 		this.abortAll(`connection exited: ${reason || "process gone"}`);
 		this.#releaseHome();
 		this.#opts.onExit({ code, signal, stderrTail: redactText(this.#stderrTail) });

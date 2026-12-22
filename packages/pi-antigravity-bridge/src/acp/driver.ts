@@ -20,9 +20,10 @@
 
 import { randomUUID } from "node:crypto";
 import type { UsageEstimate } from "../config.js";
-import { AcpConnection, type AcpMcpServer, type AcpPermissionRequest } from "./connection.js";
+import { AcpConnection, type AcpMcpServer, type AcpPermissionRequest, type AcpSessionSummary } from "./connection.js";
 import { OutboundFrameBudgetError } from "./frame-pack.js";
 import type { AcpPermissionHandler } from "./connection.js";
+import type { AcpElicitationHandler, AcpElicitationRequest, AcpElicitationResponse } from "./elicitation.js";
 import { JsonRpcTimeoutError } from "./jsonrpc.js";
 import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
 import { redactText } from "../redact.js";
@@ -69,6 +70,12 @@ export interface AcpDriverOptions {
 	onPermissionRequest?: AcpPermissionHandler;
 	/** Park budget for one permission dialog (tests shrink it). */
 	permissionParkMs?: number;
+	/** Opt-in ACP form elicitation handler. Absent = capability not advertised. */
+	onElicitationRequest?: AcpElicitationHandler;
+	/** Re-evaluated per spawn; false keeps the capability off the wire. */
+	elicitationEnabled?: () => boolean;
+	/** Park budget for one elicitation form (tests shrink it). */
+	elicitationParkMs?: number;
 	/** Standing policy consulted when the turn is not skipPermissions, or
 	 *  skipPermissions is overridden by gateActive: "auto" answers the first
 	 *  allow option synchronously, "deny" consults the human handler or
@@ -159,6 +166,7 @@ export class AcpDriver implements TurnDriver {
 	#opts: AcpDriverOptions;
 	#state: DriverState = "idle";
 	#conn: AcpConnection | undefined;
+	#connElicitation: boolean | undefined;
 	#generation = 0;
 	#active: ActiveTurn | undefined;
 	#queueTail: Promise<void> = Promise.resolve();
@@ -223,6 +231,28 @@ export class AcpDriver implements TurnDriver {
 		}
 		try {
 			return await this.#opts.onPermissionRequest!(req);
+		} finally {
+			if (parked && !t.closed && t.parks > 0) {
+				t.parks -= 1;
+				if (t.parks === 0) {
+					this.#armIdle(t);
+					this.#resumeOverall(t);
+					this.#log("unparked");
+				}
+			}
+		}
+	}
+
+	async #parkForElicitation(req: AcpElicitationRequest, signal?: AbortSignal): Promise<AcpElicitationResponse> {
+		const t = this.#active;
+		const parked = t !== undefined && !t.closed;
+		if (parked) {
+			t.parks += 1;
+			this.#clearIdle(t);
+			this.#pauseOverall(t);
+		}
+		try {
+			return await this.#opts.onElicitationRequest!(req, signal);
 		} finally {
 			if (parked && !t.closed && t.parks > 0) {
 				t.parks -= 1;
@@ -313,7 +343,7 @@ export class AcpDriver implements TurnDriver {
 		// fallback (issue #25): everything after session setup must read the
 		// swapped variant.
 		let request = turn.request;
-		const conn = await this.#ensureConnection(request);
+		const conn = await this.#ensureConnection(request.cwd);
 		let reused = false;
 
 		// Session: load (resume) or create. Load failures fall back to a fresh
@@ -714,8 +744,17 @@ export class AcpDriver implements TurnDriver {
 		this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
 	}
 
-	#ensureConnection(request: DriverTurnRequest): Promise<AcpConnection> {
-		if (this.#conn?.alive) return Promise.resolve(this.#conn);
+	#ensureConnection(cwd: string): Promise<AcpConnection> {
+		const elicitationOn = this.#opts.onElicitationRequest !== undefined && (this.#opts.elicitationEnabled?.() ?? true);
+		if (this.#conn?.alive) {
+			if (this.#connElicitation === undefined || this.#connElicitation === elicitationOn) return Promise.resolve(this.#conn);
+			// The capability is fixed at initialize. A config change recycles the
+			// idle connection so the next request performs a fresh handshake.
+			const stale = this.#conn;
+			this.#conn = undefined;
+			this.#state = "dead";
+			stale.kill();
+		}
 		this.#generation += 1;
 		this.#state = "starting";
 		this.#stats.spawns += 1;
@@ -727,7 +766,7 @@ export class AcpDriver implements TurnDriver {
 			isolateHome: this.#opts.isolateHome ? { stableTag: this.#homeTag, keepOnExit: true } : false,
 			leanAgent: lean,
 			extraEnv: this.#opts.extraEnv,
-			cwd: request.cwd,
+			cwd,
 			mcpServers: this.#opts.mcpServers,
 			log: (msg, data) => this.#log(msg, data),
 			// Fail-closed permissions: skipPermissions answers allow unless the
@@ -742,11 +781,16 @@ export class AcpDriver implements TurnDriver {
 				? (req) => this.#parkForPermission(req)
 				: undefined,
 			permissionParkMs: this.#opts.permissionParkMs,
+			onElicitationRequest: elicitationOn
+				? (req, signal) => this.#parkForElicitation(req, signal)
+				: undefined,
+			elicitationParkMs: this.#opts.elicitationParkMs,
 			sessionOpTimeoutMs: this.#opts.sessionOpTimeoutMs,
 			onUpdate: (sessionId, update) => this.#onConnectionUpdate(sessionId, update),
 			onExit: (info) => this.#onConnectionExit(conn, info),
 		});
 		this.#conn = conn;
+		this.#connElicitation = elicitationOn;
 		this.#log("spawn", { bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin });
 		return conn
 			.start()
@@ -772,6 +816,7 @@ export class AcpDriver implements TurnDriver {
 				}
 				this.#state = "dead";
 				this.#conn = undefined;
+				this.#connElicitation = undefined;
 				conn.kill();
 				this.#log("start-failed", { message: describe(err) });
 				throw err;
@@ -1099,6 +1144,44 @@ export class AcpDriver implements TurnDriver {
 	}
 
 	// --- TurnDriver surface ----------------------------------------------------
+
+	/** Run a non-turn connection operation in the same FIFO slot as turns so
+	 *  list/replay cannot overlap live session/update traffic. */
+	#runSerialized<T>(op: () => Promise<T>): Promise<T> {
+		let release!: () => void;
+		const prev = this.#queueTail;
+		this.#queueTail = new Promise<void>((r) => (release = r));
+		return prev.then(
+			() => op().finally(release),
+			() => op().finally(release),
+		);
+	}
+
+	/** List saved ACP sessions (session/list). Never reads local SQLite. */
+	async listSessions(cwd: string): Promise<AcpSessionSummary[]> {
+		return await this.#runSerialized(async () => {
+			if (this.#active) throw new Error("wait for the current Antigravity turn to finish");
+			const conn = await this.#ensureConnection(cwd);
+			return await conn.listSessions(cwd);
+		});
+	}
+
+	/** Replay a saved session through ACP session/load and fork it for import.
+	 *  Returns the fork id so the next turn never appends to the original. */
+	async replaySession(sessionId: string, cwd: string, onUpdate: (update: unknown) => void): Promise<string> {
+		return await this.#runSerialized(async () => {
+			if (this.#active) throw new Error("wait for the current Antigravity turn to finish");
+			const conn = await this.#ensureConnection(cwd);
+			try {
+				await conn.replaySession(sessionId, cwd, onUpdate);
+				const forked = await conn.forkSession(sessionId);
+				if (!forked) throw new Error("ACP session/fork failed for the selected session; import cancelled");
+				return forked;
+			} finally {
+				conn.dropSession(sessionId);
+			}
+		});
+	}
 
 	/** Fork a held session on the live connection without spawning one. */
 	async fork(sessionId: string, timeoutMs = 5_000): Promise<string | undefined> {

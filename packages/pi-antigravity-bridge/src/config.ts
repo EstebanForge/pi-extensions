@@ -111,6 +111,10 @@ export interface AcpConfig {
 	 *  sits in a gray area of the Antigravity Additional Terms §6 (README,
 	 *  Lean agent mode section). */
 	leanAgentOptIn: boolean;
+	/** Opt-in ACP form elicitation: advertise the client capability and answer
+	 *  agy's structured questions through pi dialogs. Default false. Env
+	 *  AGY_ACP_ELICITATION wins over the file. */
+	elicitation: boolean;
 }
 
 export interface AgyConfig {
@@ -306,6 +310,7 @@ const DEFAULTS: AgyConfig = {
 		sessionRetryOnTimeout: false,
 		digestMaxChars: 24_000,
 		leanAgentOptIn: false,
+		elicitation: false,
 	},
 };
 
@@ -690,7 +695,15 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 	if (parseBoolishLiteral(process.env.AGY_ACP_LEAN_AGENT) === true) {
 		parseWarnings.push("AGY_ACP_LEAN_AGENT is retired and ignored; unset it, or set AGY_ACP_LEAN_AGENT_OPT_IN to enable lean");
 	}
-	const acp: AcpConfig = { usageEstimate, sessionTimeoutMs, sessionRetryOnTimeout, digestMaxChars, leanAgentOptIn };
+	const envElicitation = process.env.AGY_ACP_ELICITATION;
+	const elicitation =
+		envElicitation === undefined
+			? parseBoolish(fileAcp.elicitation, "acp.elicitation", DEFAULTS.acp.elicitation, parseWarnings)
+			: (parseBoolishLiteral(envElicitation) ?? (() => {
+				parseWarnings.push(`AGY_ACP_ELICITATION: ${JSON.stringify(envElicitation)} is not a recognized boolean (true/false, on/off, 1/0); using default ${DEFAULTS.acp.elicitation}`);
+				return DEFAULTS.acp.elicitation;
+			})());
+	const acp: AcpConfig = { usageEstimate, sessionTimeoutMs, sessionRetryOnTimeout, digestMaxChars, leanAgentOptIn, elicitation };
 
 	// Custom agent for stream-json turns (--agent). Env wins over the file
 	// (same pattern as mode). Normalized (trim/cap/control-strip); an empty
@@ -778,6 +791,10 @@ export function saveConfig(patch: ConfigPatch, configFile: string = configPath()
 			patchAcp?.leanAgentOptIn
 				?? parseBoolishLiteral(fileAcp.leanAgentOptIn)
 				?? DEFAULTS.acp.leanAgentOptIn,
+		elicitation:
+			patchAcp?.elicitation
+				?? parseBoolishLiteral(fileAcp.elicitation)
+				?? DEFAULTS.acp.elicitation,
 	};
 	// The DEFAULTS 0 is a load-time placeholder (defaultTurnTimeoutMin resolves
 	// per TTY state); persisting it would flip absence into "cap disabled"

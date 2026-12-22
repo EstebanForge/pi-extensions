@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { AcpDriver } from "../src/acp/driver.js";
 import { OutboundFrameBudgetError } from "../src/acp/frame-pack.js";
 import type { AcpPermissionHandler } from "../src/acp/connection.js";
+import type { AcpElicitationHandler } from "../src/acp/elicitation.js";
 import {
 	effectiveIdleTimeoutMs,
 	notificationStretchUntilMs,
@@ -48,6 +49,9 @@ async function runDriver(
 		permissionPolicy?: () => "auto" | "deny";
 		gateActive?: () => boolean;
 		onPermissionRequest?: AcpPermissionHandler;
+		onElicitationRequest?: AcpElicitationHandler;
+		elicitationEnabled?: () => boolean;
+		elicitationParkMs?: number;
 		onSessionBound?: (info: { sessionId: string; reused: boolean; fresh: boolean }) => void;
 		onBeforePrompt?: (info: { sessionId: string }) => void;
 		onSessionLoadFailed?: (info: { sessionId: string; error: unknown }) => { prompt: string; contextBlock?: { uri: string; text: string }; images?: Array<{ data: string; mimeType: string }> } | void;
@@ -71,6 +75,9 @@ async function runDriver(
 		gateActive: opts.gateActive,
 		onPermissionRequest: opts.onPermissionRequest,
 		permissionParkMs: opts.permissionParkMs,
+		onElicitationRequest: opts.onElicitationRequest,
+		elicitationEnabled: opts.elicitationEnabled,
+		elicitationParkMs: opts.elicitationParkMs,
 		log: opts.log ?? (() => {}),
 	});
 	const activities: DriverActivity[] = [];
@@ -1987,5 +1994,202 @@ describe("acp/driver queue abort and FIFO", () => {
 			await driver.close("shutdown").catch(() => {});
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
+	}, 15_000);
+});
+
+
+describe("acp/driver elicitation opt-in", () => {
+	test("advertises form capability and relays a form answer", async () => {
+		const seen: Array<{ message: string; schema: unknown }> = [];
+		const run = await tracked("elicitation", {
+			onElicitationRequest: async (req) => {
+				seen.push({ message: req.message, schema: req.requestedSchema });
+				return { action: "accept", content: { color: "blue" } };
+			},
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		assert.equal(seen.length, 1);
+		assert.equal(seen[0]!.message, "Pick a color");
+		const init = sentRequests(run._logPath).find((r) => r.method === "initialize") as {
+			params: { clientCapabilities: { elicitation?: unknown }; clientInfo?: { name?: string; title?: string; version?: string } };
+		};
+		assert.deepEqual(init.params.clientCapabilities.elicitation, { form: {} });
+		assert.equal(init.params.clientInfo?.name, "pi-antigravity-bridge");
+		assert.equal(init.params.clientInfo?.title, "Pi Antigravity Bridge");
+		assert.match(init.params.clientInfo?.version ?? "", /^\d+\.\d+\.\d+/);
+		assert.match(textOf(run.activities), /ELICIT-accept/);
+		assert.match(textOf(run.activities), /blue/);
+		const answer = sentRequests(run._logPath).find((r) => "_elicitationResponse" in r) as {
+			_elicitationResponse: { action: string; content: { color: string } };
+		};
+		assert.equal(answer._elicitationResponse.action, "accept");
+		assert.equal(answer._elicitationResponse.content.color, "blue");
+	});
+
+	test("does not advertise elicitation when the handler is absent or disabled", async () => {
+		const off = await tracked("happy", { onElicitationRequest: async () => ({ action: "cancel" }), elicitationEnabled: () => false });
+		await off.handle.outcome;
+		const initOff = sentRequests(off._logPath).find((r) => r.method === "initialize") as {
+			params: { clientCapabilities: { elicitation?: unknown } };
+		};
+		assert.equal(initOff.params.clientCapabilities.elicitation, undefined);
+
+		const absent = await tracked("happy", {});
+		await absent.handle.outcome;
+		const initAbsent = sentRequests(absent._logPath).find((r) => r.method === "initialize") as {
+			params: { clientCapabilities: { elicitation?: unknown } };
+		};
+		assert.equal(initAbsent.params.clientCapabilities.elicitation, undefined);
+	});
+
+	test("a request without a handler fails closed to cancel", async () => {
+		const run = await tracked("elicitation", {});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		assert.match(textOf(run.activities), /ELICIT-cancel/);
+	});
+
+	test("handler cancel returns the cancel action to the server", async () => {
+		const run = await tracked("elicitation", {
+			onElicitationRequest: async () => ({ action: "cancel" }),
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		assert.match(textOf(run.activities), /ELICIT-cancel/);
+	});
+
+	test("elicitation timeout cancels the request", async () => {
+		const run = await tracked("elicitation", {
+			elicitationParkMs: 50,
+			onElicitationRequest: () => new Promise(() => {}),
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		assert.match(textOf(run.activities), /ELICIT-cancel/);
+		const answer = sentRequests(run._logPath).find((r) => "_elicitationResponse" in r) as {
+			_elicitationResponse: { action: string };
+		};
+		assert.equal(answer._elicitationResponse.action, "cancel");
+	});
+
+	test("elicitation mismatched sessionId fails closed without calling the handler", async () => {
+		let calls = 0;
+		const run = await tracked("elicitation-mismatch", {
+			onElicitationRequest: async () => {
+				calls += 1;
+				return { action: "accept", content: { color: "red" } };
+			},
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		assert.equal(calls, 0);
+		assert.match(textOf(run.activities), /ELICIT-cancel/);
+	});
+
+	test("a slow elicitation pauses the turn budget instead of eating it", async () => {
+		const run = await tracked("elicitation", {
+			prompt: "ask",
+			timeoutMin: 0.01,
+			onElicitationRequest: () => new Promise((r) => setTimeout(() => r({ action: "accept", content: { color: "blue" } }), 900)),
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		assert.match(textOf(run.activities), /ELICIT-accept/);
+	}, 20_000);
+
+	test("abort cancels a parked elicitation without teardown", async () => {
+		const controller = new AbortController();
+		let aborted = false;
+		const started = runDriver("elicitation", {
+			prompt: "ask",
+			signal: controller.signal,
+			onElicitationRequest: (_req, signal) => {
+				signal?.addEventListener("abort", () => {
+					aborted = true;
+				});
+				return new Promise(() => {});
+			},
+		});
+		await new Promise((r) => setTimeout(r, 400));
+		controller.abort();
+		const run = await started;
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.aborted, true);
+		assert.equal(aborted, true);
+		assert.equal(run.driver.snapshot().acp?.kills, 0);
+		const answer = (sentRequests(run._logPath) as Array<{ _elicitationResponse?: { action?: string } }>).find(
+			(r) => r._elicitationResponse !== undefined,
+		);
+		assert.equal(answer?._elicitationResponse?.action, "cancel");
+		run.cleanup();
+	}, 15_000);
+
+	test("connection death aborts an open elicitation form", async () => {
+		let aborted = false;
+		const run = await tracked("elicitation-then-die", {
+			prompt: "ask",
+			onElicitationRequest: (_req, signal) => {
+				signal?.addEventListener("abort", () => {
+					aborted = true;
+				});
+				return new Promise(() => {});
+			},
+		});
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "ERROR");
+		assert.equal(aborted, true);
+	});
+
+	test("toggling elicitation recycles the idle connection for a fresh handshake", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "log.jsonl");
+		let enabled = true;
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: { ACP_FAKE_SCENARIO: "happy", ACP_FAKE_LOG: logPath },
+			onElicitationRequest: async () => ({ action: "cancel" }),
+			elicitationEnabled: () => enabled,
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+		const runOne = async () => {
+			const handle = await driver.run({
+				cwd: dir,
+				model: "gemini-3.8-flash",
+				effort: "low",
+				mode: "accept-edits",
+				skipPermissions: true,
+				prompt: "hi",
+			});
+			assert.equal((await handle.outcome).status, "OK");
+		};
+		await runOne();
+		enabled = false;
+		await runOne();
+		const inits = sentRequests(logPath).filter((r) => r.method === "initialize") as Array<{
+			params: { clientCapabilities: { elicitation?: unknown } };
+		}>;
+		assert.equal(inits.length, 2);
+		assert.deepEqual(inits[0]?.params.clientCapabilities.elicitation, { form: {} });
+		assert.equal(inits[1]?.params.clientCapabilities.elicitation, undefined);
+	});
+});
+
+describe("acp/driver session import serialization", () => {
+	test("listSessions waits for the active turn instead of overlapping its updates", async () => {
+		const run = await tracked("park", { prompt: "park me" });
+		await new Promise((r) => setTimeout(r, 200));
+		const sessions = await run.driver.listSessions(run.driver.snapshot().acp ? path.dirname(run._logPath) : "");
+		assert.ok(sessions.length > 0);
+		const requests = sentRequests(run._logPath);
+		const promptIndex = requests.findIndex((r) => r.method === "session/prompt");
+		const listIndex = requests.findIndex((r) => r.method === "session/list");
+		assert.ok(promptIndex >= 0 && listIndex > promptIndex);
+		assert.equal((await run.handle.outcome).status, "OK");
 	}, 15_000);
 });

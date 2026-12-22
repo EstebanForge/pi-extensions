@@ -48,10 +48,13 @@ import {
 	defaultEscalateAfterMs,
 	formatEscalatedAck,
 	answerPoll,
+	boundaryFingerprint,
 	rotateSessionOnCompaction,
 	sessionKey,
 	type NativeDisplayEvent,
 } from "../src/provider.js";
+import { SessionReplayImporter } from "../src/session-import.js";
+import { answerElicitationForm, type ElicitationUi } from "../src/elicitation-ui.js";
 import { handoffToast } from "../src/handoff-toast.js";
 import { hasAntigravityAuthMetadata } from "../src/auth-state.js";
 import { collectNativeFileOps } from "../src/native-fileops.js";
@@ -399,6 +402,18 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				const idx = labels.indexOf(picked);
 				return idx >= 0 ? (req.options[idx]?.optionId ?? undefined) : undefined;
 			});
+		},
+		elicitationEnabled: () => loadConfig().acp.elicitation,
+		onElicitationRequest: async (req, signal) => {
+			if (!loadConfig().acp.elicitation) return { action: "cancel" };
+			const ui = activeUi;
+			if (!ui) return { action: "cancel" };
+			const lockedUi: ElicitationUi = {
+				select: (title, options, opts) => withDialogLock(() => ui.select(title, options, opts)),
+				input: (title, placeholder, opts) => withDialogLock(() => ui.input(title, placeholder, opts)),
+				notify: (message, type) => ui.notify(message, type),
+			};
+			return await answerElicitationForm(req, lockedUi, signal);
 		},
 		log: acpLog,
 		mcpServers: () => {
@@ -1677,6 +1692,7 @@ function settingsRows(ctx: AgyCommandCtx): string[] {
 		row("bridge tools:", config.bridgeTools),
 		row("digest:", config.digest ? "on" : "off"),
 		row("system prompt:", config.systemPrompt ? "on" : "off"),
+		row("ACP elicitation:", config.acp.elicitation ? "on" : "off"),
 		// issue #23: unparseable hand-edited values must not fail silently.
 		...(config.parseWarnings ?? []).map((w, i) => row(i === 0 ? "config warnings:" : "", w)),
 	];
@@ -1701,7 +1717,7 @@ function statusText(ctx: AgyCommandCtx): string {
 function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 	pi.registerCommand("agy", {
 		description:
-			"Antigravity provider: doctor (health + settings), settings picker, clear sessions. Usage: /agy [doctor|auth|auth-manual|engine stream-json|acp|mode plan|accept-edits|readonly on|off|permissions on|off|ask on|off|model <alias>|thinking low|medium|high|xhigh|agent <name|off>|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|web on|off|digest on|off|system-prompt on|off|timeout <1-1440|off>|patch-cleanup|clear]",
+			"Antigravity provider: doctor (health + settings), settings picker, clear sessions. Usage: /agy [doctor|auth|auth-manual|engine stream-json|acp|mode plan|accept-edits|readonly on|off|permissions on|off|ask on|off|model <alias>|thinking low|medium|high|xhigh|agent <name|off>|subagents|quota|sessions|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|web on|off|digest on|off|system-prompt on|off|elicitation on|off|timeout <1-1440|off>|patch-cleanup|clear]",
 		handler: async (args, cmdCtx: ExtensionCommandContext) => {
 			const ui = cmdCtx.ui;
 			if (ui) ctx.setActiveUi(ui);
@@ -1715,6 +1731,106 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				ctx.store.clear();
 				ctx.pendingCompactionHandoff.clear();
 				ui?.notify("Cleared all antigravity session bindings.", "info");
+				return;
+			}
+			if (sub === "sessions") {
+				if (ctx.engine !== "acp") {
+					ui?.notify("sessions import requires the ACP engine. /agy engine acp, then restart pi.", "warning");
+					return;
+				}
+				if (ctx.acpDriver.activeHandle) {
+					ui?.notify("Wait for the current Antigravity turn to finish before listing sessions.", "warning");
+					return;
+				}
+				let sessions: Awaited<ReturnType<AcpDriver["listSessions"]>>;
+				try {
+					sessions = await ctx.acpDriver.listSessions(cmdCtx.cwd);
+				} catch (err) {
+					ui?.notify(`Could not list Antigravity sessions: ${err instanceof Error ? err.message : String(err)}`, "error");
+					return;
+				}
+				if (sessions.length === 0) {
+					ui?.notify("No saved Antigravity sessions found.", "info");
+					return;
+				}
+				const shown = sessions.slice(0, 30);
+				const labels = shown.map((session, index) => {
+					const title = session.title?.trim() || "(untitled)";
+					const when = session.updatedAt ? ` ${session.updatedAt}` : "";
+					return `${index + 1}. ${title}${when} [${session.sessionId.slice(0, 8)}]`;
+				});
+				const listing = `showing ${shown.length} of ${sessions.length}`;
+				if (!ui) {
+					console.log([`antigravity sessions (${listing}):`, ...labels].join("\n"));
+					return;
+				}
+				const picked = await withDialogLock(() =>
+					ui.select(`Import an Antigravity session into a new Pi session (${listing})`, labels),
+				);
+				if (picked === undefined) return;
+				const pickedIndex = labels.indexOf(picked);
+				if (pickedIndex < 0) return;
+				const target = shown[pickedIndex]!;
+				const updatedMs = target.updatedAt ? Date.parse(target.updatedAt) : Number.NaN;
+				const importer = new SessionReplayImporter({
+					timestamp: Number.isFinite(updatedMs) ? updatedMs : undefined,
+				});
+				const model = cmdCtx.model?.provider === "antigravity" ? cmdCtx.model.id : "gemini-4-neon";
+				let forkedId: string;
+				try {
+					forkedId = await ctx.acpDriver.replaySession(target.sessionId, target.cwd || cmdCtx.cwd, (update) =>
+						importer.push(update, { model, sessionId: target.sessionId }),
+					);
+				} catch (err) {
+					ui.notify(`Could not import session ${target.sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`, "error");
+					return;
+				}
+				const messages = importer.finish({ model, sessionId: target.sessionId });
+				if (messages.length === 0) {
+					ui.notify(`Antigravity session ${target.sessionId.slice(0, 8)} replayed no messages; import cancelled.`, "warning");
+					return;
+				}
+				const title = target.title?.trim();
+				const created = await cmdCtx.newSession({
+					setup: async (sessionManager) => {
+						for (const message of messages) sessionManager.appendMessage(message);
+						if (title) sessionManager.appendSessionInfo(title);
+					},
+					withSession: async (replacedCtx) => {
+						const sid = (replacedCtx.sessionManager as { getSessionId?: () => string }).getSessionId?.();
+						if (!sid) {
+							replacedCtx.ui.notify("Could not determine the new Pi session id; Antigravity session not bound.", "error");
+							return;
+						}
+						const key = sessionKey({ sessionId: sid }, replacedCtx.cwd, ctx.engine, ctx.leanAgent);
+						const last = messages[messages.length - 1];
+						ctx.store.set(key, {
+							conversationId: forkedId,
+							lastStepIdx: -1,
+							lastMessageCount: messages.length,
+							...(last ? { digestBoundary: boundaryFingerprint(last) } : {}),
+						});
+						replacedCtx.ui.notify(
+							`Imported Antigravity session "${title || target.sessionId.slice(0, 8)}" (${messages.length} messages, forked copy). Select an antigravity model to continue it.`,
+							"info",
+						);
+					},
+				});
+				if (created.cancelled) ui.notify("Session import cancelled.", "info");
+				return;
+			}
+			if (sub === "elicitation") {
+				if (val === "on" || val === "off") {
+					const next = saveConfig({ acp: { elicitation: val === "on" } });
+					ui?.notify(
+						next.acp.elicitation
+							? "ACP elicitation on. The next ACP connection advertises form elicitation and routes agy questions through Pi dialogs; an idle connection reconnects automatically on next use."
+							: "ACP elicitation off. The next ACP connection does not advertise form elicitation and agy falls back to chat text; an idle connection reconnects automatically on next use.",
+						"info",
+					);
+				} else {
+					ui?.notify(`ACP elicitation: ${loadConfig().acp.elicitation ? "on" : "off"}\nusage: /agy elicitation on|off`, "info");
+				}
 				return;
 			}
 			if (sub === "patch-cleanup") {
@@ -2406,6 +2522,14 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			currentValue: config.acp.sessionRetryOnTimeout ? "on" : "off",
 			values: ["off", "on"],
 		},
+		{
+			id: "acp-elicitation",
+			label: "ACP elicitation",
+			description:
+				"Advertise ACP form elicitation and answer agy's structured questions through Pi dialogs. Off by default: agy asks in normal chat text until enabled. The next connection applies a change; an idle connection reconnects automatically.",
+			currentValue: config.acp.elicitation ? "on" : "off",
+			values: ["off", "on"],
+		},
 	];
 
 	const resolved = await ui.custom<string | undefined>(
@@ -2450,6 +2574,11 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 							pending.acp = {
 								...pending.acp,
 								sessionRetryOnTimeout: newValue === "on",
+							};
+						} else if (id === "acp-elicitation") {
+							pending.acp = {
+								...pending.acp,
+								elicitation: newValue === "on",
 							};
 						}
 					},
@@ -2506,6 +2635,9 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			pending.acp?.sessionTimeoutMs !== undefined ? `ACP session timeout=${next.acp.sessionTimeoutMs}ms` : null,
 			pending.acp?.sessionRetryOnTimeout !== undefined
 				? `ACP session/new retry=${next.acp.sessionRetryOnTimeout ? "on" : "off"}`
+				: null,
+			pending.acp?.elicitation !== undefined
+				? `ACP elicitation=${next.acp.elicitation ? "on" : "off"}`
 				: null,
 		]
 			.filter(Boolean)

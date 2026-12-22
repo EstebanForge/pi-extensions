@@ -17,6 +17,7 @@ import {
 	CODEMODE_NOTE,
 	SYS_PROMPT_UPDATE_CAP,
 	SYSTEM_PROMPT_END,
+	ELICITATION_NOTE,
 	SYSTEM_PROMPT_PREAMBLE,
 	SYSTEM_PROMPT_UPDATE_PREAMBLE,
 	TOOL_PRIORITY_NOTE,
@@ -1376,4 +1377,13 @@ test("an appendix edit re-ships the block on a bound ACP conversation; removing 
 		fs.rmSync(without.root, { recursive: true, force: true });
 		fs.rmSync(with_.root, { recursive: true, force: true });
 	}
+});
+
+test("elicitation note rides the tool notes only when enabled", () => {
+	const off = buildFullPrompt(SYS, "", "hello");
+	assert.equal(off.includes(ELICITATION_NOTE), false);
+	const on = buildFullPrompt(SYS, "", "hello", { elicitation: true });
+	assert.ok(on.includes(ELICITATION_NOTE));
+	assert.ok(on.includes("never reach the user unless ACP elicitation is enabled"));
+	assert.ok(on.indexOf(ELICITATION_NOTE) > on.indexOf(TOOL_PRIORITY_NOTE));
 });

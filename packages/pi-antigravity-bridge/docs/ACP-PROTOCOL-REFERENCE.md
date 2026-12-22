@@ -513,3 +513,13 @@ all `end_turn`)
    as ordinary edit `tool_call`s (rendered as tool cards), not as a
    distinct update stream. The phase-2 idea "plan updates as thinking
    labels" is observed-absent, not deferred.
+
+
+## Addendum: capabilities beyond the RC01 capture
+
+The RC01 sections above remain a historical record. Current `agy acp` also exposes these ACP surfaces used by the bridge:
+
+- `initialize.clientInfo`: clients identify themselves with `{name, title, version}`. The bridge sends `{name: "pi-antigravity-bridge", title: "Pi Antigravity Bridge", version}`.
+- `session/list`: request `{cwd, cursor?}`; result `{sessions: [{sessionId, cwd, title?, updatedAt}], nextCursor?}`. Verified live on agy 1.6.2 (2026-12-22): 23 sessions returned in one page with no `nextCursor`, keys `sessionId`, `cwd`, `title`, `updatedAt`. The bridge follows `nextCursor` up to 10 pages when present, dedupes by `sessionId`, and sorts newest `updatedAt` first.
+- `session/fork`: request `{sessionId}`; result `{sessionId}` with a fresh persisted id inheriting the parent context. The bridge uses it after `session/load` for `/agy sessions` import so the original session is not appended to.
+- `elicitation/create` (client request, method name from the ACP schema): request `{sessionId?, toolCallId?, mode?: "form", message, requestedSchema}`; response `{action: "accept", content}` or `{action: "decline" | "cancel"}`. The bridge advertises `clientCapabilities.elicitation = {form: {}}` only when `acp.elicitation` is enabled and a Pi UI handler is wired. Verified live on agy 1.6.2 (2026-12-22, `scripts/probe-acp-elicitation.mjs`): the server sends a string JSON-RPC request id, `mode: "form"`, `message: "The agent has a question."`, and `requestedSchema` properties with `oneOf` entries like `{const: "1", title: "red"}` plus an optional `<field>_other` free-form field. The fake ACP server pins this wire shape in tests.
