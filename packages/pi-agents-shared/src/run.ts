@@ -8,8 +8,10 @@ import { spawn, type ChildProcess } from "node:child_process";
  *
  * Settles on stream `close`, never on process `exit`: buffered stdout
  * flushes at close, and settling early would truncate trailing output.
- * Spawned detached so the whole process group can be signalled (peers spawn
- * their own subprocesses; a direct kill would orphan grandchildren).
+ * Spawned detached on POSIX so the whole process group can be signalled (peers
+ * spawn their own subprocesses; a direct kill would orphan grandchildren).
+ * win32 stays attached: detached opens a new console window there, and
+ * windowsHide suppresses the console.
  */
 
 export const GRACE_AFTER_KILL_MS = 5000;
@@ -77,6 +79,71 @@ export const MAX_TIMEOUT_MS = 2_147_483_647;
 /** The same ceiling expressed in minutes for callers that think in minutes. */
 export const MAX_TIMEOUT_MINUTES = Math.floor(MAX_TIMEOUT_MS / 60_000);
 
+export interface KillTreeHandle {
+	/** Terminate the process tree. Safe to call more than once. */
+	kill(): void;
+	/** Drop the pending SIGKILL fallback timer when the run settles before
+	 *  it fires; without this the timer holds the event loop for the grace
+	 *  period and signals an already-dead (possibly reused) pgid. */
+	dispose(): void;
+}
+
+export type KillTreeProc = Pick<ChildProcess, "pid" | "kill">;
+type SpawnFn = typeof spawn;
+
+/** Build the kill switch for one spawned peer. POSIX signals the detached
+ *  process group (SIGTERM, then SIGKILL after the grace period, armed once).
+ *  Windows has no POSIX groups: process.kill(-pid) always fails there, so the
+ *  tree dies via taskkill /T /F (windowsHide so no console flashes), falling
+ *  back to the direct child if taskkill itself cannot run. */
+export function createKillTree(
+	proc: KillTreeProc,
+	platform: NodeJS.Platform = process.platform,
+	spawnFn: SpawnFn = spawn,
+): KillTreeHandle {
+	if (platform === "win32") {
+		return {
+			kill: () => {
+				if (!proc.pid) return;
+				const fallback = () => {
+					try {
+						proc.kill("SIGKILL");
+					} catch {}
+				};
+				try {
+					spawnFn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", fallback);
+				} catch {
+					fallback();
+				}
+			},
+			dispose: () => {},
+		};
+	}
+	let sigkillTimer: ReturnType<typeof setTimeout> | undefined;
+	return {
+		kill: () => {
+			try {
+				if (proc.pid) process.kill(-proc.pid, "SIGTERM");
+			} catch {}
+			if (!sigkillTimer) {
+				sigkillTimer = setTimeout(() => {
+					try {
+						if (proc.pid) process.kill(-proc.pid, "SIGKILL");
+					} catch {}
+				}, GRACE_AFTER_KILL_MS);
+				// Never hold the host's shutdown for the grace period.
+				sigkillTimer.unref?.();
+			}
+		},
+		dispose: () => {
+			if (sigkillTimer) {
+				clearTimeout(sigkillTimer);
+				sigkillTimer = undefined;
+			}
+		},
+	};
+}
+
 export function runProcess(opts: RunProcessOptions): Promise<RunProcessOutcome> {
 	// Arm nothing on an impossible timeout: values above setTimeout's 2^31-1 ms
 	// ceiling clamp to 1ms and kill the peer instantly.
@@ -107,7 +174,8 @@ export function runProcess(opts: RunProcessOptions): Promise<RunProcessOutcome> 
 			cwd,
 			stdio: [stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
 			shell: false,
-			detached: true,
+			detached: process.platform !== "win32",
+			windowsHide: true,
 		});
 
 		if (stdin !== undefined) {
@@ -143,25 +211,11 @@ export function runProcess(opts: RunProcessOptions): Promise<RunProcessOutcome> 
 			if (stderrBuf.length < stderrCapChars) stderrBuf += d;
 		});
 
-		let sigkillTimer: ReturnType<typeof setTimeout> | undefined;
 		let watchdog: ReturnType<typeof setTimeout> | undefined;
 		let settled = false;
 		let timedOut = false;
-
-		// Kill the whole process group; SIGTERM first, then SIGKILL after a
-		// grace period. The SIGKILL timer is armed only once.
-		const killTree = () => {
-			try {
-				if (proc.pid) process.kill(-proc.pid, "SIGTERM");
-			} catch {}
-			if (!sigkillTimer) {
-				sigkillTimer = setTimeout(() => {
-					try {
-						if (proc.pid) process.kill(-proc.pid, "SIGKILL");
-					} catch {}
-				}, GRACE_AFTER_KILL_MS);
-			}
-		};
+		const killHandle = createKillTree(proc);
+		const killTree = () => killHandle.kill();
 
 		// Hand the kill switch (and the live child handle) to the background
 		// registry before any terminal event can fire.
@@ -169,7 +223,7 @@ export function runProcess(opts: RunProcessOptions): Promise<RunProcessOutcome> 
 
 		const cleanup = () => {
 			if (watchdog) clearTimeout(watchdog);
-			if (sigkillTimer) clearTimeout(sigkillTimer);
+			killHandle.dispose();
 			if (signal) signal.removeEventListener("abort", onAbort);
 		};
 

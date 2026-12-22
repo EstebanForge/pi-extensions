@@ -1,6 +1,6 @@
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { runProcess, RunSpawnError, DEFAULT_STDERR_CAP_CHARS } from "../src/run.js";
+import { describe, expect, it, vi } from "vitest";
+import { createKillTree, runProcess, RunSpawnError, DEFAULT_STDERR_CAP_CHARS } from "../src/run.js";
 
 // Characterization suite for the child-process lifecycle, vendored verbatim
 // from @estebanforge/pi-ask-shared 0.1.3. Locks the gates this package's
@@ -153,5 +153,57 @@ describe("runProcess — lifecycle", () => {
 		await expect(
 			runProcess({ binary: "/nonexistent/peer-binary-xyz", args: [], timeoutMs: 10_000 }),
 		).rejects.toBeInstanceOf(RunSpawnError);
+	});
+});
+
+describe("createKillTree", () => {
+	it("on win32 kills the tree via taskkill and falls back to the child", () => {
+		const calls: Array<{ cmd: string; args: string[]; opts: unknown }> = [];
+		let errCb: ((err: Error) => void) | undefined;
+		const proc = { pid: 4242, kill: vi.fn() };
+		const kt = createKillTree(proc, "win32", ((cmd: string, args: string[], opts: unknown) => {
+			calls.push({ cmd, args, opts });
+			return { on: (_ev: string, cb: (err: Error) => void) => ((errCb = cb), proc) } as never;
+		}) as never);
+		kt.kill();
+		expect(calls).toEqual([{ cmd: "taskkill", args: ["/pid", "4242", "/T", "/F"], opts: { stdio: "ignore", windowsHide: true } }]);
+		errCb!(new Error("taskkill missing"));
+		expect(proc.kill).toHaveBeenCalledWith("SIGKILL");
+	});
+
+	it("on posix signals the process group, arming the SIGKILL fallback once", () => {
+		const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+		vi.useFakeTimers();
+		try {
+			const proc = { pid: 999_999, kill: vi.fn() };
+			const kt = createKillTree(proc, "linux");
+			kt.kill();
+			kt.kill();
+			expect(killSpy.mock.calls.filter((c) => c[1] === "SIGTERM")).toEqual([
+				[-999_999, "SIGTERM"],
+				[-999_999, "SIGTERM"],
+			]);
+			vi.advanceTimersByTime(5_000);
+			expect(killSpy.mock.calls.filter((c) => c[1] === "SIGKILL")).toEqual([[-999_999, "SIGKILL"]]);
+		} finally {
+			vi.useRealTimers();
+			killSpy.mockRestore();
+		}
+	});
+
+	it("dispose clears a pending SIGKILL timer and unrefs it", () => {
+		const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+		vi.useFakeTimers();
+		try {
+			const proc = { pid: 999_999, kill: vi.fn() };
+			const kt = createKillTree(proc, "linux");
+			kt.kill();
+			kt.dispose();
+			vi.advanceTimersByTime(10_000);
+			expect(killSpy.mock.calls.filter((c) => c[1] === "SIGKILL")).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+			killSpy.mockRestore();
+		}
 	});
 });

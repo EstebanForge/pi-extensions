@@ -1,5 +1,8 @@
 export {
 	runProcess,
+	createKillTree,
+	type KillTreeHandle,
+	type KillTreeProc,
 	RunSpawnError,
 	MAX_TIMEOUT_MS,
 	MAX_TIMEOUT_MINUTES,
