@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.24.0] - 2026-12-22
+
 ### Added
 
 - `/agy quota` caches a successful usage report for 60 seconds in `<agentDir>/antigravity-bridge/usage-cache.json` (mode 0600, atomic write), so repeated checks skip the `agy --print /usage` spawn while stale, corrupt, or future-dated entries fall through to a fresh fetch ([src/usage.ts](src/usage.ts), [tests/usage.test.ts](tests/usage.test.ts)).
