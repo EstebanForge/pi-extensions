@@ -846,6 +846,10 @@ export class AcpConnection {
 		return this.#stagedHome;
 	}
 
+	keepHomeOnExit(): void {
+		this.#keepStagedHome = true;
+	}
+
 	releaseHomeOnExit(): void {
 		this.#keepStagedHome = false;
 	}
