@@ -1224,15 +1224,19 @@ export class AcpDriver implements TurnDriver {
 			return;
 		}
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const settled = await Promise.race([
-			turn.outcome.then(() => true as const),
-			new Promise<false>((resolve) => {
-				timer = setTimeout(() => resolve(false), cancelTimeoutMs);
+		const outcome = await Promise.race([
+			turn.outcome,
+			new Promise<"timeout">((resolve) => {
+				timer = setTimeout(() => resolve("timeout"), cancelTimeoutMs);
 			}),
 		]);
 		if (timer) clearTimeout(timer);
-		if (!settled && !turn.closed) {
-			this.#log("preempt-cancel-timeout", { cause, sessionId: turn.sessionId, cancelTimeoutMs });
+		if (outcome === "timeout" || outcome.status !== "OK" || !outcome.promptTerminal) {
+			this.#log(outcome === "timeout" ? "preempt-cancel-timeout" : "preempt-cancel-error", {
+				cause,
+				sessionId: turn.sessionId,
+				cancelTimeoutMs,
+			});
 			await this.close("recycle", cause);
 		}
 	}

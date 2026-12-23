@@ -606,7 +606,11 @@ async function handle(msg) {
         return;
       }
       if (pendingPromptId !== null) {
-        result(pendingPromptId, { stopReason: "cancelled" });
+        if (scenario === "cancel-error") {
+          error(pendingPromptId, -32000, "cancel failed");
+        } else {
+          result(pendingPromptId, { stopReason: "cancelled" });
+        }
         pendingPromptId = null;
       }
       if (id !== undefined && id !== null) result(id, {});
@@ -625,7 +629,7 @@ async function streamPrompt() {
   if (streaming) return;
   streaming = true;
   promptCount += 1;
-  if (scenario === "slow") return; // never emits, never completes
+  if (scenario === "slow" || scenario === "cancel-error") return; // never emits, never completes
   if (scenario === "queue") {
     if (promptCount === 1) {
       await sleep(300);
