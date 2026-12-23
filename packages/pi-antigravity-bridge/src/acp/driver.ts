@@ -715,9 +715,7 @@ export class AcpDriver implements TurnDriver {
 			return;
 		}
 		const turn = this.#active;
-		this.#conn = undefined;
-		this.#connElicitation = undefined;
-		this.#state = "dead";
+		this.#detachConn(false);
 		// Teardown exits (abort kill, shutdown, idle recycle) are deliberate:
 		// their stderr tail must never reach the UI. Only a live turn dying
 		// mid-flight is user-reportable, and it surfaces as a normal turn
@@ -746,29 +744,41 @@ export class AcpDriver implements TurnDriver {
 		this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
 	}
 
+	#detachConn(preserveHome: boolean): AcpConnection | undefined {
+		const conn = this.#conn;
+		if (preserveHome && conn) {
+			if (conn.stagedHome) this.#stagedHome = conn.stagedHome;
+			conn.keepHomeOnExit();
+		}
+		this.#conn = undefined;
+		this.#connElicitation = undefined;
+		this.#state = "dead";
+		return conn;
+	}
+
 	#ensureConnection(cwd: string): Promise<AcpConnection> {
 		const elicitationOn = this.#opts.onElicitationRequest !== undefined && (this.#opts.elicitationEnabled?.() ?? true);
 		if (this.#conn?.alive) {
 			if (this.#connElicitation === undefined || this.#connElicitation === elicitationOn) return Promise.resolve(this.#conn);
 			// The capability is fixed at initialize. A config change recycles the
 			// idle connection so the next request performs a fresh handshake.
-			const stale = this.#conn;
-			if (stale.stagedHome) this.#stagedHome = stale.stagedHome;
-			stale.keepHomeOnExit();
-			this.#conn = undefined;
-			this.#connElicitation = undefined;
-			this.#state = "dead";
-			stale.kill();
+			this.#detachConn(true)?.kill();
 		}
 		this.#generation += 1;
 		this.#state = "starting";
 		this.#stats.spawns += 1;
 		const lean = this.#opts.leanAgent?.();
 		const binArgs = typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs;
-		const conn = new AcpConnection({
+		const conn: AcpConnection = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
 			binArgs: lean ? [...(binArgs ?? []), "--agent", lean.name] : binArgs,
-			isolateHome: this.#opts.isolateHome ? { stableTag: this.#homeTag, keepOnExit: true } : false,
+			isolateHome: this.#opts.isolateHome
+				? {
+					stableTag: this.#homeTag,
+					keepOnExit: true,
+					shouldKeepHome: (): boolean => this.#conn !== undefined && this.#conn !== conn,
+				}
+				: false,
 			leanAgent: lean,
 			extraEnv: this.#opts.extraEnv,
 			cwd,
@@ -797,9 +807,8 @@ export class AcpDriver implements TurnDriver {
 		this.#conn = conn;
 		this.#connElicitation = elicitationOn;
 		this.#log("spawn", { bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin });
-		return conn
-			.start()
-			.then(() => {
+		return conn.start().then(
+			() => {
 				if (this.#conn !== conn) {
 					conn.kill();
 					this.#log("stale-start-superseded", { pid: conn.pid });
@@ -814,8 +823,8 @@ export class AcpDriver implements TurnDriver {
 				};
 				this.#state = "ready";
 				return conn;
-			})
-			.catch((err) => {
+			},
+			(err: unknown) => {
 				// A server that spawned but failed the handshake (init timeout,
 				// auth hang) must not leak: it is detached, so it outlives pi.
 				if (this.#conn !== conn) {
@@ -826,25 +835,24 @@ export class AcpDriver implements TurnDriver {
 					throw err;
 				}
 				const failedHome = conn.stagedHome ?? this.#stagedHome;
-				if (!conn.alive) {
+				if (conn.exited) {
 					conn.releaseHomeOnExit();
 					if (failedHome) {
 						removeStagedAgyHome(failedHome);
 						if (this.#stagedHome === failedHome) this.#stagedHome = undefined;
 					}
 				} else {
-					// Still exiting asynchronously after kill(): keep the deterministic
-					// home on exit so a queued replacement cannot have it deleted mid-run.
-					conn.keepHomeOnExit();
+					// Child is still running/exiting (even if kill() already flipped
+					// alive=false). Let its exit handler decide via shouldKeepHome so
+					// a queued replacement keeps the home while a solo failure cleans up.
 					if (conn.stagedHome) this.#stagedHome = conn.stagedHome;
 				}
-				this.#state = "dead";
-				this.#conn = undefined;
-				this.#connElicitation = undefined;
+				this.#detachConn(false);
 				conn.kill();
 				this.#log("start-failed", { message: describe(err) });
 				throw err;
-			});
+			},
+		);
 	}
 
 	/** Send native cancellation, then wait for the prompt or tear down. */
@@ -1281,19 +1289,11 @@ export class AcpDriver implements TurnDriver {
 			});
 		}
 		this.#conn?.abortAll(`driver ${reason}`);
-		if (reason === "shutdown") {
-			this.releaseHome();
-		} else if (this.#conn) {
-			// Preserve the deterministic staged home even if the recycled
-			// connection dies before initialize finished (when #keepStagedHome
-			// would still be false) so a queued replacement cannot lose it.
-			if (this.#conn.stagedHome) this.#stagedHome = this.#conn.stagedHome;
-			this.#conn.keepHomeOnExit();
-		}
-		this.#conn?.kill();
-		this.#conn = undefined;
-		this.#connElicitation = undefined;
-		this.#state = "dead";
+		if (reason === "shutdown") this.releaseHome();
+		// Preserve the deterministic staged home on recycle even if the recycled
+		// connection dies before initialize finished (when #keepStagedHome would
+		// still be false); shutdown relies on shouldKeepHome if a queued turn spawns.
+		this.#detachConn(reason !== "shutdown")?.kill();
 	}
 
 	snapshot(): DriverSnapshot {

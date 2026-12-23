@@ -2309,7 +2309,7 @@ describe("acp/driver preempt", () => {
 		assert.equal(cancels.length, 1);
 	}, 15_000);
 
-	test("pre-prompt preempt during initialize does not clobber queued replacement connection or shared stagedHome", async () => {
+	function makeHangingInitFixture(extraEnv: Record<string, string> = {}) {
 		const dir = tmpDir();
 		const logPath = path.join(dir, "acp.log");
 		const hangMarker = path.join(dir, "init-hung-once");
@@ -2322,11 +2322,11 @@ describe("acp/driver preempt", () => {
 				ACP_FAKE_LOG: logPath,
 				ACP_FAKE_LOG_ARGV: "1",
 				ACP_FAKE_INIT_HANG_ONCE_FILE: hangMarker,
-				ACP_FAKE_SLOW_DEATH_MS: "250",
+				...extraEnv,
 			},
 			log: () => {},
 		});
-		const runTurn = (prompt: string) =>
+		const runTurn = (prompt: string, signal?: AbortSignal) =>
 			driver.run({
 				cwd: dir,
 				model: "gemini-3.8-flash",
@@ -2334,122 +2334,155 @@ describe("acp/driver preempt", () => {
 				mode: "accept-edits",
 				skipPermissions: true,
 				prompt,
+				signal,
 				timeoutMin: 5,
 				inactivityMin: 5,
 			});
-		try {
-			const h1 = await runTurn("turn-1-stuck-in-init");
-			const h2Promise = runTurn("turn-2-queued");
-
-			// Wait until connA has received initialize and is hanging.
+		const waitForHang = async () => {
 			const deadline = Date.now() + 5_000;
 			while (!fs.existsSync(hangMarker) && Date.now() < deadline) {
 				await new Promise((r) => setTimeout(r, 20));
 			}
-			assert.equal(fs.existsSync(hangMarker), true, "connA must reach initialize");
-
-			// Preempt Turn 1 pre-prompt: falls back to close("recycle"), unblocking Turn 2.
-			await driver.preempt("compaction");
-			const o1 = await h1.outcome;
-			assert.equal(o1.status, "ERROR");
-
-			const h2 = await h2Promise;
-			const o2 = await h2.outcome;
-			assert.equal(o2.status, "OK");
-
-			// Wait past connA's slow SIGTERM exit so any stale exit/catch handlers have run.
-			await new Promise((r) => setTimeout(r, 400));
-
-			assert.equal(driver.state, "ready", "stale connA startup rejection must not clobber connB state");
-			const pidAfterTurn2 = driver.snapshot().pid;
-			assert.ok(pidAfterTurn2 !== undefined, "replacement connB pid must remain tracked");
-
-			// Verify both spawns used the same staged --gemini-dir and it survived connA's exit.
-			const argvLines = fs
+			assert.equal(fs.existsSync(hangMarker), true, "initial connection must reach initialize");
+		};
+		const readGeminiDirs = () =>
+			fs
 				.readFileSync(logPath, "utf8")
 				.trim()
 				.split("\n")
+				.filter(Boolean)
 				.map((l) => JSON.parse(l) as { _argv?: string[] })
-				.filter((e) => Array.isArray(e._argv));
-			const geminiDirs = argvLines
+				.filter((e) => Array.isArray(e._argv))
 				.map((e) => {
 					const idx = e._argv!.indexOf("--gemini-dir");
 					return idx >= 0 ? e._argv![idx + 1] : undefined;
 				})
 				.filter((d): d is string => Boolean(d));
+		const cleanup = async () => {
+			await driver.close("shutdown").catch(() => {});
+			driver.releaseHome();
+			fs.rmSync(dir, { recursive: true, force: true });
+		};
+		return { driver, runTurn, waitForHang, readGeminiDirs, cleanup };
+	}
+
+	test("pre-prompt preempt during initialize does not clobber queued replacement connection or shared stagedHome", async () => {
+		const fixture = makeHangingInitFixture({ ACP_FAKE_SLOW_DEATH_MS: "250" });
+		try {
+			const stuckHandle = await fixture.runTurn("turn-1-stuck-in-init");
+			const queuedTurnPromise = fixture.runTurn("turn-2-queued");
+
+			await fixture.waitForHang();
+
+			// Preempt Turn 1 pre-prompt: falls back to close("recycle"), unblocking Turn 2.
+			await fixture.driver.preempt("compaction");
+			const stuckOutcome = await stuckHandle.outcome;
+			assert.equal(stuckOutcome.status, "ERROR");
+
+			const replacementHandle = await queuedTurnPromise;
+			const replacementOutcome = await replacementHandle.outcome;
+			assert.equal(replacementOutcome.status, "OK");
+
+			// Wait past connA's slow SIGTERM exit so any stale exit/catch handlers have run.
+			await new Promise((r) => setTimeout(r, 400));
+
+			assert.equal(fixture.driver.state, "ready", "stale connA startup rejection must not clobber connB state");
+			const replacementPid = fixture.driver.snapshot().pid;
+			assert.ok(replacementPid !== undefined, "replacement connB pid must remain tracked");
+
+			const geminiDirs = fixture.readGeminiDirs();
 			assert.equal(geminiDirs.length, 2);
 			assert.equal(geminiDirs[0], geminiDirs[1]);
 			assert.equal(fs.existsSync(geminiDirs[1]!), true, "shared stagedHome must survive connA exit");
 
 			// Turn 3 must reuse live connB without cold-respawning.
-			const h3 = await runTurn("turn-3-reuses-connB");
-			const o3 = await h3.outcome;
-			assert.equal(o3.status, "OK");
-			assert.equal(driver.snapshot().pid, pidAfterTurn2);
-			assert.equal(driver.snapshot().stats.spawns, 2);
+			const reuseHandle = await fixture.runTurn("turn-3-reuses-connB");
+			const reuseOutcome = await reuseHandle.outcome;
+			assert.equal(reuseOutcome.status, "OK");
+			assert.equal(fixture.driver.snapshot().pid, replacementPid);
+			assert.equal(fixture.driver.snapshot().stats.spawns, 2);
 		} finally {
-			await driver.close("shutdown").catch(() => {});
-			driver.releaseHome();
-			fs.rmSync(dir, { recursive: true, force: true });
+			await fixture.cleanup();
 		}
 	}, 15_000);
 
-	test("shutdown during initialize still cleans up the stagedHome on exit", async () => {
-		const dir = tmpDir();
-		const logPath = path.join(dir, "acp.log");
-		const hangMarker = path.join(dir, "init-hung-once");
-		const driver = new AcpDriver({
-			bin: process.execPath,
-			binArgs: [FAKE_SERVER],
-			isolateHome: true,
-			extraEnv: {
-				ACP_FAKE_SCENARIO: "happy",
-				ACP_FAKE_LOG: logPath,
-				ACP_FAKE_LOG_ARGV: "1",
-				ACP_FAKE_INIT_HANG_ONCE_FILE: hangMarker,
-			},
-			log: () => {},
-		});
+	test("signal abort during initialize does not delete queued replacement stagedHome on delayed exit", async () => {
+		const fixture = makeHangingInitFixture({ ACP_FAKE_SLOW_DEATH_MS: "250" });
+		const abortCtl = new AbortController();
 		try {
-			const h1 = await driver.run({
-				cwd: dir,
-				model: "gemini-3.8-flash",
-				effort: "low",
-				mode: "accept-edits",
-				skipPermissions: true,
-				prompt: "shutdown-during-init",
-				timeoutMin: 5,
-				inactivityMin: 5,
-			});
-			const deadline = Date.now() + 5_000;
-			while (!fs.existsSync(hangMarker) && Date.now() < deadline) {
-				await new Promise((r) => setTimeout(r, 20));
-			}
-			assert.equal(fs.existsSync(hangMarker), true);
+			const abortedHandle = await fixture.runTurn("turn-1-aborted-in-init", abortCtl.signal);
+			const queuedTurnPromise = fixture.runTurn("turn-2-queued");
 
-			const argvLine = fs
-				.readFileSync(logPath, "utf8")
-				.trim()
-				.split("\n")
-				.map((l) => JSON.parse(l) as { _argv?: string[] })
-				.find((e) => Array.isArray(e._argv));
-			const idx = argvLine?._argv?.indexOf("--gemini-dir") ?? -1;
-			const stagedDir = idx >= 0 ? argvLine!._argv![idx + 1] : undefined;
+			await fixture.waitForHang();
+			abortCtl.abort();
+
+			const abortedOutcome = await abortedHandle.outcome;
+			assert.equal(abortedOutcome.aborted, true);
+
+			const replacementHandle = await queuedTurnPromise;
+			const replacementOutcome = await replacementHandle.outcome;
+			assert.equal(replacementOutcome.status, "OK");
+
+			await new Promise((r) => setTimeout(r, 400));
+
+			assert.equal(fixture.driver.state, "ready");
+			assert.ok(fixture.driver.snapshot().pid !== undefined);
+			const geminiDirs = fixture.readGeminiDirs();
+			assert.equal(geminiDirs.length, 2);
+			assert.equal(geminiDirs[0], geminiDirs[1]);
+			assert.equal(fs.existsSync(geminiDirs[1]!), true, "aborted connA delayed exit must not delete connB stagedHome");
+		} finally {
+			await fixture.cleanup();
+		}
+	}, 15_000);
+
+	test("shutdown during initialize with a queued replacement preserves the replacement stagedHome", async () => {
+		const fixture = makeHangingInitFixture({ ACP_FAKE_SLOW_DEATH_MS: "250" });
+		try {
+			const shutdownHandle = await fixture.runTurn("turn-1-shutdown-in-init");
+			const queuedTurnPromise = fixture.runTurn("turn-2-queued");
+
+			await fixture.waitForHang();
+			await fixture.driver.close("shutdown");
+			const shutdownOutcome = await shutdownHandle.outcome;
+			assert.equal(shutdownOutcome.status, "ERROR");
+
+			const replacementHandle = await queuedTurnPromise;
+			const replacementOutcome = await replacementHandle.outcome;
+			assert.equal(replacementOutcome.status, "OK");
+
+			await new Promise((r) => setTimeout(r, 400));
+
+			assert.equal(fixture.driver.state, "ready");
+			assert.ok(fixture.driver.snapshot().pid !== undefined);
+			const geminiDirs = fixture.readGeminiDirs();
+			assert.equal(geminiDirs.length, 2);
+			assert.equal(geminiDirs[0], geminiDirs[1]);
+			assert.equal(fs.existsSync(geminiDirs[1]!), true, "shutdown connA delayed exit must not delete queued connB stagedHome");
+		} finally {
+			await fixture.cleanup();
+		}
+	}, 15_000);
+
+	test("shutdown during initialize still cleans up the stagedHome on exit when no replacement is queued", async () => {
+		const fixture = makeHangingInitFixture();
+		try {
+			const shutdownHandle = await fixture.runTurn("shutdown-during-init");
+			await fixture.waitForHang();
+
+			const [stagedDir] = fixture.readGeminiDirs();
 			assert.ok(stagedDir && fs.existsSync(stagedDir), "stagedHome must exist during initialize");
 
-			await driver.close("shutdown");
-			await h1.outcome;
+			await fixture.driver.close("shutdown");
+			await shutdownHandle.outcome;
 
-			// Wait briefly for child exit to remove stagedHome.
 			const cleanDeadline = Date.now() + 3_000;
 			while (fs.existsSync(stagedDir) && Date.now() < cleanDeadline) {
 				await new Promise((r) => setTimeout(r, 25));
 			}
 			assert.equal(fs.existsSync(stagedDir), false, "shutdown during initialize must clean up stagedHome");
 		} finally {
-			await driver.close("shutdown").catch(() => {});
-			driver.releaseHome();
-			fs.rmSync(dir, { recursive: true, force: true });
+			await fixture.cleanup();
 		}
 	}, 15_000);
 });
