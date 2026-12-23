@@ -1265,8 +1265,10 @@ export class AcpDriver implements TurnDriver {
 			}),
 		]);
 		if (timer) clearTimeout(timer);
-		if (outcome === "timeout" || outcome.status !== "OK" || !outcome.promptTerminal) {
-			this.#log(outcome === "timeout" ? "preempt-cancel-timeout" : "preempt-cancel-error", {
+		// Re-read a concurrently closed turn before deciding to recycle.
+		const result = outcome === "timeout" && turn.closed ? await turn.outcome : outcome;
+		if (result === "timeout" || result.status !== "OK" || !result.promptTerminal) {
+			this.#log(result === "timeout" ? "preempt-cancel-timeout" : "preempt-cancel-error", {
 				cause,
 				sessionId: turn.sessionId,
 				cancelTimeoutMs,
