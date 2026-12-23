@@ -486,7 +486,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				const bodyLines = parsed.body ? parsed.body.split(/\r?\n/) : [];
 				const cmdLines = event.command.split(/\r?\n/);
 				const failed = event.status === "failed" || (exitCode !== undefined && exitCode !== 0);
-				const prompt = process.platform === "win32" ? "PS>" : "$";
+				const prompt = (() => {
+					try {
+						const active = pi.getActiveTools();
+						if (active.includes("powershell")) return "PS>";
+						if (active.includes("bash")) return "$";
+					} catch {
+						/* fall through to platform */
+					}
+					return process.platform === "win32" ? "PS>" : "$";
+				})();
 				const header = expanded
 					? cmdLines.map((line, i) => (i === 0 ? `${prompt} ` : "    ") + line).join("\n")
 					: `${prompt} ${cmdLines[0]}${cmdLines.length > 1 ? " …" : ""}`;

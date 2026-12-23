@@ -14,6 +14,7 @@ type Renderer = (entry: { data: NativeDisplayEvent }, opts: { expanded: boolean;
 
 let renderer: Renderer;
 let cleanup: () => void;
+let activeTools: string[] = ["bash"];
 
 function nooped<T extends object>(base: T): T {
 	return new Proxy(base, {
@@ -43,6 +44,7 @@ beforeAll(async () => {
 			renderers.set(type, fn);
 		},
 		on: () => {},
+		getActiveTools: () => activeTools,
 	}) as unknown as ExtensionAPI;
 	await factory(pi);
 	renderer = renderers.get("agy-native-event")!;
@@ -183,5 +185,17 @@ describe("agy-native-event shell card", () => {
 		const { text } = render({ name: "view_file", status: "completed", path: "/w/a.ts", output: "body" });
 		assert.match(text, /view_file/);
 		assert.doesNotMatch(text, /\$ /);
+	});
+
+	test("prompt symbol follows the active shell tool", () => {
+		const event: NativeDisplayEvent = { name: "run_command", status: "completed", command: "echo hi", output: "hi" };
+		activeTools = ["powershell"];
+		try {
+			assert.match(render(event).text, /PS> echo hi/);
+			activeTools = ["bash"];
+			assert.match(render(event).text, /\$ echo hi/);
+		} finally {
+			activeTools = ["bash"];
+		}
 	});
 });
