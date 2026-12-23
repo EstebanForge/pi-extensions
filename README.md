@@ -148,6 +148,14 @@ OpenCode-style tool rendering for Pi.
 pi install npm:@estebanforge/pi-tool-display
 ```
 
+### [pi-tool-loop-guard](packages/pi-tool-loop-guard)
+
+Advisory reminder when the model repeats the exact same tool call at 3, 5, or 8 consecutive repeats.
+
+```bash
+pi install npm:@estebanforge/pi-tool-loop-guard
+```
+
 ### [pi-peer-review](packages/pi-peer-review)
 
 Adversarial peer review for Pi: `/peer-review` diff-reviews every change since the last check (git or plain folders) and passes BLOCKER/RISK findings to the model as untrusted claims; the failure-loop unblock gate (`/unblock`, `/advice`) and a pre-publish review boundary ship in the same package.

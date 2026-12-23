@@ -1,0 +1,48 @@
+{
+  "name": "@estebanforge/pi-tool-loop-guard",
+  "version": "0.1.0",
+  "description": "Loop breaker for Pi: appends an advisory reminder to the tool result when the model repeats the exact same tool call with identical arguments at 3, 5, or 8 consecutive calls.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "loop",
+    "repeat",
+    "tool-call",
+    "guard",
+    "reminder"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "EstebanForge",
+    "email": "esteban@actitude.cl",
+    "url": "https://actitud.xyz"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EstebanForge/pi-extensions.git",
+    "directory": "packages/pi-tool-loop-guard"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "files": [
+    "extensions",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  }
+}
