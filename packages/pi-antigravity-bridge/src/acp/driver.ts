@@ -44,6 +44,7 @@ import {
 } from "../driver-types.js";
 
 const LIFECYCLE_LIMIT = 24;
+const DEFAULT_PREEMPT_CANCEL_TIMEOUT_MS = 2_500;
 
 export interface AcpDriverOptions {
 	/** agy CLI binary. Tests may substitute node with a fake-server script. */
@@ -1197,6 +1198,43 @@ export class AcpDriver implements TurnDriver {
 			removeStagedAgyHome(this.#stagedHome);
 		}
 		this.#stagedHome = undefined;
+	}
+
+	/** Preempt the active turn in-place via ACP `session/cancel` so the live
+	 *  server process and its in-memory session/cache stay warm. Falls back to
+	 *  `close("recycle", cause)` if no prompt is live yet, cancel throws, or
+	 *  the server fails to settle within `cancelTimeoutMs`. */
+	async preempt(cause: string, opts: { cancelTimeoutMs?: number } = {}): Promise<void> {
+		const turn = this.#active;
+		if (!turn || turn.closed) return;
+		const conn = this.#conn;
+		if (!conn?.alive || turn.sessionId === "" || !turn.promptStarted) {
+			await this.close("recycle", cause);
+			return;
+		}
+		const cancelTimeoutMs = opts.cancelTimeoutMs ?? DEFAULT_PREEMPT_CANCEL_TIMEOUT_MS;
+		this.#log(`preempt:${cause}`, { sessionId: turn.sessionId, cancelTimeoutMs });
+		turn.aborted = true;
+		turn.abortedBy = "signal";
+		try {
+			conn.cancel(turn.sessionId);
+		} catch (err) {
+			this.#log("preempt-cancel-failed", { cause, message: describe(err) });
+			await this.close("recycle", cause);
+			return;
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const settled = await Promise.race([
+			turn.outcome.then(() => true as const),
+			new Promise<false>((resolve) => {
+				timer = setTimeout(() => resolve(false), cancelTimeoutMs);
+			}),
+		]);
+		if (timer) clearTimeout(timer);
+		if (!settled && !turn.closed) {
+			this.#log("preempt-cancel-timeout", { cause, sessionId: turn.sessionId, cancelTimeoutMs });
+			await this.close("recycle", cause);
+		}
 	}
 
 	async close(reason: "recycle" | "shutdown", cause?: string): Promise<void> {

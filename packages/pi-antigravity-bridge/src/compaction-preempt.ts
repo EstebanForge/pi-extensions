@@ -14,6 +14,7 @@ export const AGENT_END_PREEMPT_CAUSE = "agent-end";
 export const FAIL_REASON_AGENT_END = "pi agent turn ended";
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
+const MAX_CANCEL_TIMEOUT_MS = 2_500;
 
 /** True when a turn outcome error came from a deliberate compaction or
  *  agent_end preempt, so onTurnEnd logs the recycle at info instead of warn. */
@@ -40,19 +41,21 @@ async function closeParkedTurn(
 ): Promise<boolean> {
 	const log = opts.log;
 	const closeTimeoutMs = opts.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
-	const closed = driver
-		.close("recycle", cause)
-		.then(
-			() => true,
-			(err: unknown) => {
-				log?.(
-					`${eventName}-close-error`,
-					{ error: err instanceof Error ? err.message : String(err) },
-					"warn",
-				);
-				return true;
-			},
-		);
+	const cancelTimeoutMs = Math.min(MAX_CANCEL_TIMEOUT_MS, Math.max(1, Math.floor(closeTimeoutMs / 2)));
+	const action = driver.preempt
+		? driver.preempt(cause, { cancelTimeoutMs })
+		: driver.close("recycle", cause);
+	const closed = action.then(
+		() => true,
+		(err: unknown) => {
+			log?.(
+				`${eventName}-close-error`,
+				{ error: err instanceof Error ? err.message : String(err) },
+				"warn",
+			);
+			return true;
+		},
+	);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timedOut = new Promise<"timeout">((resolve) => {
 		timer = setTimeout(() => resolve("timeout"), closeTimeoutMs);

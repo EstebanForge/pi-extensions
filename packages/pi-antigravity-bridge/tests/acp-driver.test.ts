@@ -2199,3 +2199,111 @@ describe("acp/driver session import serialization", () => {
 		assert.equal((await run.handle.outcome).status, "OK");
 	}, 15_000);
 });
+
+describe("acp/driver preempt", () => {
+	test("cancels an active turn in-place via session/cancel and reuses the live session on the next turn", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "log.jsonl");
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: { ACP_FAKE_SCENARIO: "cancel", ACP_FAKE_LOG: logPath },
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+
+		const handle = await driver.run({
+			cwd: dir,
+			model: "gemini-3.8-flash",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "count",
+		});
+		await new Promise((r) => setTimeout(r, 400));
+		const pidBefore = driver.snapshot().pid;
+		assert.ok(pidBefore, "server should be running before preempt");
+
+		await driver.preempt("compaction", { cancelTimeoutMs: 2_500 });
+		const outcome = await handle.outcome;
+		assert.equal(outcome.aborted, true);
+		assert.equal(driver.state, "ready");
+		assert.equal(driver.snapshot().pid, pidBefore);
+		assert.equal(driver.snapshot().acp?.kills, 0);
+		assert.equal(driver.snapshot().acp?.reconnects, 0);
+		assert.equal(driver.snapshot().acp?.sessionsLoaded, 0);
+
+		const followUp = await driver.run({
+			cwd: dir,
+			model: "gemini-3.8-flash",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			conversationId: outcome.conversationId,
+			prompt: "summarize",
+		});
+		await new Promise((r) => setTimeout(r, 250));
+		await driver.preempt("compaction", { cancelTimeoutMs: 2_500 });
+		await followUp.outcome;
+
+		const requests = sentRequests(logPath);
+		const cancels = requests.filter((r) => r.method === "session/cancel");
+		const loads = requests.filter((r) => r.method === "session/load");
+		assert.equal(cancels.length, 2, "driver should have sent session/cancel for both preempts");
+		assert.equal(loads.length, 0, "follow-up should reuse the live held session without session/load");
+		assert.equal(driver.snapshot().stats.spawns, 1);
+		assert.equal(driver.snapshot().acp?.kills, 0);
+	}, 15_000);
+
+	test("falls back to recycle when session/cancel times out without settling", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "log.jsonl");
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: {
+				ACP_FAKE_SCENARIO: "slow",
+				ACP_FAKE_CANCEL_UNSUPPORTED: "1",
+				ACP_FAKE_LOG: logPath,
+			},
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+
+		const handle = await driver.run({
+			cwd: dir,
+			model: "gemini-3.8-flash",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "hang forever",
+		});
+		await new Promise((r) => setTimeout(r, 300));
+
+		await driver.preempt("compaction", { cancelTimeoutMs: 150 });
+		const outcome = await handle.outcome;
+		assert.equal(outcome.status, "ERROR");
+		assert.match(outcome.error ?? "", /recycled mid-turn \(compaction\)/);
+		assert.equal(driver.state, "dead");
+		const cancels = sentRequests(logPath).filter((r) => r.method === "session/cancel");
+		assert.equal(cancels.length, 1, "driver should attempt session/cancel before recycling");
+	}, 15_000);
+
+	test("no-ops without killing an idle connection when no turn is active", async () => {
+		const run = await tracked("happy", { prompt: "hi" });
+		await run.handle.outcome;
+		const pidBefore = run.driver.snapshot().pid;
+		assert.equal(run.driver.state, "ready");
+
+		await run.driver.preempt("compaction");
+		assert.equal(run.driver.state, "ready");
+		assert.equal(run.driver.snapshot().pid, pidBefore);
+		assert.equal(run.driver.snapshot().acp?.kills, 0);
+	}, 15_000);
+});

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Compaction, ephemeral-summary, and `agent_end` preempts now unwind parked ACP turns in-place via `session/cancel` (`AcpDriver.preempt()`) instead of killing and respawning `agy acp` with `close("recycle")`, keeping the live ACP process, held session, and Gemini prompt cache warm (falling back to `close("recycle")` if `session/cancel` throws or times out) ([src/driver-types.ts](src/driver-types.ts), [src/acp/driver.ts](src/acp/driver.ts), [src/compaction-preempt.ts](src/compaction-preempt.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts), [tests/compaction-preempt.test.ts](tests/compaction-preempt.test.ts)).
+
 ## [1.24.0] - 2026-12-22
 
 ### Added
