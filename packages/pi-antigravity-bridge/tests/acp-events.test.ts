@@ -244,6 +244,78 @@ describe("acp/events mapUpdate", () => {
 		});
 	});
 
+	test("failed tool with rawOutput object reads its output instead of saying tool failed", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call_update",
+			toolCallId: "t1",
+			status: "failed",
+			rawOutput: { output: "Command exited with code 1.\n\nCommand output:\nboom\n", exit_code: 1 },
+		});
+		assert.deepEqual(mapped, {
+			kind: "tool_error",
+			toolCallId: "t1",
+			message: "Command exited with code 1.\n\nCommand output:\nboom\n",
+			exitCode: 1,
+		});
+	});
+
+	test("failed tool with empty rawOutput output still reports the exit code", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call_update",
+			toolCallId: "t1",
+			status: "failed",
+			rawOutput: { output: "", exit_code: 1 },
+		});
+		assert.deepEqual(mapped, {
+			kind: "tool_error",
+			toolCallId: "t1",
+			message: "Command exited with code 1.",
+			exitCode: 1,
+		});
+	});
+
+	test("failed tool keeps rawOutput exit_code when content[] has no banner", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call_update",
+			toolCallId: "t1",
+			status: "failed",
+			content: [{ type: "content", content: { type: "text", text: "boom" } }],
+			rawOutput: { output: "Command exited with code 1.\n\nCommand output:\nboom\n", exit_code: 1 },
+		});
+		assert.deepEqual(mapped, {
+			kind: "tool_error",
+			toolCallId: "t1",
+			message: "boom",
+			exitCode: 1,
+		});
+	});
+
+	test("failed tool prefers content[] text over rawOutput", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call_update",
+			toolCallId: "t1",
+			status: "failed",
+			content: [{ type: "content", content: { type: "text", text: "THE FAILURE" } }],
+			rawOutput: "display title",
+		});
+		assert.deepEqual(mapped, { kind: "tool_error", toolCallId: "t1", message: "THE FAILURE" });
+	});
+
+	test("completed tool with object rawOutput falls back to its output", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call_update",
+			toolCallId: "t1",
+			status: "completed",
+			rawOutput: { output: "Command exited with code 0.\n\nCommand output:\nok\n", exit_code: 0 },
+		});
+		assert.deepEqual(mapped, {
+			kind: "tool_done",
+			toolCallId: "t1",
+			output: "Command exited with code 0.\n\nCommand output:\nok\n",
+			exitCode: 0,
+		});
+	});
+
 	test("tool_call_update in_progress maps to null (nothing to render)", () => {
 		assert.equal(
 			mapUpdate({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "in_progress" }),

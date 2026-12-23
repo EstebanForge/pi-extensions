@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- ACP `run_command` calls render as a pi-style shell card (command header, five-line output tail with expand hint, exit-code note on failure, success or error background, and `Took` duration) instead of a one-line label. ACP failures now read `content[]` or object `rawOutput` instead of showing `tool failed`, failed calls carry their command and duration, and persisted shell output keeps the tail with an honest omitted-line count ([extensions/index.ts](extensions/index.ts), [src/shell-display.ts](src/shell-display.ts), [src/acp/events.ts](src/acp/events.ts), [src/acp/driver.ts](src/acp/driver.ts), [src/provider.ts](src/provider.ts), [tests/native-shell-card.test.ts](tests/native-shell-card.test.ts), [tests/shell-display.test.ts](tests/shell-display.test.ts), [tests/acp-events.test.ts](tests/acp-events.test.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts), [tests/provider-streaming.test.ts](tests/provider-streaming.test.ts)).
+
 ## [1.24.0] - 2026-12-22
 
 ### Added

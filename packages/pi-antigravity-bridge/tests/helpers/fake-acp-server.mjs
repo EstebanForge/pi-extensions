@@ -483,6 +483,42 @@ async function handle(msg) {
         streaming = false;
         return;
       }
+      if (scenario === "tool-fail-rekey") {
+        // The approved call fails under a different id; the driver must adopt
+        // the sole pending entry to keep the command, exit code, and duration.
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              toolCallId: "fake-session-0001:20",
+              title: "Run run_command?",
+              kind: "execute",
+              status: "pending",
+              rawInput: { CommandLine: "boom-cmd" },
+              sessionUpdate: "tool_call",
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              toolCallId: "fake-session-0001:21",
+              status: "failed",
+              rawOutput: { output: "Command exited with code 1.\n\nCommand output:\nboom\n", exit_code: 1 },
+              sessionUpdate: "tool_call_update",
+            },
+          },
+        });
+        result(id, { stopReason: "stop" });
+        pendingPromptId = null;
+        streaming = false;
+        return;
+      }
       if (scenario === "bridge-tool-fail-silent") {
         // A pi-bridge MCP tool fails; not a native failure, so the
         // silent-failure note must not fire.

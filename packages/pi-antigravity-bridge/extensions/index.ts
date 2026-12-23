@@ -65,6 +65,7 @@ import {
 	preemptParkedTurnOnAgentEnd,
 } from "../src/compaction-preempt.js";
 import { PollRunFolder, type PollRunData } from "../src/poll-fold.js";
+import { formatToolDuration, parseShellOutput, SHELL_PREVIEW_LINES, tailShellOutput } from "../src/shell-display.js";
 import {
 	DEDICATED_GATE_TOOL_NAMES,
 	GATE_TOOL_KINDS,
@@ -475,8 +476,42 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// titles and optional diffs. Unlike a synthetic Pi toolCall this does not
 	// re-execute edits, park the turn, or add tool results to model context.
 	if (engine === "acp") {
-		pi.registerEntryRenderer<NativeDisplayEvent>("agy-native-event", (entry, { expanded }, theme) => {
+		pi.registerEntryRenderer<NativeDisplayEvent>("agy-native-event", (entry, { expanded, keyHint }, theme) => {
 			const event = entry.data;
+			if (event?.command && !event.path && !event.diff) {
+				const parsed = event.shellBody
+					? { exitCode: event.exitCode, body: (event.output ?? "").replace(/\s+$/, "") }
+					: parseShellOutput(event.output);
+				const exitCode = event.exitCode ?? parsed.exitCode;
+				const bodyLines = parsed.body ? parsed.body.split(/\r?\n/) : [];
+				const cmdLines = event.command.split(/\r?\n/);
+				const failed = event.status === "failed" || (exitCode !== undefined && exitCode !== 0);
+				const prompt = process.platform === "win32" ? "PS>" : "$";
+				const header = expanded
+					? cmdLines.map((line, i) => (i === 0 ? `${prompt} ` : "    ") + line).join("\n")
+					: `${prompt} ${cmdLines[0]}${cmdLines.length > 1 ? " …" : ""}`;
+				const exitNote = exitCode !== undefined && exitCode !== 0 ? ` (exit ${exitCode})` : "";
+				const earlierLines = (count: number): string => `${count} earlier line${count === 1 ? "" : "s"}`;
+				const lines = [theme.fg("toolTitle", theme.bold(header)) + (exitNote ? theme.fg("error", exitNote) : "")];
+				if (expanded && bodyLines.length > 0) {
+					const omitted = event.outputOmittedLines ?? 0;
+					if (omitted > 0) lines.push("", theme.fg("muted", `... (${earlierLines(omitted)} not saved)`));
+					else if (event.outputTruncated) lines.push("", theme.fg("muted", "... (earlier output truncated)"));
+					lines.push("", ...bodyLines.map((line) => theme.fg("toolOutput", line)));
+				} else if (bodyLines.length > 0) {
+					const hidden = (event.outputOmittedLines ?? 0) + Math.max(0, bodyLines.length - SHELL_PREVIEW_LINES);
+					lines.push("");
+					if (hidden > 0) {
+						lines.push(theme.fg("muted", `... (${earlierLines(hidden)},`) + ` ${keyHint("app.tools.expand", "to expand")}` + theme.fg("muted", ")"));
+					} else if (event.outputTruncated) {
+						lines.push(theme.fg("muted", "... (earlier output truncated,") + ` ${keyHint("app.tools.expand", "to expand")}` + theme.fg("muted", ")"));
+					}
+					lines.push(...bodyLines.slice(-SHELL_PREVIEW_LINES).map((line) => theme.fg("toolOutput", line)));
+				}
+				if (event.durationMs !== undefined) lines.push("", theme.fg("muted", `Took ${formatToolDuration(event.durationMs)}`));
+				const bgName = failed ? "toolErrorBg" : "toolSuccessBg";
+				return new Text(lines.join("\n"), 1, 1, (s: string) => theme.bg(bgName, s));
+			}
 			// Collapsed detail: most-specific signal wins (path, command, agy's own
 			// display text). The name is NOT a fallback here - it rendered "ls ls"
 			// duplication whenever the event carried neither path nor command.
@@ -548,13 +583,30 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		if (pendingNativeTools === 0) activeUi?.setStatus("agy-native", undefined);
 		// Bound persisted session size; the ACP result and diff may be megabytes.
 		// path stays whole: the compaction fileOps (#32) fold it verbatim.
-		pi.appendEntry<NativeDisplayEvent>("agy-native-event", {
-			...event,
-			output: event.output?.slice(0, 4000),
-			diff: event.diff?.slice(0, 12000),
-			command: event.command?.slice(0, 500),
-			query: event.query?.slice(0, 500),
-		});
+		const shellEvent = Boolean(event.command && !event.path && !event.diff);
+		const persisted: NativeDisplayEvent = shellEvent
+			? (() => {
+					const parsed = parseShellOutput(event.output);
+					const tail = tailShellOutput(parsed.body);
+					return {
+						...event,
+						shellBody: true,
+						output: tail.text,
+						exitCode: event.exitCode ?? parsed.exitCode,
+						outputOmittedLines: tail.omittedLines > 0 ? tail.omittedLines : undefined,
+						outputTruncated: tail.truncated || undefined,
+						command: event.command?.slice(0, 2000),
+						query: event.query?.slice(0, 500),
+					};
+				})()
+			: {
+					...event,
+					output: event.output?.slice(0, 4000),
+					diff: event.diff?.slice(0, 12000),
+					command: event.command?.slice(0, 500),
+					query: event.query?.slice(0, 500),
+				};
+		pi.appendEntry<NativeDisplayEvent>("agy-native-event", persisted);
 	};
 	// Native re-exec only emits for builtins actually active in the session;
 	// anything else (or an unknown name) falls back to the wrapper card.
@@ -577,6 +629,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			{ status: outcome.status, error: outcome.error?.slice(0, 500), aborted: outcome.aborted },
 			outcome.status === "OK" || isRoutinePreemptError(outcome.error) ? "info" : "warn",
 		);
+		pendingNativeTools = 0;
+		activeUi?.setStatus("agy-native", undefined);
 		roundTrips.failAll(FAIL_REASON_TURN_END);
 		// Closes a poll run that no display event flushed.
 		closePollRun();

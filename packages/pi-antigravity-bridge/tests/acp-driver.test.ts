@@ -868,6 +868,7 @@ describe("acp/driver timers", () => {
 		assert.ok(done && done.type === "tool_done");
 		assert.equal(done.name, "create_file");
 		assert.deepEqual(done.diff, { path: "/w/probe.txt", newText: "hello\n" });
+		assert.equal(typeof done.durationSeconds, "number");
 	});
 
 	test("park pauses the overall deadline; kickIdle resumes it (remaining budget)", async () => {
@@ -1305,6 +1306,23 @@ describe("acp/driver silent tool failure (issue #18 F4)", () => {
 		assert.equal(outcome.aborted, false);
 		assert.match(outcome.response, /boom: exit 1/, "the caller must learn why the turn produced nothing");
 		assert.equal(textOf(run.activities), "", "no model text was streamed");
+		const error = run.activities.find((a) => a.type === "tool_error");
+		assert.ok(error && error.type === "tool_error");
+		assert.equal(error.args?.CommandLine, "boom-cmd");
+		assert.equal(typeof error.durationSeconds, "number");
+	});
+
+	test("failed tool adopts the sole pending entry when the update id changes", async () => {
+		const run = await tracked("tool-fail-rekey", { prompt: "run it" });
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		const error = run.activities.find((a) => a.type === "tool_error");
+		assert.ok(error && error.type === "tool_error");
+		assert.equal(error.name, "run_command");
+		assert.equal(error.args?.CommandLine, "boom-cmd");
+		assert.equal(error.exitCode, 1);
+		assert.match(error.message, /boom/);
+		assert.equal(typeof error.durationSeconds, "number");
 	});
 
 	test("model output after a failed tool suppresses the synthesized note", async () => {

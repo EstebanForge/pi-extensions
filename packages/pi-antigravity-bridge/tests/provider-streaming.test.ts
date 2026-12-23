@@ -519,8 +519,10 @@ test("ACP native events carry read paths and search queries (#32)", () => {
 	run({ type: "tool_done", name: "list_dir", args: { DirectoryPath: "/w/src" }, output: "files" });
 	run({ type: "tool_done", name: "read_file", args: { AbsolutePath: "src/rel.ts" }, output: "body" });
 	run({ type: "tool_done", name: "edit_file", args: { file_path: "/w/e.ts" }, diff: { path: "/w/e.ts", oldText: "a", newText: "b" } });
+	run({ type: "tool_done", name: "run_command", args: { CommandLine: "echo ok" }, output: "ok", exitCode: 0, durationSeconds: 1.25 });
+	run({ type: "tool_error", name: "run_command", args: { CommandLine: "false" }, message: "Command exited with code 1.", exitCode: 1, durationSeconds: 0.5 });
 
-	assert.equal(events.length, 6);
+	assert.equal(events.length, 8);
 	assert.equal(events[0].path, "/w/src/a.ts");
 	assert.equal(events[1].query, "compaction");
 	assert.equal(events[1].path, undefined);
@@ -536,6 +538,15 @@ test("ACP native events carry read paths and search queries (#32)", () => {
 	// Server-provided diffs win over arg inference.
 	assert.equal(events[5].path, "/w/e.ts");
 	assert.equal(events[5].query, undefined);
+	assert.equal(events[6].command, "echo ok");
+	assert.equal(events[6].exitCode, 0);
+	assert.equal(events[6].durationMs, 1250);
+	// Failed shell calls keep the command, exit code, and duration so the card can render them.
+	assert.equal(events[7].status, "failed");
+	assert.equal(events[7].command, "false");
+	assert.equal(events[7].output, "Command exited with code 1.");
+	assert.equal(events[7].exitCode, 1);
+	assert.equal(events[7].durationMs, 500);
 });
 
 test("streamSimple: legacy records without a boundary fingerprint keep their watermark", () => {

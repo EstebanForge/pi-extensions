@@ -145,7 +145,7 @@ interface ActiveTurn {
 	idleStretchUntilMs?: number;
 	/** toolCallId → tool name + args + optional native diff (diff rides on
 	 *  the pending tool_call frame; updates don't repeat it). */
-	toolCalls: Map<string, { name: string; args: Record<string, unknown>; diff?: AcpEditDiff; mcpServer?: string }>;
+	toolCalls: Map<string, { name: string; args: Record<string, unknown>; diff?: AcpEditDiff; mcpServer?: string; startedAt: number }>;
 	/** Issue #18 F4: a native tool failed this turn. With an OK stop and no
 	 *  model output the caller would otherwise receive an empty final report
 	 *  (the reporter's stopReason "stop" after a failed run_command). */
@@ -653,7 +653,7 @@ export class AcpDriver implements TurnDriver {
 					turn.toolBatches += 1;
 					turn.toolBatchOpen = true;
 				}
-				const entry = { name: mapped.name, args: mapped.args, diff: mapped.diff, mcpServer: mapped.mcpServer };
+				const entry = { name: mapped.name, args: mapped.args, diff: mapped.diff, mcpServer: mapped.mcpServer, startedAt: this.#nowMs() };
 				turn.toolCalls.set(mapped.toolCallId, entry);
 				if (!mapped.mcpServer) {
 					const stretchUntil = notificationStretchUntilMs(mapped.args, this.#nowMs());
@@ -681,11 +681,16 @@ export class AcpDriver implements TurnDriver {
 				const args = entry?.args ?? {};
 				// Native diff from the stored tool_call frame; the update's own
 				// diff (future builds) wins when present.
-				this.#emit(turn, { type: "tool_done", name, args, output: mapped.output, diff: mapped.diff ?? entry?.diff, mcpServer: mapped.mcpServer ?? entry?.mcpServer, toolCallId: mapped.toolCallId });
+				const durationSeconds = entry ? Math.max(0, (this.#nowMs() - entry.startedAt) / 1000) : undefined;
+				this.#emit(turn, { type: "tool_done", name, args, output: mapped.output, exitCode: mapped.exitCode, diff: mapped.diff ?? entry?.diff, mcpServer: mapped.mcpServer ?? entry?.mcpServer, toolCallId: mapped.toolCallId, durationSeconds });
 				return;
 			}
 			case "tool_error": {
-				const entry = turn.toolCalls.get(mapped.toolCallId);
+				let entry = turn.toolCalls.get(mapped.toolCallId);
+				if (!entry && turn.toolCalls.size === 1) {
+					entry = turn.toolCalls.values().next().value;
+					turn.toolCalls.clear();
+				}
 				turn.toolCalls.delete(mapped.toolCallId);
 				const name = entry?.name ?? "tool";
 				// Only native failures feed the silent-failure note: bridge tool
@@ -697,7 +702,8 @@ export class AcpDriver implements TurnDriver {
 					turn.sawToolError = true;
 					turn.lastToolError = { name, message: mapped.message };
 				}
-				this.#emit(turn, { type: "tool_error", name, message: mapped.message, mcpServer: mapped.mcpServer ?? entry?.mcpServer, toolCallId: mapped.toolCallId });
+				const durationSeconds = entry ? Math.max(0, (this.#nowMs() - entry.startedAt) / 1000) : undefined;
+				this.#emit(turn, { type: "tool_error", name, args: entry?.args, message: mapped.message, exitCode: mapped.exitCode, mcpServer: mapped.mcpServer ?? entry?.mcpServer, toolCallId: mapped.toolCallId, durationSeconds });
 				return;
 			}
 			case "replay_user":

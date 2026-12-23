@@ -788,6 +788,13 @@ export interface NativeDisplayEvent {
 	command?: string;
 	output?: string;
 	diff?: string;
+	/** Shell card fields persisted on agy-native-event entries. */
+	shellBody?: boolean;
+	exitCode?: number;
+	outputOmittedLines?: number;
+	outputTruncated?: boolean;
+	/** Wall time from the native call's start to its completion (ACP). */
+	durationMs?: number;
 }
 
 export interface StreamSimpleDeps {
@@ -1937,6 +1944,10 @@ function acpQueryArg(args: Record<string, unknown>): string | undefined {
 	return undefined;
 }
 
+function acpCommandArg(args: Record<string, unknown>): string | undefined {
+	return ["CommandLine", "command_line", "command"].map((k) => args[k]).find((v): v is string => typeof v === "string" && v.length > 0);
+}
+
 		case "tool_done": {
 			// Gate C (ACP): the server already executed the tool; nothing parks.
 			// Edit display has TWO paths on ACP:
@@ -1959,7 +1970,7 @@ function acpQueryArg(args: Record<string, unknown>): string | undefined {
 					}
 					diffText = diffCtx.diffEdit(file, disk).text;
 				}
-				const command = ["CommandLine", "command_line", "command"].map((k) => activity.args[k]).find((v): v is string => typeof v === "string" && v.length > 0);
+				const command = acpCommandArg(activity.args);
 				// Read/search calls carry no diff; capture their target so the
 				// entry keeps the path/query and the compaction fileOps (#32)
 				// can list what agy read. Allowlist beats arg shape: a rename
@@ -1971,7 +1982,7 @@ function acpQueryArg(args: Record<string, unknown>): string | undefined {
 				let displayed = false;
 				try {
 					if (feats.onNativeEvent) {
-						feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "completed", path: file ?? readPath, query, command, output: activity.output, diff: diffText, callId: callIdArg(activity.args) });
+						feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "completed", path: file ?? readPath, query, command, output: activity.output, exitCode: activity.exitCode, diff: diffText, callId: callIdArg(activity.args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
 						displayed = true;
 					}
 				} catch { /* A stale renderer must never fail the model turn. */ }
@@ -2038,7 +2049,8 @@ function acpQueryArg(args: Record<string, unknown>): string | undefined {
 		case "tool_error":
 			if (feats.engine === "acp" && feats.onNativeEvent) {
 				try {
-					feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "failed", output: activity.message });
+					const args = activity.args ?? {};
+					feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "failed", command: acpCommandArg(args), output: activity.message, exitCode: activity.exitCode, callId: callIdArg(args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
 					return "continue";
 				} catch { /* Fall back to a thinking label. */ }
 			}
