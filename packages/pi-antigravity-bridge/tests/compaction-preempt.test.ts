@@ -21,10 +21,11 @@ import {
 	AGENT_END_PREEMPT_CAUSE,
 	COMPACTION_PREEMPT_CAUSE,
 	preemptParkedTurnForCompaction,
+	preemptParkedTurnForEphemeral,
 	preemptParkedTurnOnAgentEnd,
 } from "../src/compaction-preempt.js";
 import type { StreamDriver } from "../src/driver.js";
-import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+import type { DriverActivity, DriverSnapshot, TurnDriver, TurnHandle, TurnOutcome } from "../src/driver-types.js";
 
 function okOutcome(conversationId: string | undefined, response = "ok"): TurnOutcome {
 	return {
@@ -39,17 +40,23 @@ function okOutcome(conversationId: string | undefined, response = "ok"): TurnOut
 }
 
 interface PreemptHarness {
-	driver: StreamDriver;
+	driver: TurnDriver;
 	rt: ToolRoundTrips;
+	preemptCalls: Array<{ cause: string; cancelTimeoutMs?: number }>;
 	closeCalls: Array<{ reason: string; cause?: string }>;
 	closeReleases: Array<() => void>;
 }
 
-/** Fake driver with an optionally-live handle whose close() mirrors the real
- *  contract: settle the turn, then fire the onTurnEnd hook (which the
- *  extension wires to failAll). The close promise is held open until a
- *  closeReleases entry fires, for the hang test. */
-function makeHarness(active: boolean): PreemptHarness {
+/** Fake TurnDriver with an optionally-live handle whose close() / optional
+ *  preempt() mirrors the real contract: settle the turn, then fire onTurnEnd
+ *  (which the extension wires to failAll). close() holds its promise open
+ *  until closeReleases fires (and preempt() does the same when hangPreempt is
+ *  set) for the hang tests. */
+function makeHarness(
+	active: boolean,
+	opts: { withPreempt?: boolean; hangPreempt?: boolean } = {},
+): PreemptHarness {
+	const preemptCalls: Array<{ cause: string; cancelTimeoutMs?: number }> = [];
 	const closeCalls: Array<{ reason: string; cause?: string }> = [];
 	const closeReleases: Array<() => void> = [];
 	let activeHandle: TurnHandle | null = null;
@@ -65,39 +72,73 @@ function makeHarness(active: boolean): PreemptHarness {
 		};
 		settleActive = settle;
 	}
-	const driver = {
+	const settleTurn = (outcome: TurnOutcome) => {
+		if (!activeHandle) return;
+		activeHandle = null;
+		settleActive(outcome);
+		onTurnEnd?.(outcome);
+	};
+	const snapshot = (): DriverSnapshot => ({
+		state: "ready",
+		stats: { spawns: 1, turns: 1, reused: 0, recycles: 0, recycleReasons: {} },
+		lifecycle: [],
+	});
+	const driver: TurnDriver = {
+		get state() {
+			return "ready" as const;
+		},
 		get activeHandle() {
 			return activeHandle;
 		},
 		kickIdle: () => {},
 		reentry: () => activeHandle,
-		snapshot: () => ({ state: "ready", stats: {} }),
+		snapshot,
 		set onTurnEnd(fn: ((outcome: TurnOutcome) => void) | undefined) {
 			onTurnEnd = fn;
 		},
 		run: async () => {
 			throw new Error("not expected in preempt tests");
 		},
+		...(opts.withPreempt
+			? {
+					preempt: async (cause: string, preemptOpts?: { cancelTimeoutMs?: number }) => {
+						preemptCalls.push({ cause, cancelTimeoutMs: preemptOpts?.cancelTimeoutMs });
+						if (opts.hangPreempt) {
+							await new Promise<void>((r) => closeReleases.push(r));
+							return;
+						}
+						settleTurn({
+							conversationId: "conv-acp",
+							status: "OK",
+							response: "",
+							finished: true,
+							aborted: true,
+							promptAttempted: true,
+							promptTerminal: true,
+						});
+					},
+				}
+			: {}),
 		close: async (reason: "recycle" | "shutdown", cause?: string) => {
 			closeCalls.push({ reason, cause });
-			const handle = activeHandle;
-			if (handle) {
-				activeHandle = null;
-				const outcome: TurnOutcome = {
-					conversationId: "conv-old",
-					status: "ERROR",
-					response: "",
-					error: `driver ${reason} mid-turn (${cause})`,
-					finished: true,
-					aborted: false,
-				};
-				settleActive(outcome);
-				onTurnEnd?.(outcome);
-			}
+			settleTurn({
+				conversationId: "conv-old",
+				status: "ERROR",
+				response: "",
+				error: `driver ${reason} mid-turn (${cause})`,
+				finished: true,
+				aborted: false,
+			});
 			await new Promise<void>((r) => closeReleases.push(r));
 		},
-	} as unknown as StreamDriver;
-	return { driver, rt: new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 }), closeCalls, closeReleases };
+	};
+	return {
+		driver,
+		rt: new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 }),
+		preemptCalls,
+		closeCalls,
+		closeReleases,
+	};
 }
 
 function delay(ms: number): Promise<void> {
@@ -446,5 +487,74 @@ describe("configurable escalation and handoff helpers (issue #63)", () => {
 		assert.equal(isRoutinePreemptError("spawn ENOENT"), false);
 		assert.equal(isRoutinePreemptError("ACP driver shut down mid-turn"), false);
 		assert.equal(isRoutinePreemptError(undefined), false);
+	});
+});
+
+describe("in-place driver.preempt routing", () => {
+	test("compaction prefers driver.preempt over close('recycle') and preserves tombstones and escalations", async () => {
+		const h = makeHarness(true, { withPreempt: true });
+		h.driver.onTurnEnd = (outcome) => h.rt.failAll(`turn end (${outcome.status})`);
+		const escAck = h.rt.onToolCall("esc-1", "run_command", {}, new AbortController().signal);
+		await delay(20);
+		assert.equal(((await escAck) as { escalated?: boolean }).escalated, true);
+		const parked = h.rt.onToolCall("park-1", "edit", {}, new AbortController().signal).then(
+			() => "resolved" as const,
+			() => "rejected" as const,
+		);
+
+		const preempted = await preemptParkedTurnForCompaction(h.driver, h.rt, { closeTimeoutMs: 200 });
+		assert.equal(preempted, true);
+		assert.equal(h.preemptCalls.length, 1);
+		assert.equal(h.preemptCalls[0]?.cause, COMPACTION_PREEMPT_CAUSE);
+		assert.equal(h.closeCalls.length, 0, "must not recycle when driver.preempt succeeds");
+		assert.equal(await parked, "rejected");
+		assert.deepEqual(h.rt.deadIds, ["park-1"]);
+		assert.ok(h.rt.poll("esc-1"), "escalated entry stays pollable");
+	});
+
+	test("ephemeral and agent_end preempts also route through driver.preempt without close('recycle')", async () => {
+		const cases = [
+			{
+				label: "ephemeral",
+				callId: "eph-1",
+				run: preemptParkedTurnForEphemeral,
+				expectedCause: COMPACTION_PREEMPT_CAUSE,
+				expectedDead: ["eph-1"],
+			},
+			{
+				label: "agent_end",
+				callId: "end-1",
+				run: preemptParkedTurnOnAgentEnd,
+				expectedCause: AGENT_END_PREEMPT_CAUSE,
+				expectedDead: [],
+			},
+		] as const;
+		for (const c of cases) {
+			const h = makeHarness(true, { withPreempt: true });
+			h.driver.onTurnEnd = (outcome) => h.rt.failAll(`turn end (${outcome.status})`);
+			const p = h.rt.onToolCall(c.callId, "read", {}, new AbortController().signal).catch(() => "rejected");
+			assert.equal(await c.run(h.driver, h.rt, { closeTimeoutMs: 200 }), true, c.label);
+			assert.equal(h.preemptCalls[0]?.cause, c.expectedCause, c.label);
+			assert.equal(h.closeCalls.length, 0, c.label);
+			assert.equal(await p, "rejected", c.label);
+			assert.deepEqual(h.rt.deadIds, c.expectedDead, c.label);
+		}
+	});
+
+	test("bounds a hung driver.preempt with closeTimeoutMs and logs timeout", async () => {
+		const logs: Array<{ msg: string; level?: string }> = [];
+		const h = makeHarness(true, { withPreempt: true, hangPreempt: true });
+		const p = h.rt.onToolCall("park-hang", "edit", {}, new AbortController().signal).catch(() => "rejected");
+		const preempted = await preemptParkedTurnForCompaction(h.driver, h.rt, {
+			closeTimeoutMs: 40,
+			log: (msg, _data, level) => logs.push({ msg, level }),
+		});
+		assert.equal(preempted, true);
+		assert.equal(h.preemptCalls.length, 1);
+		assert.equal(h.closeCalls.length, 0);
+		assert.ok(logs.some((l) => l.msg === "compaction-preempt-close-timeout" && l.level === "warn"));
+		for (const release of h.closeReleases) release();
+		h.rt.dropPending("cleanup", { includeEscalated: true });
+		await p;
 	});
 });

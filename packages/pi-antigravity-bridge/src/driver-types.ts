@@ -205,6 +205,11 @@ export interface TurnDriver {
 	kickIdle(): void;
 	set onTurnEnd(fn: ((outcome: TurnOutcome) => void) | undefined);
 	snapshot(): DriverSnapshot;
+	/** Optional in-place preemption of the active turn without recycling the
+	 *  underlying server process (ACP `session/cancel` with teardown fallback).
+	 *  Drivers without protocol cancellation omit this; callers fall back to
+	 *  `close("recycle", cause)`. */
+	preempt?(cause: string, opts?: { cancelTimeoutMs?: number }): Promise<void>;
 	close(reason: "recycle" | "shutdown", cause?: string): Promise<void>;
 }
 

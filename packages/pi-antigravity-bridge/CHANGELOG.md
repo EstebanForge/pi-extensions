@@ -8,6 +8,11 @@ All notable changes to this project will be documented in this file.
 
 - ACP `run_command` calls render as a pi-style shell card (command header, five-line output tail with expand hint, exit-code note on failure, success or error background, and `Took` duration) instead of a one-line label. ACP failures now read `content[]` or object `rawOutput` instead of showing `tool failed`, failed calls carry their command and duration, and persisted shell output keeps the tail with an honest omitted-line count ([extensions/index.ts](extensions/index.ts), [src/shell-display.ts](src/shell-display.ts), [src/acp/events.ts](src/acp/events.ts), [src/acp/driver.ts](src/acp/driver.ts), [src/provider.ts](src/provider.ts), [tests/native-shell-card.test.ts](tests/native-shell-card.test.ts), [tests/shell-display.test.ts](tests/shell-display.test.ts), [tests/acp-events.test.ts](tests/acp-events.test.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts), [tests/provider-streaming.test.ts](tests/provider-streaming.test.ts)).
 
+### Fixed
+
+- Compaction, ephemeral-summary, and `agent_end` preempts now unwind parked ACP turns in-place via `session/cancel` (`AcpDriver.preempt()`) instead of killing and respawning `agy acp` with `close("recycle")`, keeping the live ACP process, held session, and Gemini prompt cache warm (falling back to `close("recycle")` if `session/cancel` throws or times out) (issue #78, thanks @LuciMars; [src/driver-types.ts](src/driver-types.ts), [src/acp/driver.ts](src/acp/driver.ts), [src/compaction-preempt.ts](src/compaction-preempt.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts), [tests/compaction-preempt.test.ts](tests/compaction-preempt.test.ts)).
+- Stale `AcpConnection.start()` settlement and delayed child exits after recycle, abort, or shutdown during `initialize` no longer clobber a queued replacement connection's state or delete its shared deterministic `--gemini-dir` staged home ([src/acp/connection.ts](src/acp/connection.ts), [src/acp/driver.ts](src/acp/driver.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts)).
+
 ## [1.24.0] - 2026-12-22
 
 ### Added

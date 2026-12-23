@@ -225,7 +225,12 @@ async function handle(msg) {
   }
 
   switch (method) {
-    case "initialize":
+    case "initialize": {
+      const hangOnceFile = process.env.ACP_FAKE_INIT_HANG_ONCE_FILE;
+      if (hangOnceFile && !fs.existsSync(hangOnceFile)) {
+        fs.writeFileSync(hangOnceFile, String(process.pid));
+        return; // hang first spawn's initialize; subsequent spawns proceed normally
+      }
       result(id, {
         protocolVersion: 1,
         agentCapabilities: {
@@ -239,6 +244,7 @@ async function handle(msg) {
         agentInfo: { name: "fake-acp", title: "Fake ACP", version: "fake-1" },
       });
       return;
+    }
 
     case "authenticate":
       result(id, {});
@@ -642,7 +648,11 @@ async function handle(msg) {
         return;
       }
       if (pendingPromptId !== null) {
-        result(pendingPromptId, { stopReason: "cancelled" });
+        if (scenario === "cancel-error") {
+          error(pendingPromptId, -32000, "cancel failed");
+        } else {
+          result(pendingPromptId, { stopReason: "cancelled" });
+        }
         pendingPromptId = null;
       }
       if (id !== undefined && id !== null) result(id, {});
@@ -661,7 +671,7 @@ async function streamPrompt() {
   if (streaming) return;
   streaming = true;
   promptCount += 1;
-  if (scenario === "slow") return; // never emits, never completes
+  if (scenario === "slow" || scenario === "cancel-error") return; // never emits, never completes
   if (scenario === "queue") {
     if (promptCount === 1) {
       await sleep(300);

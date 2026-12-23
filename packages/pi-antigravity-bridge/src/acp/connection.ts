@@ -72,7 +72,7 @@ export interface AcpConnectionOptions {
 	bin: string;
 	binArgs?: string[];
 	/** Native agy only: filter per-pid bridges out of inherited global MCP. */
-	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; stableTag?: string; keepOnExit?: boolean };
+	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; stableTag?: string; keepOnExit?: boolean; shouldKeepHome?: () => boolean };
 	/** Lean agent mode: stage this agent file into the isolated home and run
 	 *  agy with `--agent <name>`. Undefined = off (the default agent). The
 	 *  file must exist before spawn (an unknown --agent makes session/new
@@ -185,6 +185,7 @@ export class AcpConnection {
 	#stderrTail = "";
 	#stagedHome: string | undefined;
 	#keepStagedHome = false;
+	#shouldKeepHome: (() => boolean) | undefined;
 	#usageSeen = false;
 	/** Set ONLY by a parsed PromptResponse.usage; this gates estimate
 	 *  suppression. #usageSeen stays diagnostic: any usage-shaped frame trips
@@ -216,6 +217,10 @@ export class AcpConnection {
 
 	get alive(): boolean {
 		return this.#child !== undefined && !this.#exited && !this.#killed;
+	}
+
+	get exited(): boolean {
+		return this.#exited;
 	}
 
 	get pid(): number | undefined {
@@ -262,6 +267,7 @@ export class AcpConnection {
 		if (this.#opts.isolateHome) {
 			const isoOpts = typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {};
 			keepOnExit = isoOpts.keepOnExit === true;
+			this.#shouldKeepHome = isoOpts.shouldKeepHome;
 			this.#stagedHome = stageAgyHome(isoOpts);
 			// Deliver this session's approval gate group into the staged home:
 			// the ACP server honors hooks from config/hooks.json there (issue
@@ -846,12 +852,17 @@ export class AcpConnection {
 		return this.#stagedHome;
 	}
 
+	keepHomeOnExit(): void {
+		this.#keepStagedHome = true;
+	}
+
 	releaseHomeOnExit(): void {
 		this.#keepStagedHome = false;
 	}
 
 	#releaseHome(): void {
-		if (this.#stagedHome && !this.#keepStagedHome) removeStagedAgyHome(this.#stagedHome);
+		const keep = this.#keepStagedHome || (this.#shouldKeepHome?.() ?? false);
+		if (this.#stagedHome && !keep) removeStagedAgyHome(this.#stagedHome);
 		this.#stagedHome = undefined;
 	}
 }

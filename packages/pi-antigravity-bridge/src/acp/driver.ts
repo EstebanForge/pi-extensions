@@ -44,6 +44,7 @@ import {
 } from "../driver-types.js";
 
 const LIFECYCLE_LIMIT = 24;
+const DEFAULT_PREEMPT_CANCEL_TIMEOUT_MS = 2_500;
 
 export interface AcpDriverOptions {
 	/** agy CLI binary. Tests may substitute node with a fake-server script. */
@@ -720,8 +721,7 @@ export class AcpDriver implements TurnDriver {
 			return;
 		}
 		const turn = this.#active;
-		this.#conn = undefined;
-		this.#state = "dead";
+		this.#detachConn(false);
 		// Teardown exits (abort kill, shutdown, idle recycle) are deliberate:
 		// their stderr tail must never reach the UI. Only a live turn dying
 		// mid-flight is user-reportable, and it surfaces as a normal turn
@@ -750,26 +750,41 @@ export class AcpDriver implements TurnDriver {
 		this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
 	}
 
+	#detachConn(preserveHome: boolean): AcpConnection | undefined {
+		const conn = this.#conn;
+		if (preserveHome && conn) {
+			if (conn.stagedHome) this.#stagedHome = conn.stagedHome;
+			conn.keepHomeOnExit();
+		}
+		this.#conn = undefined;
+		this.#connElicitation = undefined;
+		this.#state = "dead";
+		return conn;
+	}
+
 	#ensureConnection(cwd: string): Promise<AcpConnection> {
 		const elicitationOn = this.#opts.onElicitationRequest !== undefined && (this.#opts.elicitationEnabled?.() ?? true);
 		if (this.#conn?.alive) {
 			if (this.#connElicitation === undefined || this.#connElicitation === elicitationOn) return Promise.resolve(this.#conn);
 			// The capability is fixed at initialize. A config change recycles the
 			// idle connection so the next request performs a fresh handshake.
-			const stale = this.#conn;
-			this.#conn = undefined;
-			this.#state = "dead";
-			stale.kill();
+			this.#detachConn(true)?.kill();
 		}
 		this.#generation += 1;
 		this.#state = "starting";
 		this.#stats.spawns += 1;
 		const lean = this.#opts.leanAgent?.();
 		const binArgs = typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs;
-		const conn = new AcpConnection({
+		const conn: AcpConnection = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
 			binArgs: lean ? [...(binArgs ?? []), "--agent", lean.name] : binArgs,
-			isolateHome: this.#opts.isolateHome ? { stableTag: this.#homeTag, keepOnExit: true } : false,
+			isolateHome: this.#opts.isolateHome
+				? {
+					stableTag: this.#homeTag,
+					keepOnExit: true,
+					shouldKeepHome: (): boolean => this.#conn !== undefined && this.#conn !== conn,
+				}
+				: false,
 			leanAgent: lean,
 			extraEnv: this.#opts.extraEnv,
 			cwd,
@@ -798,9 +813,13 @@ export class AcpDriver implements TurnDriver {
 		this.#conn = conn;
 		this.#connElicitation = elicitationOn;
 		this.#log("spawn", { bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin });
-		return conn
-			.start()
-			.then(() => {
+		return conn.start().then(
+			() => {
+				if (this.#conn !== conn) {
+					conn.kill();
+					this.#log("stale-start-superseded", { pid: conn.pid });
+					throw new Error("ACP connection superseded during startup");
+				}
 				if (conn.stagedHome) this.#stagedHome = conn.stagedHome;
 				this.#serverVersion = conn.serverVersion();
 				const info = conn.agentInfo as { name?: unknown; title?: unknown } | undefined;
@@ -810,23 +829,36 @@ export class AcpDriver implements TurnDriver {
 				};
 				this.#state = "ready";
 				return conn;
-			})
-			.catch((err) => {
+			},
+			(err: unknown) => {
 				// A server that spawned but failed the handshake (init timeout,
 				// auth hang) must not leak: it is detached, so it outlives pi.
-				const failedHome = conn.stagedHome ?? this.#stagedHome;
-				conn.releaseHomeOnExit();
-				if (!conn.alive && failedHome) {
-					removeStagedAgyHome(failedHome);
-					if (this.#stagedHome === failedHome) this.#stagedHome = undefined;
+				if (this.#conn !== conn) {
+					// Replaced by a newer connection or already torn down by close().
+					// Never clobber replacement state or delete a shared staged home.
+					conn.kill();
+					this.#log("stale-start-failed", { message: describe(err) });
+					throw err;
 				}
-				this.#state = "dead";
-				this.#conn = undefined;
-				this.#connElicitation = undefined;
+				const failedHome = conn.stagedHome ?? this.#stagedHome;
+				if (conn.exited) {
+					conn.releaseHomeOnExit();
+					if (failedHome) {
+						removeStagedAgyHome(failedHome);
+						if (this.#stagedHome === failedHome) this.#stagedHome = undefined;
+					}
+				} else {
+					// Child is still running/exiting (even if kill() already flipped
+					// alive=false). Let its exit handler decide via shouldKeepHome so
+					// a queued replacement keeps the home while a solo failure cleans up.
+					if (conn.stagedHome) this.#stagedHome = conn.stagedHome;
+				}
+				this.#detachConn(false);
 				conn.kill();
 				this.#log("start-failed", { message: describe(err) });
 				throw err;
-			});
+			},
+		);
 	}
 
 	/** Send native cancellation, then wait for the prompt or tear down. */
@@ -1199,10 +1231,56 @@ export class AcpDriver implements TurnDriver {
 	releaseHome(): void {
 		if (this.#conn) {
 			this.#conn.releaseHomeOnExit();
+			if (!this.#conn.stagedHome && this.#stagedHome) {
+				removeStagedAgyHome(this.#stagedHome);
+			}
 		} else if (this.#stagedHome) {
 			removeStagedAgyHome(this.#stagedHome);
 		}
 		this.#stagedHome = undefined;
+	}
+
+	/** Preempt the active turn in-place via ACP `session/cancel` so the live
+	 *  server process and its in-memory session/cache stay warm. Falls back to
+	 *  `close("recycle", cause)` if no prompt is live yet, cancel throws, or
+	 *  the server fails to settle within `cancelTimeoutMs`. */
+	async preempt(cause: string, opts: { cancelTimeoutMs?: number } = {}): Promise<void> {
+		const turn = this.#active;
+		if (!turn || turn.closed) return;
+		const conn = this.#conn;
+		if (!conn?.alive || turn.sessionId === "" || !turn.promptStarted) {
+			await this.close("recycle", cause);
+			return;
+		}
+		const cancelTimeoutMs = opts.cancelTimeoutMs ?? DEFAULT_PREEMPT_CANCEL_TIMEOUT_MS;
+		this.#log(`preempt:${cause}`, { sessionId: turn.sessionId, cancelTimeoutMs });
+		turn.aborted = true;
+		turn.abortedBy = "signal";
+		try {
+			conn.cancel(turn.sessionId);
+		} catch (err) {
+			this.#log("preempt-cancel-failed", { cause, message: describe(err) });
+			await this.close("recycle", cause);
+			return;
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const outcome = await Promise.race([
+			turn.outcome,
+			new Promise<"timeout">((resolve) => {
+				timer = setTimeout(() => resolve("timeout"), cancelTimeoutMs);
+			}),
+		]);
+		if (timer) clearTimeout(timer);
+		// Re-read a concurrently closed turn before deciding to recycle.
+		const result = outcome === "timeout" && turn.closed ? await turn.outcome : outcome;
+		if (result === "timeout" || result.status !== "OK" || !result.promptTerminal) {
+			this.#log(result === "timeout" ? "preempt-cancel-timeout" : "preempt-cancel-error", {
+				cause,
+				sessionId: turn.sessionId,
+				cancelTimeoutMs,
+			});
+			await this.close("recycle", cause);
+		}
 	}
 
 	async close(reason: "recycle" | "shutdown", cause?: string): Promise<void> {
@@ -1220,9 +1298,10 @@ export class AcpDriver implements TurnDriver {
 		}
 		this.#conn?.abortAll(`driver ${reason}`);
 		if (reason === "shutdown") this.releaseHome();
-		this.#conn?.kill();
-		this.#conn = undefined;
-		this.#state = "dead";
+		// Preserve the deterministic staged home on recycle even if the recycled
+		// connection dies before initialize finished (when #keepStagedHome would
+		// still be false); shutdown relies on shouldKeepHome if a queued turn spawns.
+		this.#detachConn(reason !== "shutdown")?.kill();
 	}
 
 	snapshot(): DriverSnapshot {

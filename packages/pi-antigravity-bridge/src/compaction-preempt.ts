@@ -14,6 +14,7 @@ export const AGENT_END_PREEMPT_CAUSE = "agent-end";
 export const FAIL_REASON_AGENT_END = "pi agent turn ended";
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
+const MAX_CANCEL_TIMEOUT_MS = 2_500;
 
 /** True when a turn outcome error came from a deliberate compaction or
  *  agent_end preempt, so onTurnEnd logs the recycle at info instead of warn. */
@@ -32,7 +33,7 @@ export interface PreemptOpts {
 	log?: (msg: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
 }
 
-async function closeParkedTurn(
+async function preemptParkedTurn(
 	driver: TurnDriver,
 	cause: string,
 	eventName: string,
@@ -40,24 +41,26 @@ async function closeParkedTurn(
 ): Promise<boolean> {
 	const log = opts.log;
 	const closeTimeoutMs = opts.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
-	const closed = driver
-		.close("recycle", cause)
-		.then(
-			() => true,
-			(err: unknown) => {
-				log?.(
-					`${eventName}-close-error`,
-					{ error: err instanceof Error ? err.message : String(err) },
-					"warn",
-				);
-				return true;
-			},
-		);
+	const cancelTimeoutMs = Math.min(MAX_CANCEL_TIMEOUT_MS, Math.max(1, Math.floor(closeTimeoutMs / 2)));
+	const action = driver.preempt
+		? driver.preempt(cause, { cancelTimeoutMs })
+		: driver.close("recycle", cause);
+	const settled = action.then(
+		() => true,
+		(err: unknown) => {
+			log?.(
+				`${eventName}-close-error`,
+				{ error: err instanceof Error ? err.message : String(err) },
+				"warn",
+			);
+			return true;
+		},
+	);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timedOut = new Promise<"timeout">((resolve) => {
 		timer = setTimeout(() => resolve("timeout"), closeTimeoutMs);
 	});
-	const result = await Promise.race([closed, timedOut]);
+	const result = await Promise.race([settled, timedOut]);
 	if (timer) clearTimeout(timer);
 	if (result === "timeout") {
 		log?.(`${eventName}-close-timeout`, { closeTimeoutMs }, "warn");
@@ -66,7 +69,7 @@ async function closeParkedTurn(
 	return true;
 }
 
-/** Close a parked turn before an ephemeral summary dispatches. Returns false
+/** Preempt a parked turn before an ephemeral summary dispatches. Returns false
  *  when there is no active turn or no pending park. The existing onTurnEnd
  *  hook denies approval parks, moves bridge parks to tombstones, and spares
  *  escalated entries for late delivery after the rotation. */
@@ -76,10 +79,10 @@ export async function preemptParkedTurnForEphemeral(
 	opts: PreemptOpts = {},
 ): Promise<boolean> {
 	if (!driver.activeHandle || roundTrips.pendingIds.length === 0) return false;
-	return closeParkedTurn(driver, COMPACTION_PREEMPT_CAUSE, "ephemeral-preempt", opts);
+	return preemptParkedTurn(driver, COMPACTION_PREEMPT_CAUSE, "ephemeral-preempt", opts);
 }
 
-/** Close the parked turn from the compaction handler so the summarizer can
+/** Preempt the parked turn from the compaction handler so the summarizer can
  *  dispatch and the user gets the warning notice. */
 export async function preemptParkedTurnForCompaction(
 	driver: TurnDriver,
@@ -87,10 +90,10 @@ export async function preemptParkedTurnForCompaction(
 	opts: PreemptOpts = {},
 ): Promise<boolean> {
 	if (!driver.activeHandle || roundTrips.pendingIds.length === 0) return false;
-	return closeParkedTurn(driver, COMPACTION_PREEMPT_CAUSE, "compaction-preempt", opts);
+	return preemptParkedTurn(driver, COMPACTION_PREEMPT_CAUSE, "compaction-preempt", opts);
 }
 
-/** Close a parked turn when Pi's agent loop ends without a follow-up
+/** Preempt a parked turn when Pi's agent loop ends without a follow-up
  *  streamSimple() (e.g. a tool returned `terminate: true`). Drops all pending
  *  calls (including escalated ones, whose 30m timers would otherwise outlive
  *  the ended Pi turn) without tombstones first so onTurnEnd's failAll sees
@@ -103,5 +106,5 @@ export async function preemptParkedTurnOnAgentEnd(
 	if (roundTrips.pendingIds.length === 0) return false;
 	roundTrips.dropPending(FAIL_REASON_AGENT_END, { includeEscalated: true });
 	if (!driver.activeHandle) return false;
-	return closeParkedTurn(driver, AGENT_END_PREEMPT_CAUSE, "agent-end-preempt", opts);
+	return preemptParkedTurn(driver, AGENT_END_PREEMPT_CAUSE, "agent-end-preempt", opts);
 }
