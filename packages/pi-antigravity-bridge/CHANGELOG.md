@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Dedicated approval gate with `approvals.mode: "allow"` no longer toasts `Antigravity warning: approval-dedicated-allow` on every session start: the event now logs at info level (`AGY_DEBUG=1`), and `/agy doctor` shows the active `approvals.mode` value with a NOT-gated note when it is `allow` (issue #80, thanks @Chaldron; [extensions/index.ts](extensions/index.ts), [tests/gate-startup.test.ts](tests/gate-startup.test.ts)).
+
 ## [1.24.1] - 2026-12-23
 
 ### Changed

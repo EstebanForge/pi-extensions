@@ -244,6 +244,32 @@ test("gate startup: dedicated mode avoids bash/write/edit collisions and clears 
 	}
 });
 
+test("gate startup: dedicated allow stays silent on every session start (issue #80)", { timeout: 30000 }, async () => {
+	const errors: string[] = [];
+	const origError = console.error;
+	console.error = (...args: unknown[]) => {
+		errors.push(args.map(String).join(" "));
+	};
+	try {
+		const session = await startSession(
+			{ engine: "stream-json", approvals: { gateMode: "dedicated", mode: "allow" } },
+			{},
+		);
+		try {
+			await session.restart();
+			assert.equal(
+				errors.some((line) => line.includes("approval-dedicated-allow")),
+				false,
+				"dedicated+allow must not warn on startup or /new",
+			);
+		} finally {
+			await session.shutdown();
+		}
+	} finally {
+		console.error = origError;
+	}
+});
+
 test("gate startup: shadow mode survives /new restart without colliding with itself", { timeout: 30000 }, async () => {
 	const session = await startSession(gateOn, {}, [
 		{ name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } },

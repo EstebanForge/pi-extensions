@@ -1648,6 +1648,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 							fileLog.log("approval-dedicated-filtered", { dropped }, "error");
 							return;
 						}
+						// Info, not warn: the toast repeated a deliberate two-knob choice on
+						// every session start (issue #80); /agy doctor shows the state.
 						if (askMode === "allow") {
 							fileLog.log(
 								"approval-dedicated-allow",
@@ -1655,7 +1657,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 									message:
 										"dedicated gate mode with approvals.mode=allow leaves agy_bash/agy_write/agy_edit ungated by third-party bash/write/edit extensions",
 								},
-								"warn",
+								"info",
 							);
 						}
 					}
@@ -2092,7 +2094,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 			if (gateProblem) {
 				lines.push(`  approval gate: UNAVAILABLE (${gateProblem})`);
 			} else if (resolvedGateMode === "dedicated") {
-				lines.push("  approval gate: dedicated (agy_bash, agy_write, agy_edit); third-party extensions matching bash/write/edit do not gate these calls, so approvals.mode is the sole policy");
+				lines.push(`  approval gate: dedicated (agy_bash, agy_write, agy_edit); third-party extensions matching bash/write/edit do not gate these calls, so approvals.mode=${config.approvals.mode} is the sole policy${config.approvals.mode === "allow" ? " (agy_* calls are NOT gated)" : ""}`);
 			}
 			if (engine === "acp" && resolvedGateMode !== "off"
 				&& rawCliCheck.status === "ok" && agyVersionVerdict(rawCliCheck.raw, "1.5.12").status === "unsupported") {
