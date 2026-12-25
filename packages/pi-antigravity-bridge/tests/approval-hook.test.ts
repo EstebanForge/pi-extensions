@@ -25,7 +25,7 @@ import {
 	stagedTimeoutSeconds,
 	stageGateHooks,
 	sweepWorkspaceGateGroups,
-} from "../src/approval-hook.js";
+} from "../src/approval-hook.ts";
 
 function tmpDir() {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "agy-stage-"));

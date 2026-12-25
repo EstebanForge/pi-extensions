@@ -5,8 +5,8 @@ import { test, beforeEach, afterEach } from "vitest";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import type { McpServerHandle, McpBridgeDeps } from "../src/mcp-server.js";
-import { bridgeMcpConfigDir, bridgeMcpConfigExists, startMcpServer, TOKEN_HEADER } from "../src/mcp-server.js";
+import type { McpServerHandle, McpBridgeDeps } from "../src/mcp-server.ts";
+import { bridgeMcpConfigDir, bridgeMcpConfigExists, startMcpServer, TOKEN_HEADER } from "../src/mcp-server.ts";
 
 let handle: McpServerHandle | null = null;
 

@@ -18,16 +18,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { loadConfig } from "../src/config.js";
+import { loadConfig } from "../src/config.ts";
 import {
 	registerWebTools,
 	runWebAgent,
 	sweepStaleWebAgents,
 	webAgentMd,
 	WEB_AGENT_PREFIX,
-} from "../src/web-tools.js";
-import type { WebRunOptions, WebRunResult } from "../src/web-tools.js";
-import { parseAgentFrontmatter } from "./helpers/frontmatter.js";
+} from "../src/web-tools.ts";
+import type { WebRunOptions, WebRunResult } from "../src/web-tools.ts";
+import { parseAgentFrontmatter } from "./helpers/frontmatter.ts";
 
 const FIXTURE = fileURLToPath(new URL("./helpers/fake-agy-web.mjs", import.meta.url));
 

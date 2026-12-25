@@ -4,8 +4,8 @@
 // delivery too, since their result can only reach agy through the continuation
 // the summary blocks.
 
-import type { TurnDriver } from "./driver-types.js";
-import type { ToolRoundTrips } from "./provider.js";
+import type { TurnDriver } from "./driver-types.ts";
+import type { ToolRoundTrips } from "./provider.ts";
 
 /** close() cause recorded in the recycle stats and the settled outcome
  *  error, so a preempted turn is identifiable in the file log. */

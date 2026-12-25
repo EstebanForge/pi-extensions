@@ -13,8 +13,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { AcpConnection } from "../src/acp/connection.js";
-import { AcpDriver } from "../src/acp/driver.js";
+import { AcpConnection } from "../src/acp/connection.ts";
+import { AcpDriver } from "../src/acp/driver.ts";
 
 if (process.env.AGY_ACP_LIVE !== "1") {
 	console.error("refusing to run: set AGY_ACP_LIVE=1 (spends quota)");

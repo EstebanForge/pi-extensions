@@ -21,9 +21,9 @@ import {
 	type SimpleStreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
+import { ToolRoundTrips, createStreamSimple } from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverTurnRequest } from "../src/driver.ts";
 
 const model: Model<Api> = {
 	id: "gemini-flash",

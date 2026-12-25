@@ -18,8 +18,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { extensionsDataDir } from "./config.js";
-import { writeJsonAtomic } from "./atomic-write.js";
+import { extensionsDataDir } from "./config.ts";
+import { writeJsonAtomic } from "./atomic-write.ts";
 
 /** Name convention for the bridge's per-pid server entries. */
 export function bridgeServerName(pid: number): string {

@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
-import { PROMPT_APPEND_CAP, PROMPT_APPEND_FILE, readPromptAppendix } from "../src/prompt-append.js";
+import { PROMPT_APPEND_CAP, PROMPT_APPEND_FILE, readPromptAppendix } from "../src/prompt-append.ts";
 
 function appendFileFor(agentDir: string): string {
 	return path.join(

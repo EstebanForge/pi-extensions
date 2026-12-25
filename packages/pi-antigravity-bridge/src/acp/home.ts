@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { bridgeDir } from "../config.js";
-import { isPidAlive } from "../mcp-server.js";
-import { bridgeServerEntry, bridgeServerName, readGlobalMcpConfig } from "../mcp-registration.js";
+import { bridgeDir } from "../config.ts";
+import { isPidAlive } from "../mcp-server.ts";
+import { bridgeServerEntry, bridgeServerName, readGlobalMcpConfig } from "../mcp-registration.ts";
 
 function record(value: unknown, label: string): Record<string, unknown> {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must contain a JSON object`);

@@ -10,10 +10,10 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { normalizeContext, type Api, type AssistantMessage, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
-import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+import { ToolRoundTrips, createStreamSimple } from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverTurnRequest } from "../src/driver.ts";
+import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.ts";
 
 function modelWith(cost: Model<Api>["cost"]): Model<Api> {
 	return {

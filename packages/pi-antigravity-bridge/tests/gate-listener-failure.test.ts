@@ -5,10 +5,10 @@
 import { test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { normalizeContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { probeModel, startSession } from "./helpers/gate-session.js";
+import { probeModel, startSession } from "./helpers/gate-session.ts";
 
-vi.mock("../src/mcp-server.js", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../src/mcp-server.js")>();
+vi.mock("../src/mcp-server.ts", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../src/mcp-server.ts")>();
 	return { ...actual, startMcpServer: async () => ({ ok: false as const, reason: "forced listener failure in test" }) };
 });
 

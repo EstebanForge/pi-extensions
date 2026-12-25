@@ -16,7 +16,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import factory from "../extensions/index.js";
+import factory from "../extensions/index.ts";
 
 const SCRATCH_ENV_KEYS = ["PI_CODING_AGENT_DIR", "HOME", "USERPROFILE", "AGY_AGENTS_ROOT", "AGY_BIN", "AGY_ENGINE"] as const;
 

@@ -50,9 +50,9 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { StreamDriver } from "../src/driver.js";
-import { stageSyspromptAgent, syspromptAgentsRoot } from "../src/sysprompt-agent.js";
-import { stageAgyHome } from "../src/acp/home.js";
+import { StreamDriver } from "../src/driver.ts";
+import { stageSyspromptAgent, syspromptAgentsRoot } from "../src/sysprompt-agent.ts";
+import { stageAgyHome } from "../src/acp/home.ts";
 
 if (process.env.AGY_LIVE !== "1") {
 	console.error("refusing to run: set AGY_LIVE=1 (spends quota)");

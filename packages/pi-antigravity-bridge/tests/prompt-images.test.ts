@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
-import { STAGE_DIR_PREFIX, STAGE_MAX_AGE_MS, STAGE_STORE_DIR, buildImageNote, stageContentAddressedImage, stagePromptImages } from "../src/prompt-images.js";
+import { STAGE_DIR_PREFIX, STAGE_MAX_AGE_MS, STAGE_STORE_DIR, buildImageNote, stageContentAddressedImage, stagePromptImages } from "../src/prompt-images.ts";
 
 const PNG = { data: Buffer.from("png-bytes-1").toString("base64"), mimeType: "image/png" };
 const JPG = { data: Buffer.from("jpg-bytes-2").toString("base64"), mimeType: "image/jpeg" };

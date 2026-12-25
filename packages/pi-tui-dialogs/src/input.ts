@@ -4,8 +4,8 @@
 // (MIT, Copyright (c) 2026 pi-subagent contributors).
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Input, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { DIALOG_OPTIONS, dialogBlocked, dialogHeight, dialogText, frameDialog, type DialogHost } from "./frame.js";
-import type { DialogContext } from "./menu.js";
+import { DIALOG_OPTIONS, dialogBlocked, dialogHeight, dialogText, frameDialog, type DialogHost } from "./frame.ts";
+import type { DialogContext } from "./menu.ts";
 
 export interface DialogInputOptions {
 	/** Starting value (cursor lands at its end). */

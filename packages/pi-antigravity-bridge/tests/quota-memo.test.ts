@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { test, beforeEach } from "vitest";
-import { quotaMemoArm, quotaMemoRemaining, parseResetDuration, formatResetDuration, _resetQuotaMemoForTesting } from "../src/quota-memo.js";
+import { quotaMemoArm, quotaMemoRemaining, parseResetDuration, formatResetDuration, _resetQuotaMemoForTesting } from "../src/quota-memo.ts";
 
 beforeEach(_resetQuotaMemoForTesting);
 

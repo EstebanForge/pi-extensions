@@ -11,8 +11,8 @@ import { test } from "vitest";
 import {
 	detectPermissionGateExtensions,
 	resolveGateMode,
-} from "../src/approval-detect.js";
-import { loadConfig, saveConfig } from "../src/config.js";
+} from "../src/approval-detect.ts";
+import { loadConfig, saveConfig } from "../src/config.ts";
 
 function tmpHome() {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "agy-detect-"));

@@ -2,7 +2,7 @@
 // the error rendered inline; valid input resolves; esc resolves undefined.
 import { describe, expect, it } from "vitest";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { dialogInput, dialogBlocked, DIALOG_OPTIONS, type DialogContext } from "../src/index.js";
+import { dialogInput, dialogBlocked, DIALOG_OPTIONS, type DialogContext } from "../src/index.ts";
 
 const theme = { fg: (_c: string, t: string) => t } as unknown as Theme;
 

@@ -3,10 +3,10 @@
 
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { parseAgyLine, toPiUsage, type AgyUsage } from "../src/stream-events.js";
-import { mapAgyToolToNative } from "../src/native-tools.js";
-import { StreamDriver, type DriverActivity } from "../src/driver.js";
-import { ToolRoundTrips, type BridgeCallResultShape } from "../src/provider.js";
+import { parseAgyLine, toPiUsage, type AgyUsage } from "../src/stream-events.ts";
+import { mapAgyToolToNative } from "../src/native-tools.ts";
+import { StreamDriver, type DriverActivity } from "../src/driver.ts";
+import { ToolRoundTrips, type BridgeCallResultShape } from "../src/provider.ts";
 
 test("parser: init carries conversation id", () => {
 	const e = parseAgyLine('{"event":"init","init":{"conversation_id":"abc-123"}}');
@@ -148,7 +148,7 @@ test("round-trips: timeout fails closed", async () => {
 	}
 });
 
-import { isCumulativeResend } from "../src/driver.js";
+import { isCumulativeResend } from "../src/driver.ts";
 
 test("cumulative guard: a cumulative resend repeats the accumulated prefix (regression: check was inverted)", () => {
 	// Delta stream: "AB" then "C" -> not cumulative.
@@ -164,8 +164,8 @@ test("cumulative guard: first chunk never counts as a resend", () => {
 });
 
 import { createAssistantMessageEventStream, type Api, type Model } from "@earendil-works/pi-ai";
-import { BlockState, WrapperReplay, consumeActivity, type ActivityFeatures } from "../src/provider.js";
-import { TurnDiffContext, createExecGitOps } from "../src/diff-render.js";
+import { BlockState, WrapperReplay, consumeActivity, type ActivityFeatures } from "../src/provider.ts";
+import { TurnDiffContext, createExecGitOps } from "../src/diff-render.ts";
 
 const model: Model<Api> = {
 	id: "gemini-3.7-flash-medium",

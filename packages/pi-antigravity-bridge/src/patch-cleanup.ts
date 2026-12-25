@@ -41,7 +41,7 @@ import os from "node:os";
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { bridgeDir } from "./config.js";
+import { bridgeDir } from "./config.ts";
 
 const PACKAGE_NAME = "@earendil-works/pi-coding-agent";
 

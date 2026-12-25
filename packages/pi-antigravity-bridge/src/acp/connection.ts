@@ -17,16 +17,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { frameCarriesUsage } from "./events.js";
-import { buildPromptBlocks } from "./frame-pack.js";
-import type { AgyUsage } from "../driver-types.js";
-import { redactText } from "../redact.js";
-import { JsonRpcResponseError, JsonRpcSession, JsonRpcTimeoutError } from "./jsonrpc.js";
-import { mergeGateGroupIntoAcpHome } from "../approval-hook.js";
-import { stageLeanAgentInHome } from "../lean-agent.js";
-import { removeStagedAgyHome, stageAgyHome } from "./home.js";
-import { withLoopbackNoProxy } from "../proxy-env.js";
-import { normalizeElicitationResponse, parseElicitationRequest, type AcpElicitationHandler, type AcpElicitationResponse } from "./elicitation.js";
+import { frameCarriesUsage } from "./events.ts";
+import { buildPromptBlocks } from "./frame-pack.ts";
+import type { AgyUsage } from "../driver-types.ts";
+import { redactText } from "../redact.ts";
+import { JsonRpcResponseError, JsonRpcSession, JsonRpcTimeoutError } from "./jsonrpc.ts";
+import { mergeGateGroupIntoAcpHome } from "../approval-hook.ts";
+import { stageLeanAgentInHome } from "../lean-agent.ts";
+import { removeStagedAgyHome, stageAgyHome } from "./home.ts";
+import { withLoopbackNoProxy } from "../proxy-env.ts";
+import { normalizeElicitationResponse, parseElicitationRequest, type AcpElicitationHandler, type AcpElicitationResponse } from "./elicitation.ts";
 
 const PACKAGE_VERSION = (() => {
 	try {

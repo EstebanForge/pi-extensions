@@ -19,9 +19,9 @@
 import { mkdtempSync, mkdirSync, appendFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { StreamDriver } from "../src/driver.js";
-import { bridgeMcpConfigDir, startMcpServer } from "../src/mcp-server.js";
-import { AcpDriver } from "../src/acp/driver.js";
+import { StreamDriver } from "../src/driver.ts";
+import { bridgeMcpConfigDir, startMcpServer } from "../src/mcp-server.ts";
+import { AcpDriver } from "../src/acp/driver.ts";
 
 const engine = process.argv[2] ?? "both";
 const MODEL_STREAM = process.env.AGY_SMOKE_MODEL ?? "gemini-3.7-flash-medium";

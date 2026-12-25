@@ -17,7 +17,7 @@
 import { readdir, readlink, realpath, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { readTranscriptTail } from "./parked-turn.js";
+import { readTranscriptTail } from "./parked-turn.ts";
 
 const TASK_LOG_RE = /^task-(\d+)\.log$/;
 const MAX_TASKS = 128;

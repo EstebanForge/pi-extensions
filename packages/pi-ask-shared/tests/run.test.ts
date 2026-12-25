@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createKillTree, resolveSpawnTarget, runProcess, RunSpawnError } from "../src/run.js";
+import { createKillTree, resolveSpawnTarget, runProcess, RunSpawnError } from "../src/run.ts";
 
 // Characterization suite for the shared peer-process lifecycle, extracted
 // from runClaudeProcess / runCodexProcess / runAgyProcess. Locks the

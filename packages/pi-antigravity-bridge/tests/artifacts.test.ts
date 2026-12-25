@@ -10,8 +10,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
-import { artifactOpenCommand, listAgyArtifacts } from "../src/artifacts.js";
-import { agyBrainRoot, agyConversationDir } from "../src/agy-paths.js";
+import { artifactOpenCommand, listAgyArtifacts } from "../src/artifacts.ts";
+import { agyBrainRoot, agyConversationDir } from "../src/agy-paths.ts";
 
 function tmpConversation(): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "agy-artifacts-"));

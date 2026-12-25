@@ -12,7 +12,7 @@ import {
 	MAX_CHOICE_OPTIONS,
 	type ChoiceOption,
 	type DialogContext,
-} from "../src/index.js";
+} from "../src/index.ts";
 
 const theme = { fg: (_c: string, t: string) => t } as unknown as Theme;
 

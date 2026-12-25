@@ -3,8 +3,8 @@
 // from pi-antigravity-bridge's first-run engine picker.
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi, type SelectItem, SelectList } from "@earendil-works/pi-tui";
-import { DIALOG_OPTIONS, dialogBlocked, dialogHeight, dialogText, frameDialog, type DialogHost } from "./frame.js";
-import type { DialogContext } from "./menu.js";
+import { DIALOG_OPTIONS, dialogBlocked, dialogHeight, dialogText, frameDialog, type DialogHost } from "./frame.ts";
+import type { DialogContext } from "./menu.ts";
 
 /** Hard cap on the option list. A closed choice stays scannable; past ten
  *  options the caller should filter or paginate before asking. */

@@ -9,7 +9,7 @@ import {
 	formatAgyAccountLine,
 	parseAcpAuthenticateTier,
 	parseAgyLoginStatus,
-} from "../src/account.js";
+} from "../src/account.ts";
 
 const tempDirs: string[] = [];
 

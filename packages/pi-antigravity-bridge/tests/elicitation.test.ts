@@ -1,7 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { parseElicitationRequest, questionChoices } from "../src/acp/elicitation.js";
-import { answerElicitationForm, type ElicitationUi } from "../src/elicitation-ui.js";
+import { parseElicitationRequest, questionChoices } from "../src/acp/elicitation.ts";
+import { answerElicitationForm, type ElicitationUi } from "../src/elicitation-ui.ts";
 
 function scriptedUi(script: { selects?: string[]; inputs?: string[] }): ElicitationUi & { notes: string[] } {
 	const selects = [...(script.selects ?? [])];

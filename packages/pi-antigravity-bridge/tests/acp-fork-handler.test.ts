@@ -9,9 +9,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeContext, type Api, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import factory from "../extensions/index.js";
-import { __resetRealmForTests, bridgeRealm, type BridgeStreamSimple } from "../src/runtime.js";
-import { sessionKey } from "../src/provider.js";
+import factory from "../extensions/index.ts";
+import { __resetRealmForTests, bridgeRealm, type BridgeStreamSimple } from "../src/runtime.ts";
+import { sessionKey } from "../src/provider.ts";
 
 type Handler = (event: unknown, ctx: unknown) => void | Promise<void>;
 

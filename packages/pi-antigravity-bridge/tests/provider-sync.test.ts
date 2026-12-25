@@ -26,11 +26,11 @@ import {
 	type TranscriptContext,
 	type Usage,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple, SYSTEM_PROMPT_PREAMBLE, SYSTEM_PROMPT_UPDATE_PREAMBLE, hashSysPrompt } from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
-import { measurePromptFrame, OUTBOUND_FRAME_BUDGET_BYTES } from "../src/acp/frame-pack.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
-import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+import { ToolRoundTrips, createStreamSimple, SYSTEM_PROMPT_PREAMBLE, SYSTEM_PROMPT_UPDATE_PREAMBLE, hashSysPrompt } from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
+import { measurePromptFrame, OUTBOUND_FRAME_BUDGET_BYTES } from "../src/acp/frame-pack.ts";
+import type { StreamDriver, DriverTurnRequest } from "../src/driver.ts";
+import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.ts";
 
 const SYS = "You are pi. Follow AGENTS.md.";
 
@@ -803,8 +803,8 @@ test("sync mode: onSessionLoadFailed over 3 MiB returns a digest-shaped swap pro
 				messages.push(user(`turn ${i}: ${bigText}`, i * 2 + 1));
 				messages.push(ownTurn(`reply ${i}: ${bigText}`, i * 2 + 2));
 			}
-			const { sessionKey } = await import("../src/provider.js");
-			const { AcpHistorySync } = await import("../src/acp/history-sync.js");
+			const { sessionKey } = await import("../src/provider.ts");
+			const { AcpHistorySync } = await import("../src/acp/history-sync.ts");
 			const key = sessionKey({ sessionId: "s-1" } as unknown as SimpleStreamOptions, h.dir, "acp");
 			const seedTurn = new AcpHistorySync(messages, undefined, {});
 			seedTurn.bound(key);

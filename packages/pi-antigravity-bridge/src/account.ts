@@ -6,8 +6,8 @@
 // conversation or spending tokens.
 
 import { spawn } from "node:child_process";
-import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
-import { withLoopbackNoProxy } from "./proxy-env.js";
+import { agySpawnDetached, killAgyTree } from "./agy-spawn.ts";
+import { withLoopbackNoProxy } from "./proxy-env.ts";
 
 const DEFAULT_STATUS_TIMEOUT_MS = 5_000;
 const DEFAULT_ACP_TIMEOUT_MS = 15_000;

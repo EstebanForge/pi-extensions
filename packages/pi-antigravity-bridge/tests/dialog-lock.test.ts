@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { withDialogLock } from "../src/dialog-lock.js";
+import { withDialogLock } from "../src/dialog-lock.ts";
 
 // Pins the cross-extension dialog serialization contract (see dialog-lock.ts):
 // holders run one at a time in FIFO order, a throwing holder cannot wedge the

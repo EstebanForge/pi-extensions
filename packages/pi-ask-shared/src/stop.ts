@@ -1,4 +1,4 @@
-import type { BackgroundRun, BackgroundRunRegistry } from "./registry.js";
+import type { BackgroundRun, BackgroundRunRegistry } from "./registry.ts";
 
 export interface StopHandlerOptions {
 	/** Kills the run's process. Must be idempotent; the registry latch ignores double settles. */

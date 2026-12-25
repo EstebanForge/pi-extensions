@@ -7,8 +7,8 @@ import { describe, expect, test } from "vitest";
 import { fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
 import type { CustomEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { compact } from "@earendil-works/pi-coding-agent";
-import type { NativeDisplayEvent } from "../src/provider.js";
-import { collectNativeFileOps, createFileOps } from "../src/native-fileops.js";
+import type { NativeDisplayEvent } from "../src/provider.ts";
+import { collectNativeFileOps, createFileOps } from "../src/native-fileops.ts";
 
 const customEntry = (data: Partial<NativeDisplayEvent>): SessionEntry =>
 	({

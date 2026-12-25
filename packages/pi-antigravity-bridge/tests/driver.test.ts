@@ -9,8 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { describe, test } from "vitest";
-import { StreamDriver, waitForPidGroupExit } from "../src/driver.js";
-import type { DriverActivity } from "../src/driver-types.js";
+import { StreamDriver, waitForPidGroupExit } from "../src/driver.ts";
+import type { DriverActivity } from "../src/driver-types.ts";
 
 const FAKE_BIN_DIR = path.join(import.meta.dirname, "helpers", "fake-agy-bin");
 

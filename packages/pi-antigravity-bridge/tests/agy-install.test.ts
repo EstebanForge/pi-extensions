@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
-import { agyAuthenticationMessage, agyInstallCommand, installAgyCli } from "../src/agy-install.js";
+import { agyAuthenticationMessage, agyInstallCommand, installAgyCli } from "../src/agy-install.ts";
 
 test("Linux and macOS download to a file before executing it", () => {
 	for (const platform of ["linux", "darwin"] as const) {

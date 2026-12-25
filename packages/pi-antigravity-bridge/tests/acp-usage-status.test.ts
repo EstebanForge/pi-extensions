@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
-import factory from "../extensions/index.js";
+import factory from "../extensions/index.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type Handler = (event: unknown, ctx: unknown) => void | Promise<void>;

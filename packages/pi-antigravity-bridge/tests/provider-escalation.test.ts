@@ -24,9 +24,9 @@ import {
 	formatEscalatedAck,
 	formatPollAnswer,
 	type BridgeCallResultShape,
-} from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverActivity, DriverTurnRequest } from "../src/driver.js";
+} from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverActivity, DriverTurnRequest } from "../src/driver.ts";
 
 const model: Model<Api> = {
 	id: "gemini-flash",

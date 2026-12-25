@@ -12,7 +12,7 @@ import {
 	CODEMODE_NOTE,
 	SYSTEM_PROMPT_PREAMBLE,
 	TOOL_PRIORITY_NOTE,
-} from "../src/provider.js";
+} from "../src/provider.ts";
 import {
 	carrierSafeBody,
 	carrierScrubInfo,
@@ -21,8 +21,8 @@ import {
 	resetSyspromptAgentForTests,
 	stageSyspromptAgent,
 	syspromptAgentMd,
-} from "../src/sysprompt-agent.js";
-import { parseAgentFrontmatter } from "./helpers/frontmatter.js";
+} from "../src/sysprompt-agent.ts";
+import { parseAgentFrontmatter } from "./helpers/frontmatter.ts";
 
 function tmpAgentsRoot(): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "agy-sys-agents-"));

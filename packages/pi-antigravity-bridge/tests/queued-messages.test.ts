@@ -7,7 +7,7 @@ import {
 	ensureQueuedMessagesDefaults,
 	ensureQueuedMessagesInFile,
 	QUEUED_MESSAGES_SEND_IMMEDIATELY,
-} from "../src/queued-messages.js";
+} from "../src/queued-messages.ts";
 
 const createdDirs: string[] = [];
 

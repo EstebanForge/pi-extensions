@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { createAgySetupOffer } from "../src/agy-setup.js";
+import { createAgySetupOffer } from "../src/agy-setup.ts";
 
 function ui(overrides: { confirm?: () => Promise<boolean> } = {}) {
 	const notifications: string[] = [];

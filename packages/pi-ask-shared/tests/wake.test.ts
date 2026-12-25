@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildWakeContent, createWakeSender, type WakeInfo } from "../src/wake.js";
+import { buildWakeContent, createWakeSender, type WakeInfo } from "../src/wake.ts";
 
 const info = (over: Partial<WakeInfo> = {}): WakeInfo => ({
 	toolLabel: "Claude Code",

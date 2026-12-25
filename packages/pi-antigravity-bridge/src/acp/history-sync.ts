@@ -8,9 +8,9 @@
 // persist contract shape.
 // Run: npm test
 
-import { projectHistory, serializeHistory, type HistoryProjection, type StagedImageRef } from "../history-projection.js";
-import { SessionSyncCoordinator, type HistorySyncPlan, type SessionSyncState, type SyncOptions } from "../history-sync.js";
-import type { AgySession } from "../sessions.js";
+import { projectHistory, serializeHistory, type HistoryProjection, type StagedImageRef } from "../history-projection.ts";
+import { SessionSyncCoordinator, type HistorySyncPlan, type SessionSyncState, type SyncOptions } from "../history-sync.ts";
+import type { AgySession } from "../sessions.ts";
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	HISTORY_URI,
@@ -18,7 +18,7 @@ import {
 	toFrameImages,
 	type FrameImage,
 	type PromptContextBlock,
-} from "./frame-pack.js";
+} from "./frame-pack.ts";
 
 export interface AcpHistorySyncOptions extends SyncOptions {
 	/** False when the engine has no file-reading tool: an oversized frame then

@@ -17,7 +17,7 @@ import {
 	SYSTEM_PROMPT_END,
 	SYSTEM_PROMPT_PREAMBLE,
 	SYSTEM_PROMPT_UPDATE_PREAMBLE,
-} from "./provider.js";
+} from "./provider.ts";
 
 type Field = Record<string, unknown>;
 type UserPart = TextContent | ImageContent;

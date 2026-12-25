@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "vitest";
-import { agyHomeStagingDir, removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes, writeOwnBridgeEntry } from "../src/acp/home.js";
-import { sweepStaleBridgeDirs } from "../src/mcp-server.js";
+import { agyHomeStagingDir, removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes, writeOwnBridgeEntry } from "../src/acp/home.ts";
+import { sweepStaleBridgeDirs } from "../src/mcp-server.ts";
 
 const fixtureRoots: string[] = [];
 afterEach(() => {

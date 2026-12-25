@@ -27,13 +27,13 @@ import {
 	planSystemPrompt,
 	rotateSessionOnCompaction,
 	sessionKey,
-} from "../src/provider.js";
-import { COMPACT_RETURN_SENTENCE, leanAgentBody } from "../src/lean-agent.js";
-import { PROMPT_APPEND_FILE, readPromptAppendix } from "../src/prompt-append.js";
-import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
-import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+} from "../src/provider.ts";
+import { COMPACT_RETURN_SENTENCE, leanAgentBody } from "../src/lean-agent.ts";
+import { PROMPT_APPEND_FILE, readPromptAppendix } from "../src/prompt-append.ts";
+import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverTurnRequest } from "../src/driver.ts";
+import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.ts";
 
 const SYS = "You are pi. Follow AGENTS.md.";
 

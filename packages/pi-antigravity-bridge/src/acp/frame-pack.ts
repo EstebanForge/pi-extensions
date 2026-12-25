@@ -8,8 +8,8 @@
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { buildImageNote, stageContentAddressedImage } from "../prompt-images.js";
-import type { StagedImageRef } from "../history-projection.js";
+import { buildImageNote, stageContentAddressedImage } from "../prompt-images.ts";
+import type { StagedImageRef } from "../history-projection.ts";
 
 export const HISTORY_URI = "urn:pi-bridge:history:v1";
 

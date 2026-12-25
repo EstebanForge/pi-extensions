@@ -23,9 +23,9 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Api, Model, ThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 
-import { bridgeDir } from "./config.js";
-import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
-import { withLoopbackNoProxy } from "./proxy-env.js";
+import { bridgeDir } from "./config.ts";
+import { agySpawnDetached, killAgyTree } from "./agy-spawn.ts";
+import { withLoopbackNoProxy } from "./proxy-env.ts";
 
 const DISCOVERY_TIMEOUT_MS = 8_000;
 

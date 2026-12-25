@@ -19,7 +19,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import factory from "../extensions/index.js";
+import factory from "../extensions/index.ts";
 
 // Every path startup touches resolves into the fixture: the agent dir, HOME
 // (USERPROFILE on Windows), agy agent dirs, and the cwd that hosts the gate's

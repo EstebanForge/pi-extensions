@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, test } from "vitest";
-import { buildGateGroup, gateGroupKey, mergeGateGroupIntoAcpHome, stageGateHooks } from "../src/approval-hook.js";
+import { buildGateGroup, gateGroupKey, mergeGateGroupIntoAcpHome, stageGateHooks } from "../src/approval-hook.ts";
 
 const tempDirs: string[] = [];
 afterAll(() => {

@@ -12,7 +12,7 @@
 //   B  exact pi default identity sentence leading the prompt
 //   C  identity sentence + a pi-shaped codemode docs-index entry
 
-import { AcpDriver } from "../src/acp/driver.js";
+import { AcpDriver } from "../src/acp/driver.ts";
 
 if (process.env.AGY_ACP_LIVE !== "1") {
 	console.error("refusing to run: set AGY_ACP_LIVE=1 (spends quota)");

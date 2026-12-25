@@ -42,16 +42,16 @@ import {
 	type ModelEntry,
 	type Mode,
 } from "@estebanforge/pi-ask-shared";
-import { extensionsDataDir, loadConfig, type AgyMode, type ThinkingTier } from "./config.js";
-import { detectPermissionGateExtensions, resolveGateMode } from "./approval-detect.js";
-import { gateHooksStaged } from "./approval-hook.js";
-import { bridgeMcpConfigDir } from "./mcp-server.js";
-import { redactText } from "./redact.js";
-import { acquireBridgeSuppression } from "./mcp-registration.js";
-import { agySpawnDetached } from "./agy-spawn.js";
-import { withLoopbackNoProxy } from "./proxy-env.js";
-import { AGY_EFFORT_ORDER, spawnAgyModelsRaw, toAgyEffort } from "./models.js";
-import { sweepStaleWebAgents, webAgentsRoot } from "./web-tools.js";
+import { extensionsDataDir, loadConfig, type AgyMode, type ThinkingTier } from "./config.ts";
+import { detectPermissionGateExtensions, resolveGateMode } from "./approval-detect.ts";
+import { gateHooksStaged } from "./approval-hook.ts";
+import { bridgeMcpConfigDir } from "./mcp-server.ts";
+import { redactText } from "./redact.ts";
+import { acquireBridgeSuppression } from "./mcp-registration.ts";
+import { agySpawnDetached } from "./agy-spawn.ts";
+import { withLoopbackNoProxy } from "./proxy-env.ts";
+import { AGY_EFFORT_ORDER, spawnAgyModelsRaw, toAgyEffort } from "./models.ts";
+import { sweepStaleWebAgents, webAgentsRoot } from "./web-tools.ts";
 
 // --- Constants -------------------------------------------------------------
 

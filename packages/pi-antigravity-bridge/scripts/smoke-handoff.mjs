@@ -21,9 +21,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalizeContext } from "@earendil-works/pi-ai";
-import { AcpDriver } from "../src/acp/driver.js";
-import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
+import { AcpDriver } from "../src/acp/driver.ts";
+import { ToolRoundTrips, createStreamSimple } from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
 
 if (process.env.AGY_ACP_LIVE !== "1") {
 	console.error("refusing to run: set AGY_ACP_LIVE=1 (spends quota)");

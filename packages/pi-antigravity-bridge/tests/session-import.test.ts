@@ -4,9 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AcpDriver } from "../src/acp/driver.js";
-import { convertReplayUpdates, SessionReplayImporter, stripBridgeScaffolding } from "../src/session-import.js";
-import { buildFullPrompt, DIGEST_PREAMBLE, SYSTEM_PROMPT_PREAMBLE, TOOL_PRIORITY_NOTE } from "../src/provider.js";
+import { AcpDriver } from "../src/acp/driver.ts";
+import { convertReplayUpdates, SessionReplayImporter, stripBridgeScaffolding } from "../src/session-import.ts";
+import { buildFullPrompt, DIGEST_PREAMBLE, SYSTEM_PROMPT_PREAMBLE, TOOL_PRIORITY_NOTE } from "../src/provider.ts";
 
 const FAKE_SERVER = fileURLToPath(new URL("./helpers/fake-acp-server.mjs", import.meta.url));
 

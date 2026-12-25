@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { extensionsDataDir, type Engine } from "./config.js";
+import { extensionsDataDir, type Engine } from "./config.ts";
 
 export const DIRECT_TOOLS_FILE = "direct-tools.txt";
 

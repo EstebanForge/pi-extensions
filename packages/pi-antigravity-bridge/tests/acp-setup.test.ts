@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
-import { cleanupManagedAcpInstall } from "../src/acp/setup.js";
+import { cleanupManagedAcpInstall } from "../src/acp/setup.ts";
 
 function tmpDir(): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-cleanup-"));

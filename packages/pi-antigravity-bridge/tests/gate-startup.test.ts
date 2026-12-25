@@ -11,8 +11,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { normalizeContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { globalBridgeEntry, probeModel, startSession } from "./helpers/gate-session.js";
-import type { AnyToolDefinition } from "../src/approval-gate.js";
+import { globalBridgeEntry, probeModel, startSession } from "./helpers/gate-session.ts";
+import type { AnyToolDefinition } from "../src/approval-gate.ts";
 
 async function runBash(tool: AnyToolDefinition, command: string): Promise<string> {
 	const result = await tool.execute("call-1", { command }, undefined, undefined, undefined as never);

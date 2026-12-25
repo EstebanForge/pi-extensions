@@ -23,8 +23,8 @@ import {
 	withGateMarkerSchema,
 	type AnyToolDefinition,
 	type GateDecision,
-} from "../src/approval-gate.js";
-import { GATED_AGY_TOOL_SET } from "../src/approval-hook.js";
+} from "../src/approval-gate.ts";
+import { GATED_AGY_TOOL_SET } from "../src/approval-hook.ts";
 
 // pi 1.0.0: tool execute() receives ExtensionToolContext (ExtensionContext + tools/executeTool).
 // The shadow factory only forwards ctx (to the policy and the real builtin), so the stub

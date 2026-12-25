@@ -8,15 +8,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AcpDriver } from "../src/acp/driver.js";
-import { OutboundFrameBudgetError } from "../src/acp/frame-pack.js";
-import type { AcpPermissionHandler } from "../src/acp/connection.js";
-import type { AcpElicitationHandler } from "../src/acp/elicitation.js";
+import { AcpDriver } from "../src/acp/driver.ts";
+import { OutboundFrameBudgetError } from "../src/acp/frame-pack.ts";
+import type { AcpPermissionHandler } from "../src/acp/connection.ts";
+import type { AcpElicitationHandler } from "../src/acp/elicitation.ts";
 import {
 	effectiveIdleTimeoutMs,
 	notificationStretchUntilMs,
 	type DriverActivity,
-} from "../src/driver-types.js";
+} from "../src/driver-types.ts";
 
 const FAKE_SERVER = fileURLToPath(new URL("./helpers/fake-acp-server.mjs", import.meta.url));
 const SESSION_ID = "fake-session-0001";

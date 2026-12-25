@@ -6,9 +6,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import factory from "../../extensions/index.js";
-import type { AnyToolDefinition } from "../../src/approval-gate.js";
-import type { BridgeStreamSimple } from "../../src/runtime.js";
+import factory from "../../extensions/index.ts";
+import type { AnyToolDefinition } from "../../src/approval-gate.ts";
+import type { BridgeStreamSimple } from "../../src/runtime.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 

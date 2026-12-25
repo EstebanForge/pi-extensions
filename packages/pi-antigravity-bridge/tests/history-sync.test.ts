@@ -4,14 +4,14 @@ import {
 	historyCheckpoint,
 	projectHistory,
 	semanticMessageHash,
-} from "../src/history-projection.js";
+} from "../src/history-projection.ts";
 import {
 	SessionSyncCoordinator,
 	narrowSessionSync,
 	planHistorySync,
 	reconcileCheckpoint,
 	type SessionSyncState,
-} from "../src/history-sync.js";
+} from "../src/history-sync.ts";
 
 const user = (text: string, ts = 1000): Message => ({ role: "user", content: text, timestamp: ts });
 const toolResult = (ts = 3000): Message => ({ role: "toolResult", toolCallId: "t1", toolName: "read", isError: false, content: [{ type: "text", text: "out" }], timestamp: ts });

@@ -14,10 +14,10 @@ import {
 	type SimpleStreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
-import { StreamDriver } from "../src/driver.js";
-import { SessionStore } from "../src/sessions.js";
-import type { AgyModelEntry } from "../src/models.js";
+import { ToolRoundTrips, createStreamSimple } from "../src/provider.ts";
+import { StreamDriver } from "../src/driver.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { AgyModelEntry } from "../src/models.ts";
 
 const AGY_STRING = "Gemini 3.6 Flash (Medium)";
 const entries: AgyModelEntry[] = [{ full: AGY_STRING, id: "gemini-flash" }];

@@ -3,7 +3,7 @@
 // into session_before_compact's preparation.fileOps instead.
 
 import type { CustomEntry, FileOperations, SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { NativeDisplayEvent } from "./provider.js";
+import type { NativeDisplayEvent } from "./provider.ts";
 
 /** agy ACP tools whose call lands content on disk; their paths belong in the
  *  modified list, not read-only. Shared with the provider's diff gate. */

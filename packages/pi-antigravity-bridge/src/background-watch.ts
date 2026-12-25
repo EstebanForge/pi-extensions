@@ -15,7 +15,7 @@
 //   a known liveness reading at poll 1) settles silently, so foreground-shaped
 //   calls and sync run_command logs can never produce a noise wake.
 
-import type { AgyTask } from "./tasks.js";
+import type { AgyTask } from "./tasks.ts";
 import { UNTRUSTED_BANNER } from "@estebanforge/pi-ask-shared";
 
 export const WATCH_POLL_MS = 5_000;

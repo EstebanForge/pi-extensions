@@ -1,6 +1,6 @@
 import { describe, test } from "vitest";
 import assert from "node:assert/strict";
-import { formatToolDuration, parseShellOutput, tailShellOutput } from "../src/shell-display.js";
+import { formatToolDuration, parseShellOutput, tailShellOutput } from "../src/shell-display.ts";
 
 describe("shell-display parseShellOutput", () => {
 	test("parses the ACP exit banner and command output header", () => {

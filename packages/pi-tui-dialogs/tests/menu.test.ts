@@ -4,8 +4,8 @@
 // rendering goes through the real pi-tui paths.
 import { describe, expect, it } from "vitest";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { DIALOG_OPTIONS, dialogBlocked, dialogHeight, dialogText, frameDialog } from "../src/frame.js";
-import { DialogMenu, dialogMenu, type DialogContext, type DialogRow } from "../src/menu.js";
+import { DIALOG_OPTIONS, dialogBlocked, dialogHeight, dialogText, frameDialog } from "../src/frame.ts";
+import { DialogMenu, dialogMenu, type DialogContext, type DialogRow } from "../src/menu.ts";
 
 const host = () => ({ requestRender() {}, terminal: { rows: 24 } });
 

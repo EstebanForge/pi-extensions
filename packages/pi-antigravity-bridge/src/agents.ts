@@ -10,7 +10,7 @@
 // tools already pass for their throwaway agents). ACP has no agent slot in
 // per-turn agent selection, so the bridge refuses it at the command level.
 
-import { spawnAgyRaw } from "./models.js";
+import { spawnAgyRaw } from "./models.ts";
 
 /** Agent names are agy agent-dir names: filesystem-safe tokens. */
 export const AGENT_NAME_MAX = 128;

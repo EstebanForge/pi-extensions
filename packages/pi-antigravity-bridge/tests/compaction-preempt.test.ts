@@ -16,16 +16,16 @@ import {
 	defaultEscalateAfterMs,
 	formatEscalatedAck,
 	formatPollAnswer,
-} from "../src/provider.js";
+} from "../src/provider.ts";
 import {
 	AGENT_END_PREEMPT_CAUSE,
 	COMPACTION_PREEMPT_CAUSE,
 	preemptParkedTurnForCompaction,
 	preemptParkedTurnForEphemeral,
 	preemptParkedTurnOnAgentEnd,
-} from "../src/compaction-preempt.js";
-import type { StreamDriver } from "../src/driver.js";
-import type { DriverActivity, DriverSnapshot, TurnDriver, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+} from "../src/compaction-preempt.ts";
+import type { StreamDriver } from "../src/driver.ts";
+import type { DriverActivity, DriverSnapshot, TurnDriver, TurnHandle, TurnOutcome } from "../src/driver-types.ts";
 
 function okOutcome(conversationId: string | undefined, response = "ok"): TurnOutcome {
 	return {
@@ -481,7 +481,7 @@ describe("configurable escalation and handoff helpers (issue #63)", () => {
 	});
 
 	test("isRoutinePreemptError matches agent-end and compaction recycles only (issue #66)", async () => {
-		const { isRoutinePreemptError } = await import("../src/compaction-preempt.js");
+		const { isRoutinePreemptError } = await import("../src/compaction-preempt.ts");
 		assert.equal(isRoutinePreemptError("ACP driver recycled mid-turn (agent-end)"), true);
 		assert.equal(isRoutinePreemptError("agy driver recycled mid-turn (compaction)"), true);
 		assert.equal(isRoutinePreemptError("spawn ENOENT"), false);

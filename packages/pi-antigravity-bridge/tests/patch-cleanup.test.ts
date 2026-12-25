@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { listSites, patchStatus, restorePatch } from "../src/patch-cleanup.js";
+import { listSites, patchStatus, restorePatch } from "../src/patch-cleanup.ts";
 
 const SITES = listSites();
 const FILES = [...new Set(SITES.map((s) => s.file))].concat(["bundle/cli.js"]);

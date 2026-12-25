@@ -18,7 +18,7 @@ import {
 	showEnginePicker,
 	showStreamJsonWarning,
 	toEngine,
-} from "../src/engine-picker.js";
+} from "../src/engine-picker.ts";
 
 function tmpConfig(): string {
 	return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agy-picker-")), "config.json");
@@ -209,14 +209,14 @@ test("settings action row: value-less, so Enter resolves the menu instead of cyc
 
 // --- stream-json consent gate (google-antigravity/antigravity-cli#1890) ---
 
-import { saveConfig } from "../src/config.js";
+import { saveConfig } from "../src/config.ts";
 import {
 	shouldWarnStreamJson,
 	SHOW_STREAM_JSON_WARNING_ITEMS,
 	STREAM_JSON_WARNING_INTRO,
 	streamJsonKeptMessage,
 	streamJsonSavePatch,
-} from "../src/engine-picker.js";
+} from "../src/engine-picker.ts";
 
 test("warning gate: fires only for an unacknowledged stream-json engine", () => {
 	assert.equal(shouldWarnStreamJson("stream-json", false), true);

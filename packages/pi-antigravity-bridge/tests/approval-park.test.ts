@@ -6,15 +6,15 @@
 
 import { test, vi, beforeEach, afterEach } from "vitest";
 import assert from "node:assert/strict";
-import type { McpServerHandle, McpBridgeDeps } from "../src/mcp-server.js";
-import { APPROVAL_PARK_TIMEOUT_MS, startMcpServer, TOKEN_HEADER } from "../src/mcp-server.js";
+import type { McpServerHandle, McpBridgeDeps } from "../src/mcp-server.ts";
+import { APPROVAL_PARK_TIMEOUT_MS, startMcpServer, TOKEN_HEADER } from "../src/mcp-server.ts";
 import {
 	APPROVAL_PARK_MS,
 	ToolRoundTrips,
 	type BridgeCallResultShape,
-} from "../src/provider.js";
-import { GATE_MARKER } from "../src/approval-gate.js";
-import type { StreamDriver, DriverActivity, DriverTurnRequest } from "../src/driver.js";
+} from "../src/provider.ts";
+import { GATE_MARKER } from "../src/approval-gate.ts";
+import type { StreamDriver, DriverActivity, DriverTurnRequest } from "../src/driver.ts";
 
 // --- shared harness -----------------------------------------------------------
 

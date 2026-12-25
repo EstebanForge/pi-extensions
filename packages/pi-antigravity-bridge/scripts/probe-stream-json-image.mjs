@@ -22,8 +22,8 @@ import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "no
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { StreamDriver } from "../src/driver.js";
-import { bridgeMcpConfigDir, startMcpServer } from "../src/mcp-server.js";
+import { StreamDriver } from "../src/driver.ts";
+import { bridgeMcpConfigDir, startMcpServer } from "../src/mcp-server.ts";
 import zlib from "node:zlib";
 
 if (process.env.AGY_LIVE !== "1") {

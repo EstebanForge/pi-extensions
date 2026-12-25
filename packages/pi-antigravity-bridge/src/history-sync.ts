@@ -8,7 +8,7 @@ import {
 	type HistoryEntry,
 	type HistoryImage,
 	type HistoryProjection,
-} from "./history-projection.js";
+} from "./history-projection.ts";
 
 export type SyncPhase = "idle" | "syncing" | "running" | "draining";
 

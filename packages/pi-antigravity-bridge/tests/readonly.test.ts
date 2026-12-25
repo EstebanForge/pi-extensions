@@ -13,10 +13,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, test } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { loadConfig, saveConfig } from "../src/config.js";
-import { createStreamSimple, ToolRoundTrips } from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
+import { loadConfig, saveConfig } from "../src/config.ts";
+import { createStreamSimple, ToolRoundTrips } from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverTurnRequest } from "../src/driver.ts";
 import type { Model, Api } from "@earendil-works/pi-ai";
 import { normalizeContext, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 
@@ -295,7 +295,7 @@ async function registerTool(): Promise<RegisteredTool> {
 		on: () => {},
 		sendMessage: () => {},
 	} as unknown as ExtensionAPI;
-	const { registerAskAntigravityTool } = await import("../src/ask-tool.js");
+	const { registerAskAntigravityTool } = await import("../src/ask-tool.ts");
 	await registerAskAntigravityTool(fakePi, []);
 	assert.equal(tools.length, 1);
 	return tools[0];

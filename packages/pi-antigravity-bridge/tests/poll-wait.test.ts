@@ -9,8 +9,8 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { afterEach, test, vi } from "vitest";
-import { answerPoll, EscalationRegistry, POLL_HANDOFF_AFTER, POLL_WAIT_MS, ToolRoundTrips } from "../src/provider.js";
-import type { DriverActivity, DriverTurnRequest, StreamDriver } from "../src/driver.js";
+import { answerPoll, EscalationRegistry, POLL_HANDOFF_AFTER, POLL_WAIT_MS, ToolRoundTrips } from "../src/provider.ts";
+import type { DriverActivity, DriverTurnRequest, StreamDriver } from "../src/driver.ts";
 
 const ESC = 20;
 

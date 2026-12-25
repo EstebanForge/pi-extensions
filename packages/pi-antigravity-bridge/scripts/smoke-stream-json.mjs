@@ -3,8 +3,8 @@
 // caller's Antigravity quota. Run: AGY_LIVE=1 node --experimental-strip-types scripts/smoke-stream-json.mjs
 // Verifies: driver spawns, init binds a conversation, text deltas arrive,
 // result settles, and the process is reused on a second turn (reused: 1).
-import { StreamDriver } from "../src/driver.js";
-import { parseAgyLine } from "../src/stream-events.js";
+import { StreamDriver } from "../src/driver.ts";
+import { parseAgyLine } from "../src/stream-events.ts";
 import { spawn } from "node:child_process";
 
 if (process.env.AGY_LIVE !== "1") {

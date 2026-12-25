@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, vi } from "vitest";
-import { SessionStore } from "../src/sessions.js";
+import { SessionStore } from "../src/sessions.ts";
 
 function tmpStorePath(): string {
 	return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agy-sessions-")), "sessions.json");

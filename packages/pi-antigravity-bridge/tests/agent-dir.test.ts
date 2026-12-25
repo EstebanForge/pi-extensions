@@ -10,11 +10,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
-import { bridgeDir, configPath, extensionsDataDir, logsDir } from "../src/config.js";
-import { suppressionMarkerPath } from "../src/mcp-registration.js";
-import { agyHomeStagingDir } from "../src/acp/home.js";
-import { patchBackupDir } from "../src/patch-cleanup.js";
-import { bridgeMcpConfigDir } from "../src/mcp-server.js";
+import { bridgeDir, configPath, extensionsDataDir, logsDir } from "../src/config.ts";
+import { suppressionMarkerPath } from "../src/mcp-registration.ts";
+import { agyHomeStagingDir } from "../src/acp/home.ts";
+import { patchBackupDir } from "../src/patch-cleanup.ts";
+import { bridgeMcpConfigDir } from "../src/mcp-server.ts";
 
 test("PI_CODING_AGENT_DIR relocates every bridge-owned path (issue #17)", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-agentdir-"));

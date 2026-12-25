@@ -1,4 +1,4 @@
-import { agyAuthenticationMessage, agyInstallCommand, installAgyCli } from "./agy-install.js";
+import { agyAuthenticationMessage, agyInstallCommand, installAgyCli } from "./agy-install.ts";
 
 export interface AgySetupUi {
 	confirm: (title: string, body: string) => Promise<boolean>;

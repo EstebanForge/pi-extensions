@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { ConsultError, runConsult, sanitizeReviewerOutput } from "../src/consult.js";
+import { ConsultError, runConsult, sanitizeReviewerOutput } from "../src/consult.ts";
 
 const execFileAsync = promisify(execFile);
 const FIXTURE = join(import.meta.dirname, "fixtures", "peer-fake.mjs");

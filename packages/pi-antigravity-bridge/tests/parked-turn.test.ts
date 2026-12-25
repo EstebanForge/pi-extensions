@@ -12,7 +12,7 @@ import {
 	parkedTurnAnswer,
 	readTranscriptTail,
 	PARKED_PROBE_MAX_BYTES,
-} from "../src/parked-turn.js";
+} from "../src/parked-turn.ts";
 
 /** Live format: DONE MODEL response step. */
 function doneStep(content: string, createdAtIso: string): string {

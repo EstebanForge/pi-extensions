@@ -6,8 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { startSession } from "./helpers/gate-session.js";
-import { bridgeMcpConfigDir } from "../src/mcp-server.js";
+import { startSession } from "./helpers/gate-session.ts";
+import { bridgeMcpConfigDir } from "../src/mcp-server.ts";
 
 const gateOn = { engine: "stream-json", askTool: true, approvals: { gateMode: "shadow", mode: "allow" } };
 const gateOff = { engine: "stream-json", askTool: true, bridgeTools: "none", approvals: { gateMode: "off" } };

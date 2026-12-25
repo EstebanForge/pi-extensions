@@ -8,10 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { test, describe } from "vitest";
 import { fileURLToPath } from "node:url";
-import { AcpConnection, translateError } from "../src/acp/connection.js";
-import { JsonRpcResponseError, JsonRpcTimeoutError } from "../src/acp/jsonrpc.js";
-import { gateGroupKey, removeGateHooks, stageGateHooks } from "../src/approval-hook.js";
-import { bridgeMcpConfigDir } from "../src/mcp-server.js";
+import { AcpConnection, translateError } from "../src/acp/connection.ts";
+import { JsonRpcResponseError, JsonRpcTimeoutError } from "../src/acp/jsonrpc.ts";
+import { gateGroupKey, removeGateHooks, stageGateHooks } from "../src/approval-hook.ts";
+import { bridgeMcpConfigDir } from "../src/mcp-server.ts";
 
 test("acp connection: stderr tail and exit info are redacted", async () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-conn-"));

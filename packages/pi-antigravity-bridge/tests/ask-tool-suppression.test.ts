@@ -20,7 +20,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const suppressionEvents: Array<{ event: "acquire" | "release"; t: number }> = [];
 
-vi.mock("../src/mcp-registration.js", () => ({
+vi.mock("../src/mcp-registration.ts", () => ({
 	acquireBridgeSuppression: () => {
 		suppressionEvents.push({ event: "acquire", t: Date.now() });
 		let released = false;
@@ -32,7 +32,7 @@ vi.mock("../src/mcp-registration.js", () => ({
 	},
 }));
 
-import { registerAskAntigravityTool } from "../src/ask-tool.js";
+import { registerAskAntigravityTool } from "../src/ask-tool.ts";
 
 // The fake agy must outlive the OLD 5s grace so an early timer release is
 // observable as a release timestamp ~1s before process close.

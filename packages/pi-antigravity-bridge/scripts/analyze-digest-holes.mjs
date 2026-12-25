@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import readline from "node:readline";
-import { buildContextDigestResult } from "../src/provider.js";
+import { buildContextDigestResult } from "../src/provider.ts";
 
 const args = process.argv.slice(2);
 const sampleN = args.includes("--sample") ? Number(args[args.indexOf("--sample") + 1]) : 40;

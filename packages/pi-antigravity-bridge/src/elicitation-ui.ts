@@ -2,7 +2,7 @@
 // Callers serialize each dialog call; the form itself holds no lock.
 
 import { Value } from "typebox/value";
-import { questionChoices, type AcpElicitationRequest, type AcpElicitationResponse } from "./acp/elicitation.js";
+import { questionChoices, type AcpElicitationRequest, type AcpElicitationResponse } from "./acp/elicitation.ts";
 
 export interface ElicitationUi {
 	select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;

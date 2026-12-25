@@ -19,17 +19,17 @@
 //     approvals.mode allow to the same synchronous auto path
 
 import { randomUUID } from "node:crypto";
-import type { UsageEstimate } from "../config.js";
-import { AcpConnection, type AcpMcpServer, type AcpPermissionRequest, type AcpSessionSummary } from "./connection.js";
-import { OutboundFrameBudgetError } from "./frame-pack.js";
-import type { AcpPermissionHandler } from "./connection.js";
-import type { AcpElicitationHandler, AcpElicitationRequest, AcpElicitationResponse } from "./elicitation.js";
-import { JsonRpcTimeoutError } from "./jsonrpc.js";
-import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.js";
-import { redactText } from "../redact.js";
-import { raceQueuedRun } from "../turn-queue.js";
-import { removeStagedAgyHome } from "./home.js";
-import { estimateTokens, synthesizeUsage } from "./usage-estimate.js";
+import type { UsageEstimate } from "../config.ts";
+import { AcpConnection, type AcpMcpServer, type AcpPermissionRequest, type AcpSessionSummary } from "./connection.ts";
+import { OutboundFrameBudgetError } from "./frame-pack.ts";
+import type { AcpPermissionHandler } from "./connection.ts";
+import type { AcpElicitationHandler, AcpElicitationRequest, AcpElicitationResponse } from "./elicitation.ts";
+import { JsonRpcTimeoutError } from "./jsonrpc.ts";
+import { KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, type AcpEditDiff } from "./events.ts";
+import { redactText } from "../redact.ts";
+import { raceQueuedRun } from "../turn-queue.ts";
+import { removeStagedAgyHome } from "./home.ts";
+import { estimateTokens, synthesizeUsage } from "./usage-estimate.ts";
 import {
 	effectiveIdleTimeoutMs,
 	notificationStretchUntilMs,
@@ -41,7 +41,7 @@ import {
 	type TurnDriver,
 	type TurnHandle,
 	type TurnOutcome,
-} from "../driver-types.js";
+} from "../driver-types.ts";
 
 const LIFECYCLE_LIMIT = 24;
 const DEFAULT_PREEMPT_CANCEL_TIMEOUT_MS = 2_500;
@@ -1343,4 +1343,4 @@ function describe(err: unknown): string {
 }
 
 // re-exported for the extension's doctor (server version display)
-export type { AcpMcpServer } from "./connection.js";
+export type { AcpMcpServer } from "./connection.ts";

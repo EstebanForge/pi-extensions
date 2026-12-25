@@ -5,7 +5,7 @@ import {
 	missingArgumentsError,
 	normalizeToolArguments,
 	renderToolSignature,
-} from "../src/tool-args.js";
+} from "../src/tool-args.ts";
 
 const EDIT_SCHEMA = {
 	type: "object",

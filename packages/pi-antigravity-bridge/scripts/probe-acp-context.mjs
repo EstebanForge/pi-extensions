@@ -12,7 +12,7 @@
 // once and discarded. Output drives the DIGEST_MAX_CHARS raise decision
 // (8k -> 24k) and bounds the fresh-fallback digest size.
 
-import { AcpDriver } from "../src/acp/driver.js";
+import { AcpDriver } from "../src/acp/driver.ts";
 
 if (process.env.AGY_ACP_LIVE !== "1") {
 	console.error("refusing to run: set AGY_ACP_LIVE=1 (spends quota)");

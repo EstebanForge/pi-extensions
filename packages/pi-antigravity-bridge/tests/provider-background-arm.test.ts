@@ -8,9 +8,9 @@ import path from "node:path";
 import { test } from "vitest";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple, type DriverDeps } from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
-import type { DriverActivity, DriverTurnRequest, TurnDriver, TurnHandle } from "../src/driver-types.js";
+import { ToolRoundTrips, createStreamSimple, type DriverDeps } from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { DriverActivity, DriverTurnRequest, TurnDriver, TurnHandle } from "../src/driver-types.ts";
 
 const model: Model<Api> = {
 	id: "gemini-test",

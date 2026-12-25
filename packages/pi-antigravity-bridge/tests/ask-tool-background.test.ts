@@ -10,7 +10,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, test, vi } from "vitest";
-import { toolModelsFromRaw } from "../src/ask-tool.js";
+import { toolModelsFromRaw } from "../src/ask-tool.ts";
 
 const sup = vi.hoisted(() => {
 	const releases: Array<ReturnType<typeof vi.fn>> = [];
@@ -24,7 +24,7 @@ const sup = vi.hoisted(() => {
 	};
 });
 
-vi.mock("../src/mcp-registration.js", () => ({
+vi.mock("../src/mcp-registration.ts", () => ({
 	acquireBridgeSuppression: sup.acquireBridgeSuppression,
 }));
 
@@ -70,7 +70,7 @@ const register = async () => {
 	// (CONVERSATIONS_DIR among them) must see the beforeEach scratch env,
 	// not whatever was real at file-load time.
 	vi.resetModules();
-	const { registerAskAntigravityTool } = await import("../src/ask-tool.js");
+	const { registerAskAntigravityTool } = await import("../src/ask-tool.ts");
 	const { pi, state } = makePi();
 	await registerAskAntigravityTool(pi, toolModelsFromRaw(""));
 	const tool = state.tools.find((t) => t.name === "AskAntigravity");

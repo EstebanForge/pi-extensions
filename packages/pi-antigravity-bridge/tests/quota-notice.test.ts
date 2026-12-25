@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "../src/quota-notice.js";
+import { detectQuotaNotice, detectStrictQuotaNotice, quotaErrorMessage } from "../src/quota-notice.ts";
 
 const ISSUE_NOTICE =
 	"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 153h38m14s";

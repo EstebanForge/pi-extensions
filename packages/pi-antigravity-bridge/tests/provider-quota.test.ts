@@ -14,11 +14,11 @@ import { test, beforeEach, vi } from "vitest";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import type { AssistantMessage, Api, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { normalizeContext } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
-import { quotaMemoArm, _resetQuotaMemoForTesting } from "../src/quota-memo.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest, TurnOutcome } from "../src/driver.js";
-import type { DriverActivity, TurnHandle } from "../src/driver-types.js";
+import { ToolRoundTrips, createStreamSimple } from "../src/provider.ts";
+import { quotaMemoArm, _resetQuotaMemoForTesting } from "../src/quota-memo.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverTurnRequest, TurnOutcome } from "../src/driver.ts";
+import type { DriverActivity, TurnHandle } from "../src/driver-types.ts";
 
 beforeEach(_resetQuotaMemoForTesting);
 

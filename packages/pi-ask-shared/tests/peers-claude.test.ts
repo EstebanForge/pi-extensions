@@ -5,7 +5,7 @@ import {
 	consumeClaudeEvent,
 	emptyClaudeEventState,
 	type ClaudeStreamEvent,
-} from "../src/peers/claude.js";
+} from "../src/peers/claude.ts";
 
 // Characterization suite for the Claude peer adapter, ported from
 // pi-ask-claude's inline logic before its extension was refactored onto

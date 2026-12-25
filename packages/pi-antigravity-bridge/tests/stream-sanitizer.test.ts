@@ -3,7 +3,7 @@ import { describe, it } from "vitest";
 import {
 	StreamSanitizer,
 	sanitizeSystemMessage,
-} from "../src/stream-sanitizer.js";
+} from "../src/stream-sanitizer.ts";
 
 describe("StreamSanitizer", () => {
 	it("passes normal streamed text through unchanged", () => {

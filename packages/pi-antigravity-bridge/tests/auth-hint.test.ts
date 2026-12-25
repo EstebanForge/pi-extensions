@@ -6,7 +6,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { startSession } from "./helpers/gate-session.js";
+import { startSession } from "./helpers/gate-session.ts";
 
 const HINT = "No Antigravity credentials found";
 const VERSION_WARN = "is too old for this engine";

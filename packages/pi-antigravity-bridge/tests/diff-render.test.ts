@@ -14,7 +14,7 @@ import {
 	createExecGitOps,
 	parseEditToolInput,
 	type GitOps,
-} from "../src/diff-render.js";
+} from "../src/diff-render.ts";
 
 // --- fake git ---------------------------------------------------------------
 

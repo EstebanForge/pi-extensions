@@ -8,7 +8,7 @@ import {
 	matchesCheckpoint,
 	projectHistory,
 	serializeHistory,
-} from "../src/history-projection.js";
+} from "../src/history-projection.ts";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 

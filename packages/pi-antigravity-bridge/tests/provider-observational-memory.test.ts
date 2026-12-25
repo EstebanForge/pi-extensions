@@ -27,9 +27,9 @@ import {
 	createStreamSimple,
 	isObservationalMemoryContext,
 	_resetObservationalMemoryWarnedForTesting,
-} from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
-import type { DriverActivity, DriverTurnRequest } from "../src/driver.js";
+} from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { DriverActivity, DriverTurnRequest } from "../src/driver.ts";
 
 const model: Model<Api> = {
 	id: "gemini-flash",

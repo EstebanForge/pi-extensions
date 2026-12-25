@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { extensionsDataDir } from "./config.js";
+import { extensionsDataDir } from "./config.ts";
 
 export const PROMPT_APPEND_FILE = "prompt-append.md";
 // A multi-megabyte appendix would blow the outbound frame budget (issue

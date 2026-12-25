@@ -8,7 +8,7 @@ export {
 	frameDialog,
 	type DialogHost,
 	type FrameTheme,
-} from "./frame.js";
+} from "./frame.ts";
 export {
 	canOpenDialog,
 	dialogMenu,
@@ -16,8 +16,8 @@ export {
 	type DialogContext,
 	type DialogRow,
 	type DialogTab,
-} from "./menu.js";
-export { dialogInput, InputView, type DialogInputOptions } from "./input.js";
+} from "./menu.ts";
+export { dialogInput, InputView, type DialogInputOptions } from "./input.ts";
 export {
 	assertChoiceOptions,
 	ChoiceView,
@@ -25,4 +25,4 @@ export {
 	MAX_CHOICE_OPTIONS,
 	type ChoiceDialogOptions,
 	type ChoiceOption,
-} from "./choice.js";
+} from "./choice.ts";

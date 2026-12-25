@@ -8,7 +8,7 @@ import {
 	resolveCodexModel,
 	type CodexEvent,
 	type CodexModelEntry,
-} from "../src/peers/codex.js";
+} from "../src/peers/codex.ts";
 
 // Characterization suite for the Codex peer adapter, ported from
 // pi-ask-codex before its extension refactored onto this module. Pins:

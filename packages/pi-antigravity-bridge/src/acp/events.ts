@@ -14,7 +14,7 @@
 //   - available_commands_update { availableCommands: [...] }
 // Exact turn usage is read from PromptResponse by the connection.
 
-import { StreamSanitizer, sanitizeSystemMessage } from "../stream-sanitizer.js";
+import { StreamSanitizer, sanitizeSystemMessage } from "../stream-sanitizer.ts";
 
 export { StreamSanitizer, sanitizeSystemMessage };
 

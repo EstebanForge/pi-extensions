@@ -19,7 +19,7 @@ import {
 	quotaBar,
 	resetLabel,
 	USAGE_CACHE_TTL_MS,
-} from "../src/usage.js";
+} from "../src/usage.ts";
 
 /** Live-verified payload shape (probe 2026-09-24, agy 1.2.10). */
 const REAL_PAYLOAD = JSON.stringify({

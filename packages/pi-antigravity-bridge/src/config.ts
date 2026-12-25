@@ -13,8 +13,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { normalizeAgyAgentName } from "./agents.js";
-import { writeJsonAtomic } from "./atomic-write.js";
+import { normalizeAgyAgentName } from "./agents.ts";
+import { writeJsonAtomic } from "./atomic-write.ts";
 
 /** pi's agent dir (env override PI_CODING_AGENT_DIR, else ~/.pi/agent); every
  *  bridge-owned path derives from it so isolated or rebranded pi homes keep

@@ -7,6 +7,10 @@ Dialog pattern adapted from
 [pi-subagent-manager](https://github.com/championswimmer/pi-subagent-manager)
 (MIT); tabs and type-to-search follow the Zellij modal they replace.
 
+## Loading
+
+Published as raw TypeScript with explicit `.ts` import specifiers (issue #82): pi loads it through jiti, which needs no config. An external TypeScript project that type-checks this source needs `allowImportingTsExtensions` (otherwise TS5097).
+
 ## What it ships
 
 - `frameDialog` / `dialogHeight` / `DIALOG_OPTIONS` — shared rounded frame:

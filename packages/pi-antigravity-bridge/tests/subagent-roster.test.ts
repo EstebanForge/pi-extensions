@@ -10,8 +10,8 @@ import {
 	formatSubagentRoster,
 	SubagentRoster,
 	type SubagentEntry,
-} from "../src/subagent-roster.js";
-import type { DriverActivity } from "../src/driver-types.js";
+} from "../src/subagent-roster.ts";
+import type { DriverActivity } from "../src/driver-types.ts";
 
 const start = (name: string, args: Record<string, unknown>, stepId?: number): DriverActivity => ({
 	type: "tool_start",

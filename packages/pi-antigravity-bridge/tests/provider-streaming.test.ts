@@ -24,11 +24,11 @@ import {
 	type SimpleStreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, WrapperReplay, consumeActivity, createStreamSimple, sessionKey, type NativeDisplayEvent } from "../src/provider.js";
-import { toAgyEffort } from "../src/models.js";
-import { TurnDiffContext } from "../src/diff-render.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
+import { ToolRoundTrips, WrapperReplay, consumeActivity, createStreamSimple, sessionKey, type NativeDisplayEvent } from "../src/provider.ts";
+import { toAgyEffort } from "../src/models.ts";
+import { TurnDiffContext } from "../src/diff-render.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverTurnRequest } from "../src/driver.ts";
 
 // The provider reads the bridge config through loadConfig(), whose default
 // path follows pi's agent dir (PI_CODING_AGENT_DIR). A user's live bridge

@@ -32,10 +32,10 @@ import {
 	type TranscriptContext,
 	type Usage,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple, SYSTEM_PROMPT_PREAMBLE } from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
-import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+import { ToolRoundTrips, createStreamSimple, SYSTEM_PROMPT_PREAMBLE } from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverTurnRequest } from "../src/driver.ts";
+import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.ts";
 
 const SYS = "You are pi. Follow AGENTS.md.";
 

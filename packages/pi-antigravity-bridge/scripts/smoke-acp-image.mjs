@@ -8,7 +8,7 @@
 // Builds a 64x64 PNG (top half red, bottom half blue) in-process, sends it
 // through driver.run({images}), and asserts the model identifies both halves.
 
-import { AcpDriver } from "../src/acp/driver.js";
+import { AcpDriver } from "../src/acp/driver.ts";
 import zlib from "node:zlib";
 
 if (process.env.AGY_ACP_LIVE !== "1") {

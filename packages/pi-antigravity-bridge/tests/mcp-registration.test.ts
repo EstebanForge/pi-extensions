@@ -27,7 +27,7 @@ import {
 	suppressionMarkerPath,
 	sweepStaleBridgeServers,
 	unregisterBridgeServer,
-} from "../src/mcp-registration.js";
+} from "../src/mcp-registration.ts";
 
 function tmpHome() {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "agy-mcpreg-"));
@@ -268,14 +268,14 @@ test("suppression refcount survives a runtime replacement (/reload)", async () =
 	reg(home, ENTRY);
 
 	// Runtime A acquires, as a live delegation would.
-	const { acquireBridgeSuppression: acquireA } = await import("../src/mcp-registration.js");
+	const { acquireBridgeSuppression: acquireA } = await import("../src/mcp-registration.ts");
 	const releaseA = acquireA({ configPath: file, markerPath: marker, pid: 4242 });
 	assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).mcpServers["pi-bridge-4242"].disabled, true);
 
 	// pi replaces the runtime on /new,/resume,/fork,/reload: fresh module
 	// instances, same process. Runtime B acquires for its own delegation.
 	vi.resetModules();
-	const { acquireBridgeSuppression: acquireB } = await import("../src/mcp-registration.js");
+	const { acquireBridgeSuppression: acquireB } = await import("../src/mcp-registration.ts");
 	const releaseB = acquireB({ configPath: file, markerPath: marker, pid: 4242 });
 
 	// Runtime A's late release (its kill path is async) must not re-enable

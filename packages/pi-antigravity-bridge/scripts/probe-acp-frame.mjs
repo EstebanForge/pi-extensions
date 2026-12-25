@@ -14,7 +14,7 @@
 //                 timeout) - the size ceiling this probe looks for
 // Exit 0 when no size hit the transport class.
 
-import { AcpDriver } from "../src/acp/driver.js";
+import { AcpDriver } from "../src/acp/driver.ts";
 
 if (process.env.AGY_ACP_LIVE !== "1") {
 	console.error("refusing to run: set AGY_ACP_LIVE=1 (spends quota)");

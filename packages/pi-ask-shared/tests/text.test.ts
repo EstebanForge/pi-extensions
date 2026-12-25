@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backgroundFlagText, buildTimeBudgetNotice, summarizePrompt } from "../src/text.js";
+import { backgroundFlagText, buildTimeBudgetNotice, summarizePrompt } from "../src/text.ts";
 
 describe("summarizePrompt", () => {
 	it("flattens whitespace and passes short prompts through", () => {

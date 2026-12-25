@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { detectExecutorNotice, executorErrorMessage } from "../src/executor-notice.js";
+import { detectExecutorNotice, executorErrorMessage } from "../src/executor-notice.ts";
 
 const ISSUE_404 = "⚠ NOT_FOUND (code 404): Requested entity was not found.";
 const ISSUE_503 = `⚠ agent executor error: generating and executing: request failed: Post "https://dailycloudcode-pa.googleapis.com/v1internal:generateContent": Service Unavailable`;

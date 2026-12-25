@@ -16,9 +16,9 @@ import {
 	probeGeminiDirFlag,
 	resetAgyVersionCache,
 	resetGeminiDirProbeCache,
-} from "../src/agy-version.js";
-import { spawnAgyRaw } from "../src/models.js";
-import { runWebAgent } from "../src/web-tools.js";
+} from "../src/agy-version.ts";
+import { spawnAgyRaw } from "../src/models.ts";
+import { runWebAgent } from "../src/web-tools.ts";
 
 const FIXTURE = fileURLToPath(new URL("./helpers/fake-agy-tty.mjs", import.meta.url));
 chmodSync(FIXTURE, 0o755);

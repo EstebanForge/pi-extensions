@@ -39,5 +39,6 @@ Root owns the toolchain: one `tsconfig.json`, one `vitest.config.ts`, one devDep
 - Library packages (shared code with no Pi entrypoint) carry no `pi.extensions` field; `main`/`exports` point at source, and the npm scope is the only ownership prefix (inner name describes the concern, never the owner).
 - Every library package states in its README that it is a plain library with no Pi entrypoint, so readers do not mistake it for an installable extension.
 - New shared helpers across two or more packages go in a `packages/shared`-style library, not copy-paste.
+- Internal relative imports in `pi-antigravity-bridge`, `pi-tui-dialogs` and `pi-ask-shared` use explicit `.ts` specifiers, never `.js` (issue #82): packages ship raw TypeScript and pi loads them through jiti, where every relative `.js` specifier probes ~114 `fs.statSync` paths (ENOENT) before falling back to `.ts`. Root `tsconfig.json` enables `allowImportingTsExtensions`; `tests/no-js-specifiers.test.ts` in the bridge guards the three packages. The remaining packages keep `.js` until converted (follow-up). Package subpaths (for example `@modelcontextprotocol/sdk/server/index.js`) and runtime file names stay as they are.
 - This repo is the single source of truth. The pre-migration per-extension repos are deleted; all history lives here.
 - Conventional Commits; body explains why, not what.

@@ -3,8 +3,8 @@
 
 import { describe, test } from "vitest";
 import assert from "node:assert/strict";
-import { JsonRpcResponseError, JsonRpcSession } from "../src/acp/jsonrpc.js";
-import { MAX_FRAME_BYTES } from "../src/frame-guard.js";
+import { JsonRpcResponseError, JsonRpcSession } from "../src/acp/jsonrpc.ts";
+import { MAX_FRAME_BYTES } from "../src/frame-guard.ts";
 
 function makeSession(handlers: Partial<ConstructorParameters<typeof JsonRpcSession>[0]> = {}) {
 	const sent: unknown[] = [];

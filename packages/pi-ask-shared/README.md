@@ -17,6 +17,8 @@ Shared runtime for the `@estebanforge` ask extensions (`pi-ask-claude`, `pi-ask-
 
 ## Design constraints
 
+- Published as raw TypeScript with explicit `.ts` import specifiers (issue #82): pi loads it through jiti, which needs no config. An external TypeScript project that type-checks this source needs `allowImportingTsExtensions` (otherwise TS5097).
+
 - Each tool owns its own registry instance. Pi loads packages with separate module roots, so nothing here may rely on cross-package shared state.
 - The registry is process state only. Process handles stay with the owning tool; it passes a `kill` callback to the stop handler.
 - Running runs are never swept by TTL: the tool's own timeout owns the running lifecycle.

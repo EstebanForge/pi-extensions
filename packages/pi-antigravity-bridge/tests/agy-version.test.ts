@@ -25,7 +25,7 @@ import {
 	resetAgyVersionCache,
 	resetGeminiDirProbeCache,
 	agyUpdateMessage,
-} from "../src/agy-version.js";
+} from "../src/agy-version.ts";
 
 /** A fake binary printing `output` to stdout and exiting 0. */
 function makeFakeBinary(output: string): string {

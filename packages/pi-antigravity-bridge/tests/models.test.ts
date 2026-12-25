@@ -20,7 +20,7 @@ import {
 	spawnAgyModelsRaw,
 	toAgyEffort,
 	toPiModel,
-} from "../src/models.js";
+} from "../src/models.ts";
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 

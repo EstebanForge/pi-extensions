@@ -28,13 +28,13 @@ import {
 	ToolRoundTrips,
 	createStreamSimple,
 	DIGEST_PREAMBLE,
-} from "../src/provider.js";
-import { SessionStore } from "../src/sessions.js";
+} from "../src/provider.ts";
+import { SessionStore } from "../src/sessions.ts";
 import type {
 	StreamDriver,
 	DriverActivity,
 	DriverTurnRequest,
-} from "../src/driver.js";
+} from "../src/driver.ts";
 
 const model: Model<Api> = {
 	id: "gemini-flash",

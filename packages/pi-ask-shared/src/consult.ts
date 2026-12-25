@@ -27,8 +27,8 @@ import {
 	type Mode,
 	type ResolvedModel,
 	type SandboxMode,
-} from "./index.js";
-import { MAX_TIMEOUT_MS, RunSpawnError, runProcess, type RunProcessOutcome } from "./run.js";
+} from "./index.ts";
+import { MAX_TIMEOUT_MS, RunSpawnError, runProcess, type RunProcessOutcome } from "./run.ts";
 
 export type ConsultPeer = "claude" | "codex" | "agy";
 

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { BackgroundRun } from "../src/registry.js";
-import { BackgroundRunRegistry } from "../src/registry.js";
-import { createStopHandler } from "../src/stop.js";
+import type { BackgroundRun } from "../src/registry.ts";
+import { BackgroundRunRegistry } from "../src/registry.ts";
+import { createStopHandler } from "../src/stop.ts";
 
 const makeFixture = (guard?: (run: BackgroundRun) => string | null) => {
 	let counter = 0;

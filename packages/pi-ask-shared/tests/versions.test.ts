@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareVersionsDesc } from "../src/versions.js";
+import { compareVersionsDesc } from "../src/versions.ts";
 
 // Characterization suite: compareVersionsDesc is copied verbatim from
 // pi-ask-codex and pi-ask-antigravity. Locks the descending numeric ordering

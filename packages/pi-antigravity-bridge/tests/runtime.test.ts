@@ -5,8 +5,8 @@ import path from "node:path";
 import type { Api, Model, TranscriptContext } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { afterEach, test, vi } from "vitest";
-import { approvalHookScriptPath, __resetRealmForTests, bridgeRealm, type BridgeStreamSimple } from "../src/runtime.js";
-import { bridgeMcpConfigDir, startMcpServer, TOKEN_HEADER, type McpBridgeDeps } from "../src/mcp-server.js";
+import { approvalHookScriptPath, __resetRealmForTests, bridgeRealm, type BridgeStreamSimple } from "../src/runtime.ts";
+import { bridgeMcpConfigDir, startMcpServer, TOKEN_HEADER, type McpBridgeDeps } from "../src/mcp-server.ts";
 
 const tmpDirs: string[] = [];
 const prevEnv: Record<string, string | undefined> = {};
@@ -282,7 +282,7 @@ test("bridgeRealm survives module reload with live member, prefers newest duplic
 
 	// Simulate /reload re-importing runtime.ts with a fresh Realm class.
 	vi.resetModules();
-	const reloaded = await import("../src/runtime.js");
+	const reloaded = await import("../src/runtime.ts");
 	const realm2 = reloaded.bridgeRealm();
 	assert.equal(realm2, realm1);
 

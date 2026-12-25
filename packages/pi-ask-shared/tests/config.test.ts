@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { configPaths, loadLayeredRaw, saveLayeredConfig, tryReadJson } from "../src/config.js";
+import { configPaths, loadLayeredRaw, saveLayeredConfig, tryReadJson } from "../src/config.ts";
 
 // Characterization suite for the layered config behavior the ask-* extensions
 // ship today. Locks precedence, save routing, and file hygiene so the

@@ -26,10 +26,10 @@ import {
 	type SimpleStreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { logsDir } from "./config.js";
-import { unregisterBridgeServer } from "./mcp-registration.js";
-import { startMcpServer, type McpBridgeDeps, type McpServerHandle, type McpStartResult } from "./mcp-server.js";
-import { SessionStore, type AgySession } from "./sessions.js";
+import { logsDir } from "./config.ts";
+import { unregisterBridgeServer } from "./mcp-registration.ts";
+import { startMcpServer, type McpBridgeDeps, type McpServerHandle, type McpStartResult } from "./mcp-server.ts";
+import { SessionStore, type AgySession } from "./sessions.ts";
 
 const REALM_KEY = Symbol.for("pi-antigravity-bridge.runtime");
 const REALM_BRAND = Symbol.for("pi-antigravity-bridge.realm.brand");

@@ -10,9 +10,9 @@
 // contract (docs/ACP-ADOPTION-PLAN.md §6).
 
 import { execFileSync } from "node:child_process";
-import { AcpDriver } from "../src/acp/driver.js";
-import { StreamDriver } from "../src/driver.js";
-import { startMcpServer, TOKEN_HEADER } from "../src/mcp-server.js";
+import { AcpDriver } from "../src/acp/driver.ts";
+import { StreamDriver } from "../src/driver.ts";
+import { startMcpServer, TOKEN_HEADER } from "../src/mcp-server.ts";
 
 if (process.env.AGY_ACP_LIVE !== "1") {
 	console.error("refusing to run: set AGY_ACP_LIVE=1 (spends quota)");

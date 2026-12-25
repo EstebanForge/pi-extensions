@@ -6,7 +6,7 @@
 // Verifies end-to-end: spawn -> initialize -> session/new -> set_config_option
 // (model) -> prompt streaming through events.ts -> result. No tools, no writes.
 
-import { AcpDriver } from "../src/acp/driver.js";
+import { AcpDriver } from "../src/acp/driver.ts";
 
 const scenario = process.argv[2] || "happy";
 

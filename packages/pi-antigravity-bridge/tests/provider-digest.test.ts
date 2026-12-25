@@ -15,7 +15,7 @@ import {
 	compactionFingerprint,
 	digestMaxCharsForEngine,
 	findLastCompactionIdx,
-} from "../src/provider.js";
+} from "../src/provider.ts";
 
 // pi wraps compaction summaries with this boilerplate (core/messages.js).
 const COMP_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";

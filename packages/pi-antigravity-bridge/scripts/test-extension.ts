@@ -6,7 +6,7 @@
 //
 // Usage: npx tsx scripts/test-extension.ts
 
-import { FALLBACK_MODELS, toPiModel } from "../src/models.js";
+import { FALLBACK_MODELS, toPiModel } from "../src/models.ts";
 
 // Minimal mock of the ExtensionAPI surface the extension touches.
 function withMockApi<T>(fn: (api: MockApi) => Promise<T>): { result: Promise<T>; getRegistered: () => unknown; getCommand: () => unknown; getTools: () => Array<{ name: string; def: Record<string, unknown> }> } {
@@ -37,7 +37,7 @@ interface MockApi {
 
 // Import the extension default export. tsx resolves the relative path; the
 // extension's `@earendil-works/*` imports resolve from node_modules.
-const extModule = await import("../extensions/index.js");
+const extModule = await import("../extensions/index.ts");
 const ext = extModule.default;
 
 const { result, getRegistered, getCommand, getTools } = withMockApi((api) => ext(api as never));

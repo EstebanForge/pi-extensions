@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { sessionKey } from "../src/provider.js";
-import { handoffToast } from "../src/handoff-toast.js";
+import { sessionKey } from "../src/provider.ts";
+import { handoffToast } from "../src/handoff-toast.ts";
 
 // The toast fires when the user lands on an antigravity bridge model with no
 // bound agy conversation and the digest enabled: the next turn opens a fresh

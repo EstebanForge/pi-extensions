@@ -1,7 +1,7 @@
 // Unit tests for the Gate B usage estimator (pure math, no server).
 
 import { describe, expect, test } from "vitest";
-import { estimateTokens, synthesizeUsage } from "../src/acp/usage-estimate.js";
+import { estimateTokens, synthesizeUsage } from "../src/acp/usage-estimate.ts";
 
 describe("estimateTokens", () => {
 	test("counts word runs and single punctuation, skips whitespace", () => {

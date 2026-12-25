@@ -15,9 +15,9 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { writeJsonAtomic } from "./atomic-write.js";
-import { bridgeDir } from "./config.js";
-import { spawnAgyRaw } from "./models.js";
+import { writeJsonAtomic } from "./atomic-write.ts";
+import { bridgeDir } from "./config.ts";
+import { spawnAgyRaw } from "./models.ts";
 
 export const USAGE_TIMEOUT_MS = 30_000;
 export const USAGE_CACHE_TTL_MS = 60_000;

@@ -15,8 +15,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
-import { withLoopbackNoProxy } from "./proxy-env.js";
+import { agySpawnDetached, killAgyTree } from "./agy-spawn.ts";
+import { withLoopbackNoProxy } from "./proxy-env.ts";
 
 /** Floor for the stream-json CLI. Matches the protocol grammar our driver
  *  and the event mapping rely on; older agy predates verified fields. */

@@ -14,11 +14,11 @@ import * as path from "node:path";
 import { test, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { buildFinalPrompt, resolveAgyModel } from "@estebanforge/pi-ask-shared";
-import { reviewerAgentMd, stageReviewerAgent, toolModelsFromRaw } from "../src/ask-tool.js";
-import { parseAgentFrontmatter } from "./helpers/frontmatter.js";
-import { toAgyEffort } from "../src/models.js";
+import { reviewerAgentMd, stageReviewerAgent, toolModelsFromRaw } from "../src/ask-tool.ts";
+import { parseAgentFrontmatter } from "./helpers/frontmatter.ts";
+import { toAgyEffort } from "../src/models.ts";
 
-vi.mock("../src/mcp-registration.js", () => ({
+vi.mock("../src/mcp-registration.ts", () => ({
 	acquireBridgeSuppression: () => () => {},
 }));
 
@@ -312,7 +312,7 @@ async function registerTool(): Promise<RegisteredTool> {
 		on: () => {},
 		sendMessage: () => {},
 	} as unknown as ExtensionAPI;
-	const { registerAskAntigravityTool } = await import("../src/ask-tool.js");
+	const { registerAskAntigravityTool } = await import("../src/ask-tool.ts");
 	await registerAskAntigravityTool(fakePi, []);
 	assert.equal(tools.length, 1);
 	return tools[0];

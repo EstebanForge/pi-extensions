@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { redactText } from "../src/redact.js";
+import { redactText } from "../src/redact.ts";
 
 test("redactText: API keys embedded in prose", () => {
 	assert.equal(redactText("boom AIzaSyA-1234567890abcdefghijklmnopqrstu done"), "boom <redacted> done");

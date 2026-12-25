@@ -16,7 +16,7 @@ import {
 	resolveAgyModel,
 	snapshotConversations,
 	type ModelEntry,
-} from "../src/peers/antigravity.js";
+} from "../src/peers/antigravity.ts";
 
 // Characterization suite for the Antigravity (agy) peer adapter, ported from
 // pi-ask-antigravity before its extension refactored onto this module. Pins:

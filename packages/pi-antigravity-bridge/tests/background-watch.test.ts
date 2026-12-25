@@ -2,14 +2,14 @@
 // reads it, so every timing assertion is deterministic.
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import type { AgyTask } from "../src/tasks.js";
+import type { AgyTask } from "../src/tasks.ts";
 import {
 	armBackgroundWatch,
 	buildTaskWakeContent,
 	looksBackgroundNativeCall,
 	rearmPlansFromEntries,
 	type BackgroundWatchOptions,
-} from "../src/background-watch.js";
+} from "../src/background-watch.ts";
 
 interface VirtualClock {
 	now(): number;

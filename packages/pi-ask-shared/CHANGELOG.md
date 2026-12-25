@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Internal relative imports use explicit `.ts` specifiers instead of `.js` (issue #82), avoiding jiti's statSync probe storm when the raw TypeScript package is loaded by pi.
+
 ## [0.1.8] - 2026-12-22
 
 ### Fixed

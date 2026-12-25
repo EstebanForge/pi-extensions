@@ -11,9 +11,9 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Message } from "@earendil-works/pi-ai";
-import { historyCheckpoint, projectHistory, serializeHistory } from "../src/history-projection.js";
-import { STAGE_STORE_DIR } from "../src/prompt-images.js";
-import { AcpHistorySync } from "../src/acp/history-sync.js";
+import { historyCheckpoint, projectHistory, serializeHistory } from "../src/history-projection.ts";
+import { STAGE_STORE_DIR } from "../src/prompt-images.ts";
+import { AcpHistorySync } from "../src/acp/history-sync.ts";
 import {
 	buildPromptBlocks,
 	measurePromptFrame,
@@ -21,7 +21,7 @@ import {
 	packPromptFrame,
 	toFrameImages,
 	type FrameImage,
-} from "../src/acp/frame-pack.js";
+} from "../src/acp/frame-pack.ts";
 
 const roots: string[] = [];
 const originalTmpdir = process.env.TMPDIR;

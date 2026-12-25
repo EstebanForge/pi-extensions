@@ -7,8 +7,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import factory from "../extensions/index.js";
-import type { NativeDisplayEvent } from "../src/provider.js";
+import factory from "../extensions/index.ts";
+import type { NativeDisplayEvent } from "../src/provider.ts";
 
 type Renderer = (entry: { data: NativeDisplayEvent }, opts: { expanded: boolean; keyHint: (key: string, desc: string) => string }, theme: unknown) => { render(width: number): readonly string[] };
 

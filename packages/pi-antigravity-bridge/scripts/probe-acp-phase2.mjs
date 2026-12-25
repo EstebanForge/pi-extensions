@@ -13,8 +13,8 @@
 
 import fs from "node:fs";
 import zlib from "node:zlib";
-import { AcpConnection } from "../src/acp/connection.js";
-import { startMcpServer, TOKEN_HEADER } from "../src/mcp-server.js";
+import { AcpConnection } from "../src/acp/connection.ts";
+import { startMcpServer, TOKEN_HEADER } from "../src/mcp-server.ts";
 
 if (process.env.AGY_ACP_LIVE !== "1") {
 	console.error("refusing to run: set AGY_ACP_LIVE=1 (spends quota)");

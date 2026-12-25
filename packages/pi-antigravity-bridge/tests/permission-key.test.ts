@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { permissionMemoryKey } from "../src/acp/connection.js";
+import { permissionMemoryKey } from "../src/acp/connection.ts";
 
 test("permissionMemoryKey: identical requests match regardless of key order", () => {
 	const a = permissionMemoryKey({ kind: "edit", title: "Run?", rawInput: { path: "/a", mode: "x" } });

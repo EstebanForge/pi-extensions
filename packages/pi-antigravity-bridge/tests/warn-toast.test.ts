@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { warnToastText } from "../src/warn-toast.js";
+import { warnToastText } from "../src/warn-toast.ts";
 
 // The warn-to-toast wrapper must classify BOTH drivers' event names: the ACP
 // driver logs bare "stall"/"timeout" (src/acp/driver.ts) while the stream-json

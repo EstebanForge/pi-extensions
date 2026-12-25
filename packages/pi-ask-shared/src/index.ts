@@ -1,4 +1,4 @@
-export { BackgroundRunRegistry, type BackgroundRun, type RegistryOptions } from "./registry.js";
+export { BackgroundRunRegistry, type BackgroundRun, type RegistryOptions } from "./registry.ts";
 export {
 	configPaths,
 	loadLayeredRaw,
@@ -7,11 +7,11 @@ export {
 	type ConfigPaths,
 	type LayeredRaw,
 	type SaveResult,
-} from "./config.js";
-export { compareVersionsDesc } from "./versions.js";
-export * from "./peers/antigravity.js";
-export * from "./peers/claude.js";
-export * from "./peers/codex.js";
+} from "./config.ts";
+export { compareVersionsDesc } from "./versions.ts";
+export * from "./peers/antigravity.ts";
+export * from "./peers/claude.ts";
+export * from "./peers/codex.ts";
 export {
 	runProcess,
 	RunSpawnError,
@@ -26,10 +26,10 @@ export {
 	type RunProcessOutcome,
 	type SpawnTarget,
 	type KillTreeProc,
-} from "./run.js";
-export { UNTRUSTED_BANNER, buildWakeContent, createWakeSender, type WakeInfo, type WakeSenderOptions, type WakeTarget } from "./wake.js";
-export { createStopHandler, type StopHandlerOptions } from "./stop.js";
-export { backgroundFlagText, buildTimeBudgetNotice, summarizePrompt } from "./text.js";
+} from "./run.ts";
+export { UNTRUSTED_BANNER, buildWakeContent, createWakeSender, type WakeInfo, type WakeSenderOptions, type WakeTarget } from "./wake.ts";
+export { createStopHandler, type StopHandlerOptions } from "./stop.ts";
+export { backgroundFlagText, buildTimeBudgetNotice, summarizePrompt } from "./text.ts";
 export {
 	ConsultError,
 	runConsult,
@@ -38,4 +38,4 @@ export {
 	type ConsultOptions,
 	type ConsultPeer,
 	type ConsultResult,
-} from "./consult.js";
+} from "./consult.ts";

@@ -15,7 +15,7 @@ import {
 	scanAgyTasks,
 	tailAgyTaskLog,
 	type AgyTask,
-} from "../src/tasks.js";
+} from "../src/tasks.ts";
 
 function tmpConversation(tasks: Array<{ id: number; bytes?: number; mtimeMs?: number }>): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tasks-"));

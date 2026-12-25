@@ -21,7 +21,7 @@ import {
 	isAuthErrorMessage,
 	resolveAntigravityUserConfigDir,
 	antigravityAuthMetadataPaths,
-} from "../src/auth-state.js";
+} from "../src/auth-state.ts";
 
 function errorOf(errorMessage: string): AssistantMessage {
 	return { stopReason: "error", errorMessage } as AssistantMessage;

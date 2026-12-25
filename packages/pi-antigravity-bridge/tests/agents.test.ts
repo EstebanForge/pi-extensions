@@ -14,8 +14,8 @@ import {
 	listAgyAgents,
 	normalizeAgyAgentName,
 	parseAgyAgentsRaw,
-} from "../src/agents.js";
-import { loadConfig, saveConfig } from "../src/config.js";
+} from "../src/agents.ts";
+import { loadConfig, saveConfig } from "../src/config.ts";
 
 /** A fake binary printing `output` to stdout and exiting 0. %b so \n escapes
  *  in the shell-quoted argument become real newlines. */

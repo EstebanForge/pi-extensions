@@ -21,9 +21,9 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import { agySpawnDetached, killAgyTree } from "./agy-spawn.js";
-import { withLoopbackNoProxy } from "./proxy-env.js";
-import { redactText } from "./redact.js";
+import { agySpawnDetached, killAgyTree } from "./agy-spawn.ts";
+import { withLoopbackNoProxy } from "./proxy-env.ts";
+import { redactText } from "./redact.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export const WEB_AGENT_PREFIX = "pi-bridge-web-";

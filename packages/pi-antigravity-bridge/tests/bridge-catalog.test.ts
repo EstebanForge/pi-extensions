@@ -10,7 +10,7 @@ import {
 	parseBridgeCallRequest,
 	partitionBridgeTools,
 	serializeToolSchema,
-} from "../src/bridge-catalog.js";
+} from "../src/bridge-catalog.ts";
 
 const all = [
 	{ name: "web_search", sourceInfo: { source: "pi-web-search" } },

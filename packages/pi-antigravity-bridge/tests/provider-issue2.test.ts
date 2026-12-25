@@ -11,10 +11,10 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { normalizeContext, type Api, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
-import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest, TurnOutcome } from "../src/driver.js";
+import { ToolRoundTrips, createStreamSimple } from "../src/provider.ts";
+import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverTurnRequest, TurnOutcome } from "../src/driver.ts";
 
 const model: Model<Api> = {
 	id: "gemini-flash",

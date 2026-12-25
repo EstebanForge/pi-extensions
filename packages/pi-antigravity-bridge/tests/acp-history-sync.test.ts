@@ -11,9 +11,9 @@
 import assert from "node:assert/strict";
 import { describe, expect, it } from "vitest";
 import type { Message } from "@earendil-works/pi-ai";
-import { historyCheckpoint, projectHistory, semanticMessageHash, serializeHistory } from "../src/history-projection.js";
-import type { AgySession } from "../src/sessions.js";
-import { AcpHistorySync } from "../src/acp/history-sync.js";
+import { historyCheckpoint, projectHistory, semanticMessageHash, serializeHistory } from "../src/history-projection.ts";
+import type { AgySession } from "../src/sessions.ts";
+import { AcpHistorySync } from "../src/acp/history-sync.ts";
 
 const user = (text: string, ts = 1000): Message => ({ role: "user", content: text, timestamp: ts });
 const assistant = (text: string, ts = 2000, stopReason = "stop"): Message => ({

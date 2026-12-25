@@ -18,11 +18,11 @@ import * as path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-vi.mock("../src/mcp-registration.js", () => ({
+vi.mock("../src/mcp-registration.ts", () => ({
 	acquireBridgeSuppression: () => () => {},
 }));
 
-import { registerAskAntigravityTool } from "../src/ask-tool.js";
+import { registerAskAntigravityTool } from "../src/ask-tool.ts";
 
 type ToolResult = { content: Array<{ type: string; text: string }> };
 

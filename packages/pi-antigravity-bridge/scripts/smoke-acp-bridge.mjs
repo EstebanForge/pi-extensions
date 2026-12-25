@@ -11,8 +11,8 @@
 // proven live on the stream-json engine. What this isolates is the agy-side HTTP
 // MCP client, which no fake server can stand in for.
 
-import { AcpDriver } from "../src/acp/driver.js";
-import { startMcpServer, TOKEN_HEADER } from "../src/mcp-server.js";
+import { AcpDriver } from "../src/acp/driver.ts";
+import { startMcpServer, TOKEN_HEADER } from "../src/mcp-server.ts";
 
 const ECHO_TOKEN = "BRIDGE-E2E-777";
 

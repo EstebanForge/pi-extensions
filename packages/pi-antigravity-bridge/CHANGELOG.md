@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Internal relative imports use explicit `.ts` specifiers instead of `.js` (issue #82, thanks @ThatAmuzak). Published packages ship raw TypeScript, and under pi's jiti loader every relative `.js` specifier triggered ~114 `fs.statSync` probes (ENOENT) before falling back to `.ts`; measured in the workspace with the converted libraries loaded, the bridge entry drops from 28,087 to 363 `statSync` calls. The two library packages publish first so installed copies carry the same specifiers. Root `tsconfig.json` enables `allowImportingTsExtensions`, and a guard test fails on any relative `.js` or extensionless specifier in the bridge, `pi-tui-dialogs` and `pi-ask-shared` source, test and script files. [tests/no-js-specifiers.test.ts](tests/no-js-specifiers.test.ts).
 - Dedicated approval gate with `approvals.mode: "allow"` no longer toasts `Antigravity warning: approval-dedicated-allow` on every session start: the event now logs at info level (`AGY_DEBUG=1`), and `/agy doctor` shows the active `approvals.mode` value with a NOT-gated note when it is `allow` (issue #80, thanks @Chaldron; [extensions/index.ts](extensions/index.ts), [tests/gate-startup.test.ts](tests/gate-startup.test.ts)).
 
 ## [1.24.1] - 2026-12-23

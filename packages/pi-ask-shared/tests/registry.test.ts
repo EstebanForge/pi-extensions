@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BackgroundRunRegistry } from "../src/registry.js";
+import { BackgroundRunRegistry } from "../src/registry.ts";
 
 // Fresh id counter per registry so tests never depend on execution order.
 const makeIds = () => {

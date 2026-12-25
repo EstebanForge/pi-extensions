@@ -31,15 +31,15 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { DIALOG_OPTIONS, DialogMenu, dialogBlocked, type DialogRow } from "@estebanforge/pi-tui-dialogs";
-import { warnToastText } from "../src/warn-toast.js";
+import { warnToastText } from "../src/warn-toast.ts";
 import {
 	entriesFromRaw,
 	FALLBACK_MODELS,
 	loadModelCatalogRaw,
 	toPiModel,
 	type AgyModelEntry,
-} from "../src/models.js";
-import { canForkSession, planForkRecord, type SessionStore } from "../src/sessions.js";
+} from "../src/models.ts";
+import { canForkSession, planForkRecord, type SessionStore } from "../src/sessions.ts";
 import {
 	APPROVAL_PARK_MS,
 	POLL_TOOL_NAME,
@@ -53,20 +53,20 @@ import {
 	rotateSessionOnCompaction,
 	sessionKey,
 	type NativeDisplayEvent,
-} from "../src/provider.js";
-import { SessionReplayImporter } from "../src/session-import.js";
-import { answerElicitationForm, type ElicitationUi } from "../src/elicitation-ui.js";
-import { handoffToast } from "../src/handoff-toast.js";
-import { hasAntigravityAuthMetadata } from "../src/auth-state.js";
-import { collectNativeFileOps } from "../src/native-fileops.js";
+} from "../src/provider.ts";
+import { SessionReplayImporter } from "../src/session-import.ts";
+import { answerElicitationForm, type ElicitationUi } from "../src/elicitation-ui.ts";
+import { handoffToast } from "../src/handoff-toast.ts";
+import { hasAntigravityAuthMetadata } from "../src/auth-state.ts";
+import { collectNativeFileOps } from "../src/native-fileops.ts";
 import {
 	FAIL_REASON_AGENT_END,
 	isRoutinePreemptError,
 	preemptParkedTurnForCompaction,
 	preemptParkedTurnOnAgentEnd,
-} from "../src/compaction-preempt.js";
-import { PollRunFolder, type PollRunData } from "../src/poll-fold.js";
-import { formatToolDuration, parseShellOutput, SHELL_PREVIEW_LINES, tailShellOutput } from "../src/shell-display.js";
+} from "../src/compaction-preempt.ts";
+import { PollRunFolder, type PollRunData } from "../src/poll-fold.ts";
+import { formatToolDuration, parseShellOutput, SHELL_PREVIEW_LINES, tailShellOutput } from "../src/shell-display.ts";
 import {
 	DEDICATED_GATE_TOOLS,
 	DEDICATED_ONLY_GATE_KINDS,
@@ -80,49 +80,49 @@ import {
 	type GateAllKind,
 	type GatePolicy,
 	type GateToolKind,
-} from "../src/approval-gate.js";
-import { detectPermissionGateExtensions, resolveGateMode } from "../src/approval-detect.js";
-import { hookScriptSource, removeGateHooks, stageGateHooks, sweepWorkspaceGateGroups } from "../src/approval-hook.js";
-import { StreamDriver } from "../src/driver.js";
-import { AcpDriver } from "../src/acp/driver.js";
-import { removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes, writeOwnBridgeEntry } from "../src/acp/home.js";
-import { cleanupManagedAcpInstall } from "../src/acp/setup.js";
-import { agyAuthenticationMessage } from "../src/agy-install.js";
-import { createAgySetupOffer } from "../src/agy-setup.js";
-import { ensureQueuedMessagesDefaults } from "../src/queued-messages.js";
-import type { TurnDriver, TurnOutcome } from "../src/driver-types.js";
-import { configPath, configWarningsMessage, loadConfig, logsDir, MAX_TURN_CAP_MIN, migrateStaleDigestDefault, parseCapMinutes, removeLegacyAcpBin, saveConfig, type AcpConfig, type AgyMode, type BridgeTools, type Engine, type GateConfig, type GateTools, type ThinkingTier } from "../src/config.js";
-import { agyMissingMessage, ENGINE_SETTINGS_ROW_ID, engineSettingsRow, isAgyInstalled, savedEngineMessage, shouldOfferEnginePicker, showEnginePicker } from "../src/engine-picker.js";
-import { agyVersionVerdict, agyUpdateMessage, checkAgyCliVersion, describeAgyVersionCheck, MIN_AGY_ACP_VERSION, MIN_AGY_VERSION, MIN_GEMINI_DIR_VERSION, probeGeminiDirFlag, resolveStreamHomeMode } from "../src/agy-version.js";
-import { isValidAgyAgentName, listAgyAgents } from "../src/agents.js";
-import { formatSubagentRoster, SubagentRoster } from "../src/subagent-roster.js";
+} from "../src/approval-gate.ts";
+import { detectPermissionGateExtensions, resolveGateMode } from "../src/approval-detect.ts";
+import { hookScriptSource, removeGateHooks, stageGateHooks, sweepWorkspaceGateGroups } from "../src/approval-hook.ts";
+import { StreamDriver } from "../src/driver.ts";
+import { AcpDriver } from "../src/acp/driver.ts";
+import { removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes, writeOwnBridgeEntry } from "../src/acp/home.ts";
+import { cleanupManagedAcpInstall } from "../src/acp/setup.ts";
+import { agyAuthenticationMessage } from "../src/agy-install.ts";
+import { createAgySetupOffer } from "../src/agy-setup.ts";
+import { ensureQueuedMessagesDefaults } from "../src/queued-messages.ts";
+import type { TurnDriver, TurnOutcome } from "../src/driver-types.ts";
+import { configPath, configWarningsMessage, loadConfig, logsDir, MAX_TURN_CAP_MIN, migrateStaleDigestDefault, parseCapMinutes, removeLegacyAcpBin, saveConfig, type AcpConfig, type AgyMode, type BridgeTools, type Engine, type GateConfig, type GateTools, type ThinkingTier } from "../src/config.ts";
+import { agyMissingMessage, ENGINE_SETTINGS_ROW_ID, engineSettingsRow, isAgyInstalled, savedEngineMessage, shouldOfferEnginePicker, showEnginePicker } from "../src/engine-picker.ts";
+import { agyVersionVerdict, agyUpdateMessage, checkAgyCliVersion, describeAgyVersionCheck, MIN_AGY_ACP_VERSION, MIN_AGY_VERSION, MIN_GEMINI_DIR_VERSION, probeGeminiDirFlag, resolveStreamHomeMode } from "../src/agy-version.ts";
+import { isValidAgyAgentName, listAgyAgents } from "../src/agents.ts";
+import { formatSubagentRoster, SubagentRoster } from "../src/subagent-roster.ts";
 import { spawn } from "node:child_process";
-import { fetchAgyQuota, formatAgyQuotaReport } from "../src/usage.js";
-import { fetchAgyAccount, formatAgyAccountLine, probeLoginStatus } from "../src/account.js";
-import { artifactOpenCommand, listAgyArtifacts } from "../src/artifacts.js";
-import { showArtifactsBrowser } from "../src/artifacts-ui.js";
-import { listAgyTasks, tailAgyTaskLog } from "../src/tasks.js";
-import { showTasksBrowser } from "../src/tasks-ui.js";
-import { agyConversationDir } from "../src/agy-paths.js";
-import { armBackgroundWatch, rearmPlansFromEntries, type BackgroundWatchEntry, type BackgroundWatchHandle } from "../src/background-watch.js";
-import { redactText } from "../src/redact.js";
-import { leanAgentBody, LEAN_AGENT_NAME } from "../src/lean-agent.js";
-import { createDailyLogger, type DailyLogger } from "../src/daily-log.js";
-import { registerAskAntigravityTool, toolModelsFromRaw } from "../src/ask-tool.js";
-import { registerWebTools } from "../src/web-tools.js";
-import { bridgeMcpConfigDir, sweepStaleBridgeDirs, TOKEN_HEADER } from "../src/mcp-server.js";
+import { fetchAgyQuota, formatAgyQuotaReport } from "../src/usage.ts";
+import { fetchAgyAccount, formatAgyAccountLine, probeLoginStatus } from "../src/account.ts";
+import { artifactOpenCommand, listAgyArtifacts } from "../src/artifacts.ts";
+import { showArtifactsBrowser } from "../src/artifacts-ui.ts";
+import { listAgyTasks, tailAgyTaskLog } from "../src/tasks.ts";
+import { showTasksBrowser } from "../src/tasks-ui.ts";
+import { agyConversationDir } from "../src/agy-paths.ts";
+import { armBackgroundWatch, rearmPlansFromEntries, type BackgroundWatchEntry, type BackgroundWatchHandle } from "../src/background-watch.ts";
+import { redactText } from "../src/redact.ts";
+import { leanAgentBody, LEAN_AGENT_NAME } from "../src/lean-agent.ts";
+import { createDailyLogger, type DailyLogger } from "../src/daily-log.ts";
+import { registerAskAntigravityTool, toolModelsFromRaw } from "../src/ask-tool.ts";
+import { registerWebTools } from "../src/web-tools.ts";
+import { bridgeMcpConfigDir, sweepStaleBridgeDirs, TOKEN_HEADER } from "../src/mcp-server.ts";
 import {
 	registerBridgeServer,
 	healBridgeSuppression,
 	sweepStaleBridgeServers,
-} from "../src/mcp-registration.js";
+} from "../src/mcp-registration.ts";
 import {
 	approvalHookScriptPath,
 	bridgeRealm,
 	liveSessionId,
 	type BridgeEndpoint,
 	type RealmSession,
-} from "../src/runtime.js";
+} from "../src/runtime.ts";
 import {
 	ACTIVATE_SKILL_TOOL_NAME,
 	activateSkillSchema,
@@ -131,8 +131,8 @@ import {
 	readSkillBody,
 	scanSkills,
 	type SkillLite,
-} from "../src/skills.js";
-import { mapAgyToolToNative } from "../src/native-tools.js";
+} from "../src/skills.ts";
+import { mapAgyToolToNative } from "../src/native-tools.ts";
 import {
 	CALL_TOOL_NAME,
 	TOOL_INFO_TOOL_NAME,
@@ -144,11 +144,11 @@ import {
 	bridgedPiTools,
 	formatBridgeToolInfo,
 	parseBridgeCallRequest,
-} from "../src/bridge-catalog.js";
-import { DIRECT_TOOLS_FILE, readDirectTools, resolveDirectToolExtras } from "../src/direct-tools.js";
+} from "../src/bridge-catalog.ts";
+import { DIRECT_TOOLS_FILE, readDirectTools, resolveDirectToolExtras } from "../src/direct-tools.ts";
 import { Type } from "typebox";
-import { patchStatus, restorePatch } from "../src/patch-cleanup.js";
-import { withDialogLock } from "../src/dialog-lock.js";
+import { patchStatus, restorePatch } from "../src/patch-cleanup.ts";
+import { withDialogLock } from "../src/dialog-lock.ts";
 
 function resolveAgyBinary(): string {
 	return process.env.AGY_BIN || "agy";

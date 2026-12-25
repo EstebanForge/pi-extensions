@@ -4,7 +4,7 @@
 
 import { describe, test } from "vitest";
 import assert from "node:assert/strict";
-import { frameCarriesUsage, KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, toolName } from "../src/acp/events.js";
+import { frameCarriesUsage, KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, toolName } from "../src/acp/events.ts";
 
 
 describe("acp/events frameCarriesUsage", () => {

@@ -29,9 +29,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AcpDriver } from "../src/acp/driver.js";
-import { removeGateHooks, stageGateHooks } from "../src/approval-hook.js";
-import { bridgeMcpConfigDir, TOKEN_HEADER, startMcpServer } from "../src/mcp-server.js";
+import { AcpDriver } from "../src/acp/driver.ts";
+import { removeGateHooks, stageGateHooks } from "../src/approval-hook.ts";
+import { bridgeMcpConfigDir, TOKEN_HEADER, startMcpServer } from "../src/mcp-server.ts";
 
 if (process.env.AGY_ACP_LIVE !== "1") {
 	console.error("refusing to run: set AGY_ACP_LIVE=1 (spends quota)");

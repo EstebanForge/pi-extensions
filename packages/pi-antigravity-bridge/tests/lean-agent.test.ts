@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { leanAgentBody, leanAgentMd, LEAN_AGENT_NAME, stageLeanAgentInHome } from "../src/lean-agent.js";
-import { stageAgyHome } from "../src/acp/home.js";
+import { leanAgentBody, leanAgentMd, LEAN_AGENT_NAME, stageLeanAgentInHome } from "../src/lean-agent.ts";
+import { stageAgyHome } from "../src/acp/home.ts";
 
 describe("lean-agent body", () => {
 	test("defaults catalog: lists the direct tools and the discovery pair", () => {

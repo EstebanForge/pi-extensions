@@ -14,8 +14,8 @@
  * stdin is ignored (`stdio: "ignore"`) so codex never waits on a tty.
  */
 
-import { compareVersionsDesc } from "../versions.js";
-import { runProcess } from "../run.js";
+import { compareVersionsDesc } from "../versions.ts";
+import { runProcess } from "../run.ts";
 
 /** Pull the raw model catalog via `codex debug models --bundled` and parse
  *  it into structured entries. Returns [] on any failure (non-fatal): the

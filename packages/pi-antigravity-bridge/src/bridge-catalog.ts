@@ -1,12 +1,12 @@
-import { DEDICATED_GATE_TOOL_NAMES } from "./approval-gate.js";
-import type { BridgeTools, Engine } from "./config.js";
-import { POLL_TOOL_NAME } from "./provider.js";
-import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.js";
+import { DEDICATED_GATE_TOOL_NAMES } from "./approval-gate.ts";
+import type { BridgeTools, Engine } from "./config.ts";
+import { POLL_TOOL_NAME } from "./provider.ts";
+import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.ts";
 import {
 	inspectToolArguments,
 	missingArgumentsError,
 	normalizeToolArguments,
-} from "./tool-args.js";
+} from "./tool-args.ts";
 
 export interface BridgeToolInfo {
 	name: string;

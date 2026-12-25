@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
-import { withLoopbackNoProxy } from "../src/proxy-env.js";
-import { spawnAgyRaw } from "../src/models.js";
+import { withLoopbackNoProxy } from "../src/proxy-env.ts";
+import { spawnAgyRaw } from "../src/models.ts";
 
 test("withLoopbackNoProxy: preserves existing entries and appends loopback", () => {
 	const env = withLoopbackNoProxy({ NO_PROXY: "corp.local, localhost", no_proxy: "example.test" });

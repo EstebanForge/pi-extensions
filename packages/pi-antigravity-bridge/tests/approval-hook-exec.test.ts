@@ -11,7 +11,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "vitest";
-import { hookScriptSource } from "../src/approval-hook.js";
+import { hookScriptSource } from "../src/approval-hook.ts";
 
 let server: http.Server | null = null;
 

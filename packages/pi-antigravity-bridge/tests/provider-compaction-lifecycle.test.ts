@@ -50,11 +50,11 @@ import {
 	createStreamSimple,
 	rotateSessionOnCompaction,
 	sessionKey,
-} from "../src/provider.js";
-import { clampOverflowUsage } from "../src/stream-events.js";
-import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
-import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+} from "../src/provider.ts";
+import { clampOverflowUsage } from "../src/stream-events.ts";
+import { SessionStore } from "../src/sessions.ts";
+import type { StreamDriver, DriverTurnRequest } from "../src/driver.ts";
+import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.ts";
 
 // Isolate loadConfig() from any live agent dir on the test runner's machine
 // (matches tests/provider-streaming.test.ts).

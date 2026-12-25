@@ -7,9 +7,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AcpDriver } from "../src/acp/driver.js";
-import { __resetRealmForTests, bridgeRealm } from "../src/runtime.js";
-import { canForkSession, planForkRecord, type AgySession } from "../src/sessions.js";
+import { AcpDriver } from "../src/acp/driver.ts";
+import { __resetRealmForTests, bridgeRealm } from "../src/runtime.ts";
+import { canForkSession, planForkRecord, type AgySession } from "../src/sessions.ts";
 
 const FAKE_SERVER = fileURLToPath(new URL("./helpers/fake-acp-server.mjs", import.meta.url));
 const SESSION_ID = "fake-session-0001";

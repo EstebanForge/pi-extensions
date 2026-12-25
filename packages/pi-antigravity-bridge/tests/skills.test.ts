@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { activateSkillSchema, catalogSummary, scanSkills, skillLocations } from "../src/skills.js";
+import { activateSkillSchema, catalogSummary, scanSkills, skillLocations } from "../src/skills.ts";
 
 function tmp(): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "agy-skills-"));

@@ -10,8 +10,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { bridgeDir } from "./config.js";
-import { narrowSessionSync, type SessionSyncState } from "./history-sync.js";
+import { bridgeDir } from "./config.ts";
+import { narrowSessionSync, type SessionSyncState } from "./history-sync.ts";
 
 function defaultStorePath(): string {
 	return path.join(bridgeDir(), "sessions.json");
