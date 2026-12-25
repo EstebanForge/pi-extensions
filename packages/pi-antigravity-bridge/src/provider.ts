@@ -53,7 +53,7 @@ import { authErrorMessage, detectAuthNotice, detectStrictAuthNotice, isAuthError
 import { detectExecutorNotice, executorErrorMessage } from "./executor-notice.js";
 import { redactText } from "./redact.js";
 import { DEFAULT_ACP_DIGEST_MAX_CHARS, loadConfig } from "./config.js";
-import { GATE_MARKER, gateToolName, mapNativeToShadow, stripMarkerFields } from "./approval-gate.js";
+import { GATE_MARKER, gateToolName, mapNativeToGate, stripMarkerFields } from "./approval-gate.js";
 import type { ApprovalDecision, ApprovalPayload, ApprovalParkApi } from "./mcp-server.js";
 import path from "node:path";
 import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput } from "./diff-render.js";
@@ -1295,6 +1295,7 @@ export class ToolRoundTrips {
 	 *  toolUse can never dispatch to the REAL builtin and execute locally. */
 	#approvalPark?: ApprovalParkApi;
 	#approvalGateMode: "shadow" | "dedicated" = "shadow";
+	#approvalGateTools: "changes" | "all" = "changes";
 
 	/** Accepts a driver or a getter: with two engines wired, the ACTIVE driver
 	 *  is resolved at call time from config (plan §9.5). */
@@ -1393,6 +1394,11 @@ export class ToolRoundTrips {
 		this.#approvalGateMode = mode;
 	}
 
+	/** Active approval-gate tool coverage (approvals.gateTools). */
+	set approvalGateTools(gateTools: "changes" | "all") {
+		this.#approvalGateTools = gateTools;
+	}
+
 	/** Approval gate (docs/TODO.md 2.5): a PreToolUse hook parked a native agy
 	 *  tool call. Interrupt the pi-side view of the still-running agy turn
 	 *  with a toolUse for the SHADOW tool (same bridge_call mechanism as G9,
@@ -1414,9 +1420,9 @@ export class ToolRoundTrips {
 		const args = (payload.toolCall.args && typeof payload.toolCall.args === "object"
 			? payload.toolCall.args
 			: {}) as Record<string, unknown>;
-		const mapped = mapNativeToShadow(native, args);
-		if (!mapped) return deny(`tool ${native} did not map to a shadow call (ungated or unresolved target path)`);
-		const gateTool = gateToolName(mapped.shadow, this.#approvalGateMode);
+		const mapped = mapNativeToGate(native, args, this.#approvalGateTools);
+		if (!mapped) return deny(`tool ${native} did not map to a gate tool call (ungated or unresolved target path)`);
+		const gateTool = gateToolName(mapped.kind, this.#approvalGateMode);
 		const entry: PendingRoundTrip = {
 			kind: "approval",
 			name: gateTool,

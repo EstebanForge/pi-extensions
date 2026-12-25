@@ -26,6 +26,7 @@ import {
 	type ExtensionUIContext,
 	createBashToolDefinition,
 	createEditToolDefinition,
+	createReadToolDefinition,
 	createWriteToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
@@ -67,7 +68,8 @@ import {
 import { PollRunFolder, type PollRunData } from "../src/poll-fold.js";
 import { formatToolDuration, parseShellOutput, SHELL_PREVIEW_LINES, tailShellOutput } from "../src/shell-display.js";
 import {
-	DEDICATED_GATE_TOOL_NAMES,
+	DEDICATED_GATE_TOOLS,
+	DEDICATED_ONLY_GATE_KINDS,
 	GATE_TOOL_KINDS,
 	createDedicatedGateTool,
 	createShadowTool,
@@ -75,6 +77,7 @@ import {
 	stripMarkerFields,
 	bashSettingsOptions,
 	type AnyToolDefinition,
+	type GateAllKind,
 	type GatePolicy,
 	type GateToolKind,
 } from "../src/approval-gate.js";
@@ -88,7 +91,7 @@ import { agyAuthenticationMessage } from "../src/agy-install.js";
 import { createAgySetupOffer } from "../src/agy-setup.js";
 import { ensureQueuedMessagesDefaults } from "../src/queued-messages.js";
 import type { TurnDriver, TurnOutcome } from "../src/driver-types.js";
-import { configPath, configWarningsMessage, loadConfig, logsDir, MAX_TURN_CAP_MIN, migrateStaleDigestDefault, parseCapMinutes, removeLegacyAcpBin, saveConfig, type AcpConfig, type AgyMode, type BridgeTools, type Engine, type ThinkingTier } from "../src/config.js";
+import { configPath, configWarningsMessage, loadConfig, logsDir, MAX_TURN_CAP_MIN, migrateStaleDigestDefault, parseCapMinutes, removeLegacyAcpBin, saveConfig, type AcpConfig, type AgyMode, type BridgeTools, type Engine, type GateConfig, type GateTools, type ThinkingTier } from "../src/config.js";
 import { agyMissingMessage, ENGINE_SETTINGS_ROW_ID, engineSettingsRow, isAgyInstalled, savedEngineMessage, shouldOfferEnginePicker, showEnginePicker } from "../src/engine-picker.js";
 import { agyVersionVerdict, agyUpdateMessage, checkAgyCliVersion, describeAgyVersionCheck, MIN_AGY_ACP_VERSION, MIN_AGY_VERSION, MIN_GEMINI_DIR_VERSION, probeGeminiDirFlag, resolveStreamHomeMode } from "../src/agy-version.js";
 import { isValidAgyAgentName, listAgyAgents } from "../src/agents.js";
@@ -1100,7 +1103,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// pi-ask-antigravity keeps deferring even then: off means NO delegation
 	// tool from either package, not a fallback to pi-ask-antigravity.
 	if (loadConfig().askTool) {
-		await registerAskAntigravityTool(pi, toolModels, fileLog.log.bind(fileLog), () => gateUnavailable);
+		await registerAskAntigravityTool(pi, toolModels, fileLog.log.bind(fileLog), () => gateUnavailable, () => realm.approvalGateTools());
 	}
 	// Web tools are opt-in (config.webTools, default off): Antigravity sessions
 	// already have native web tools; these serve NON-Antigravity providers.
@@ -1552,6 +1555,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					// Gate off: drop this session's private hooks file.
 					const unstaged = removeGateHooks();
 					if (unstaged.wrote) fileLog.log("approval-unstaged", unstaged, "info");
+					realm.setApprovalGateTools("changes");
 				} else {
 					const shadowCheckNames = GATE_TOOL_KINDS.filter((name) => !registeredShadowTools.has(name));
 					const collisions = mode === "shadow" ? findToolCollisions(pi.getAllTools(), shadowCheckNames) : [];
@@ -1582,11 +1586,17 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					);
 					// Private per-realm staging (issue #5 isolation): the gate group goes
 					// into the bridge add-dir that ONLY this process's agy receives.
+					const gateTools = cfg.approvals.gateTools;
+					// Latch the coverage the hooks are staged with: the approval server
+					// and AskAntigravity read this value, never live config, so a
+					// mid-session change cannot drift from the staged matcher.
+					realm.setApprovalGateTools(gateTools);
 					const staged = stageGateHooks(bridgeMcpConfigDir(), {
 						port: r.handle.port,
 						token: r.handle.realmToken,
 						scriptPath,
 						parkBudgetMs: APPROVAL_PARK_MS,
+						gateTools,
 					});
 					fileLog.log("approval-staged", { mode, script: scriptPath, ...staged }, staged.wrote ? "info" : "debug");
 
@@ -1596,13 +1606,39 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					// twins (keeping shellCommandPrefix/shellPath); dedicated mode
 					// uses only label and parameter schema and never executes locally.
 					const gateCwd = process.cwd();
-					const bases: Record<GateToolKind, AnyToolDefinition> = {
+					const toolBase: AnyToolDefinition = {
+						name: DEDICATED_GATE_TOOLS.tool,
+						label: "Tool",
+						description: "",
+						parameters: Type.Object({
+							tool: Type.String({ description: "agy native tool name." }),
+							path: Type.Optional(Type.String({ description: "File path argument, when the call carries one." })),
+							args: Type.Optional(Type.Any({ description: "Raw agy tool arguments." })),
+						}),
+						execute: async () => {
+							throw new Error("approval gate: agy_tool never executes locally.");
+						},
+					} as unknown as AnyToolDefinition;
+					const bases: Record<GateAllKind, AnyToolDefinition> = {
 						bash: (mode === "shadow"
 							? createBashToolDefinition(gateCwd, bashSettingsOptions(pi))
 							: createBashToolDefinition(gateCwd)) as unknown as AnyToolDefinition,
 						write: createWriteToolDefinition(gateCwd) as unknown as AnyToolDefinition,
 						edit: createEditToolDefinition(gateCwd) as unknown as AnyToolDefinition,
+						read: createReadToolDefinition(gateCwd) as unknown as AnyToolDefinition,
+						tool: toolBase,
 					};
+					// Shadow mode only shadows the mutating builtins; read/tool are
+					// dedicated-only whatever the gate mode (issue #79).
+					const shadowKinds: GateToolKind[] = mode === "shadow" ? [...GATE_TOOL_KINDS] : [];
+					const dedicatedKinds: GateAllKind[] =
+						mode === "dedicated"
+							? gateTools === "all"
+								? [...GATE_TOOL_KINDS, ...DEDICATED_ONLY_GATE_KINDS]
+								: [...GATE_TOOL_KINDS]
+							: gateTools === "all"
+								? [...DEDICATED_ONLY_GATE_KINDS]
+								: [];
 					const askMode = cfg.approvals.mode;
 					const policy: GatePolicy = async ({ tool, params, ctx }) => {
 						if (askMode === "allow") return { allow: true };
@@ -1630,17 +1666,20 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 						return ok ? { allow: true } : { allow: false, reason: `declined in pi (agy ${tool})` };
 					};
 					const handle = r.handle;
-					for (const [kind, base] of Object.entries(bases) as Array<[GateToolKind, AnyToolDefinition]>) {
+					for (const kind of shadowKinds) {
 						pi.registerTool(
-							mode === "dedicated"
-								? createDedicatedGateTool(kind, base, policy, { verifyTicket: (t) => handle.approvals.has(t) })
-								: createShadowTool(base, policy, { verifyTicket: (t) => handle.approvals.has(t) }),
+							createShadowTool(bases[kind], policy, { verifyTicket: (t) => handle.approvals.has(t) }),
 						);
-						if (mode === "shadow") registeredShadowTools.add(kind);
+						registeredShadowTools.add(kind);
 					}
-					if (mode === "dedicated") {
+					for (const kind of dedicatedKinds) {
+						pi.registerTool(
+							createDedicatedGateTool(kind, bases[kind], policy, { verifyTicket: (t) => handle.approvals.has(t) }),
+						);
+					}
+					if (dedicatedKinds.length > 0) {
 						const registeredNames = new Set(pi.getAllTools().map((t) => t.name));
-						const dropped = DEDICATED_GATE_TOOL_NAMES.filter((name) => !registeredNames.has(name));
+						const dropped = dedicatedKinds.map((kind) => DEDICATED_GATE_TOOLS[kind]).filter((name) => !registeredNames.has(name));
 						if (dropped.length > 0) {
 							const reason = `dedicated approval gate tools were filtered out by pi (${dropped.join(", ")}); add them to --tools or avoid --no-tools`;
 							removeGateHooks();
@@ -1654,8 +1693,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 							fileLog.log(
 								"approval-dedicated-allow",
 								{
-									message:
-										"dedicated gate mode with approvals.mode=allow leaves agy_bash/agy_write/agy_edit ungated by third-party bash/write/edit extensions",
+									message: `dedicated gate mode with approvals.mode=allow leaves ${dedicatedKinds.map((kind) => DEDICATED_GATE_TOOLS[kind]).join("/")} ungated by third-party extensions`,
 								},
 								"info",
 							);
@@ -1665,6 +1703,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					// approval toolUse must never dispatch to the REAL builtin and
 					// execute locally.
 					roundTrips.approvalGateMode = mode === "dedicated" ? "dedicated" : "shadow";
+					roundTrips.approvalGateTools = gateTools;
 					roundTrips.approvalPark = handle.approvals;
 					gateUnavailable = undefined;
 				}
@@ -1745,6 +1784,7 @@ interface PendingConfig {
 	digest?: boolean;
 	systemPrompt?: boolean;
 	acp?: Partial<AcpConfig>;
+	approvals?: GateConfig;
 }
 
 /** Doctor line for direct-tools.txt: which names are live, which ignored and
@@ -2094,7 +2134,9 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 			if (gateProblem) {
 				lines.push(`  approval gate: UNAVAILABLE (${gateProblem})`);
 			} else if (resolvedGateMode === "dedicated") {
-				lines.push(`  approval gate: dedicated (agy_bash, agy_write, agy_edit); third-party extensions matching bash/write/edit do not gate these calls, so approvals.mode=${config.approvals.mode} is the sole policy${config.approvals.mode === "allow" ? " (agy_* calls are NOT gated)" : ""}`);
+				lines.push(
+					`  approval gate: dedicated (agy_bash, agy_write, agy_edit${config.approvals.gateTools === "all" ? ", agy_read, agy_tool" : ""}); third-party extensions matching bash/write/edit do not gate these calls, so approvals.mode=${config.approvals.mode} is the sole policy${config.approvals.mode === "allow" ? " (agy_* calls are NOT gated)" : ""}`,
+				);
 			}
 			if (engine === "acp" && resolvedGateMode !== "off"
 				&& rawCliCheck.status === "ok" && agyVersionVerdict(rawCliCheck.raw, "1.5.12").status === "unsupported") {
@@ -2557,6 +2599,14 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			values: ["auto-approved", "prompt"],
 		},
 		{
+			id: "gate-tools",
+			label: "Approval gate covers",
+			description:
+				"Applies only when the approval gate is active (approvals.gateMode, see /agy doctor). changes (default): commands, file writes and edits need approval. all: every Antigravity native tool also needs it, such as file reads, web search and subagents. Turns are slower and use more tokens, approvals.mode ask shows a dialog for each call, and AskAntigravity is refused. Rules for the added tools must match agy_read and agy_tool. Takes effect on the next session start.",
+			currentValue: config.approvals.gateTools,
+			values: ["changes", "all"],
+		},
+		{
 			id: "ask",
 			label: "AskAntigravity tool",
 			description:
@@ -2667,6 +2717,8 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 							pending.defaultModel = newValue;
 						} else if (id === "thinking") {
 							pending.defaultThinking = newValue as ThinkingTier;
+						} else if (id === "gate-tools") {
+							pending.approvals = { ...config.approvals, gateTools: newValue as GateTools };
 						} else if (id === "ask") {
 							pending.askTool = newValue === "on";
 						} else if (id === "web") {
@@ -2753,6 +2805,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			pending.acp?.elicitation !== undefined
 				? `ACP elicitation=${next.acp.elicitation ? "on" : "off"}`
 				: null,
+			pending.approvals?.gateTools !== undefined ? `gateTools=${next.approvals.gateTools}` : null,
 		]
 			.filter(Boolean)
 			.join(", ");

@@ -15,10 +15,12 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import {
+	GATE_ALL_MATCHER,
 	buildGateGroup,
 	gateGroupKey,
 	gateHooksStaged,
 	hookScriptSource,
+	isBridgeOwnMcpCall,
 	removeGateHooks,
 	stagedTimeoutSeconds,
 	stageGateHooks,
@@ -186,6 +188,26 @@ test("stagedTimeoutSeconds floors at 60s and adds margin", () => {
 	assert.equal(stagedTimeoutSeconds(480_000), 540);
 	assert.equal(stagedTimeoutSeconds(0), 60, "floor at 60s");
 	assert.equal(stagedTimeoutSeconds(1_000), 61, "margin dominates above the floor");
+});
+
+test("gateTools all stages the catch-all matcher (issue #79)", () => {
+	const group = buildGateGroup({ ...opts, gateTools: "all" }) as {
+		PreToolUse: Array<{ matcher: string }>;
+	};
+	assert.equal(group.PreToolUse[0].matcher, GATE_ALL_MATCHER);
+	const mutating = buildGateGroup(opts) as { PreToolUse: Array<{ matcher: string }> };
+	assert.match(mutating.PreToolUse[0].matcher, /run_command/);
+});
+
+test("bridge's own MCP calls are excluded; other MCP servers' calls are not", () => {
+	assert.equal(isBridgeOwnMcpCall("mcp_pi-bridge_bash", {}), true);
+	assert.equal(isBridgeOwnMcpCall("mcp_pi-bridge-1234_agy_read", {}), true);
+	assert.equal(isBridgeOwnMcpCall("call_mcp_tool", { ServerName: "pi-bridge" }), true);
+	assert.equal(isBridgeOwnMcpCall("call_mcp_tool", { ServerName: "pi-bridge-99" }), true);
+	// Other MCP servers run agy-side and stay gated.
+	assert.equal(isBridgeOwnMcpCall("mcp_github_search", {}), false);
+	assert.equal(isBridgeOwnMcpCall("call_mcp_tool", { ServerName: "github" }), false);
+	assert.equal(isBridgeOwnMcpCall("read_file", { Path: "/x" }), false);
 });
 
 test("buildGateGroup carries port/token only through the script path", () => {

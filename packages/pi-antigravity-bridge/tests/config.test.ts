@@ -279,6 +279,7 @@ test("config: non-string enum values fall back instead of throwing (issue #23 re
 			assert.equal(c.bridgeTools, "all");
 			assert.equal(c.approvals.gateMode, "auto");
 			assert.equal(c.approvals.mode, "ask");
+			assert.equal(c.approvals.gateTools, "changes");
 			assert.equal(c.agent, undefined);
 			assert.equal(c.engine, "acp");
 		});

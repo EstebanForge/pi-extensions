@@ -71,6 +71,24 @@ function gateGroupPid(group: unknown): number | null {
 export const GATED_AGY_TOOLS =
 	"create_file|write_to_file|write_file|replace_file_content|multi_replace_file_content|edit_file|run_command";
 
+/** Catch-all PreToolUse matcher for approvals.gateTools "all" (issue #79,
+ *  live-probed on agy 1.6.3). Bridge MCP calls are filtered server-side, not
+ *  in the matcher: the regex engine has no lookahead guarantee. */
+export const GATE_ALL_MATCHER = ".*";
+
+/** True when an approval payload is a call to the bridge's OWN MCP server
+ *  (pi tools proxied into agy). Those already run in pi's loop, so gating
+ *  them would park the bridge into itself. Other MCP servers' tools
+ *  (mcp_<other>_<tool>, or call_mcp_tool with another ServerName) are NOT
+ *  excluded: they run agy-side and stay gated. */
+export function isBridgeOwnMcpCall(name: string, args: Record<string, unknown>): boolean {
+	if (/^mcp_pi-bridge(?:-\d+)?_/.test(name)) return true;
+	if (name !== "call_mcp_tool") return false;
+	const raw = args ?? {};
+	const server = raw.ServerName ?? raw.server_name ?? raw.server;
+	return typeof server === "string" && /^pi-bridge(?:-\d+)?$/.test(server);
+}
+
 /** The same list as a set, for the bridge's POST /approval validation: a
  *  payload for anything else is answered with a direct deny (defense in
  *  depth - the hooks matcher should never let one through). */
@@ -85,6 +103,8 @@ export interface StageOptions {
 	scriptPath: string;
 	/** Full park budget in ms; the staged hook timeout exceeds it. */
 	parkBudgetMs: number;
+	/** Tool coverage: "all" stages the catch-all matcher (issue #79). */
+	gateTools?: "changes" | "all";
 }
 
 /** Source of the staged poll script. Written to disk by the caller (data
@@ -164,7 +184,7 @@ export function buildGateGroup(opts: StageOptions): Record<string, unknown> {
 		enabled: true,
 		PreToolUse: [
 			{
-				matcher: GATED_AGY_TOOLS,
+				matcher: opts.gateTools === "all" ? GATE_ALL_MATCHER : GATED_AGY_TOOLS,
 				hooks: [
 					{
 						type: "command",

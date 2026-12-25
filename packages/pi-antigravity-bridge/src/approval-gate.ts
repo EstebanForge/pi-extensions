@@ -93,18 +93,34 @@ export interface ShadowMapping {
 export const GATE_TOOL_KINDS = ["bash", "write", "edit"] as const;
 export type GateToolKind = (typeof GATE_TOOL_KINDS)[number];
 
+/** Dedicated-only gate kinds (issue #79, approvals.gateTools "all"): agy_read
+ *  for native file reads, agy_tool for every other native tool. They never
+ *  shadow pi's read/ls/grep/find builtins: a shadow would activate for every
+ *  model in every session and collide with extensions owning them. */
+export const DEDICATED_ONLY_GATE_KINDS = ["read", "tool"] as const;
+export type GateAllKind = GateToolKind | (typeof DEDICATED_ONLY_GATE_KINDS)[number];
+
 /** Dedicated tool names that never replace pi's bash/write/edit builtins. */
-export const DEDICATED_GATE_TOOLS: Readonly<Record<GateToolKind, string>> = {
+export const DEDICATED_GATE_TOOLS: Readonly<Record<GateAllKind, string>> = {
 	bash: "agy_bash",
 	write: "agy_write",
 	edit: "agy_edit",
+	read: "agy_read",
+	tool: "agy_tool",
 };
 
 export const DEDICATED_GATE_TOOL_NAMES: readonly string[] = Object.values(DEDICATED_GATE_TOOLS);
 
-/** Tool name the provider emits for a parked approval in the active gate mode. */
-export function gateToolName(kind: GateToolKind, mode: "shadow" | "dedicated"): string {
-	return mode === "dedicated" ? DEDICATED_GATE_TOOLS[kind] : kind;
+/** Dedicated tool names registered for a given tool coverage. */
+export function dedicatedGateToolNames(gateTools: "changes" | "all"): string[] {
+	const kinds: readonly GateAllKind[] = gateTools === "all" ? [...GATE_TOOL_KINDS, ...DEDICATED_ONLY_GATE_KINDS] : GATE_TOOL_KINDS;
+	return kinds.map((kind) => DEDICATED_GATE_TOOLS[kind]);
+}
+
+/** Tool name the provider emits for a parked approval in the active gate mode.
+ *  read/tool kinds are dedicated-only, whatever the gate mode. */
+export function gateToolName(kind: GateAllKind, mode: "shadow" | "dedicated"): string {
+	return mode === "dedicated" || kind === "read" || kind === "tool" ? DEDICATED_GATE_TOOLS[kind] : kind;
 }
 
 export interface ToolCollision {
@@ -199,6 +215,65 @@ export function mapNativeToShadow(name: string, args: Record<string, unknown>): 
 	}
 }
 
+/** Mapping of one agy native tool call onto a gate tool. */
+export interface GateMapping {
+	kind: GateAllKind;
+	input: Record<string, unknown>;
+}
+
+const READ_PATH_KEYS = [
+	"Path",
+	"path",
+	"AbsolutePath",
+	"absolute_path",
+	"TargetFile",
+	"target_file",
+	"FilePath",
+	"file_path",
+] as const;
+
+/** First non-empty string under any path-like key. */
+function pathLike(args: Record<string, unknown>): string | null {
+	for (const [key, value] of Object.entries(args)) {
+		if (/file|path/i.test(key) && typeof value === "string" && value.trim() !== "") return value.trim();
+	}
+	return null;
+}
+
+/** Map a native agy tool call onto a gate tool for the active coverage
+ *  (issue #79). Mutating tools keep the exact mapNativeToShadow mapping and
+ *  fail-closed null on unresolved targets. Under gateTools "all", native
+ *  reads map to agy_read with the resolved path (extra keys ignored: a
+ *  read's path is what permission rules match) and everything else maps to
+ *  the generic agy_tool with the raw args preserved. Returns null when the
+ *  tool is outside the active coverage or a gated call has no usable target. */
+export function mapNativeToGate(
+	name: string,
+	args: Record<string, unknown>,
+	gateTools: "changes" | "all" = "changes",
+): GateMapping | null {
+	const mutating = mapNativeToShadow(name, args);
+	if (mutating) return { kind: mutating.shadow, input: mutating.input };
+	if (gateTools !== "all") return null;
+	const a = args ?? {};
+	if (name === "read_file" || name === "view_file") {
+		let path: string | null = null;
+		for (const key of READ_PATH_KEYS) {
+			const v = a[key];
+			if (typeof v === "string" && v.trim() !== "") {
+				path = v.trim();
+				break;
+			}
+		}
+		if (path === null) return null;
+		return { kind: "read", input: { path } };
+	}
+	const input: Record<string, unknown> = { tool: name, args: a };
+	const path = pathLike(a);
+	if (path !== null) input.path = path;
+	return { kind: "tool", input };
+}
+
 /** Options for the shadow factory. */
 export interface ShadowOptions {
 	/** Registry lookup for the park's ticket. When set, a marker call whose
@@ -290,7 +365,7 @@ export function createShadowTool(base: AnyToolDefinition, policy: GatePolicy, op
  *  replaces pi's builtin and never executes locally. Declarations stay hidden
  *  from model requests; the provider dispatches parked calls to it directly. */
 export function createDedicatedGateTool(
-	kind: GateToolKind,
+	kind: GateAllKind,
 	base: AnyToolDefinition,
 	policy: GatePolicy,
 	opts: ShadowOptions = {},

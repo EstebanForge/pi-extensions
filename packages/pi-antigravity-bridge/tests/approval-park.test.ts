@@ -72,8 +72,8 @@ test("approval: POST parks and early-acks a ticket; onApproval gets the payload"
 	assert.deepEqual(await poll.json(), { status: "pending" });
 });
 
-test("approval: resolve allow -> terminal decision on the next poll, then gone", async () => {
-	const r = await startMcpServer(deps({ onApproval: () => {} }));
+test("approval: resolve allow -> terminal decision served until the TTL, then gone", async () => {
+	const r = await startMcpServer(deps({ onApproval: () => {} }), { approvalTerminalTtlMs: 60 });
 	handle = r.handle!;
 	const res = await fetch(approvalUrl(handle.port, "/approval"), {
 		method: "POST",
@@ -87,12 +87,75 @@ test("approval: resolve allow -> terminal decision on the next poll, then gone",
 		headers: { [TOKEN_HEADER]: handle.token },
 	});
 	assert.deepEqual(await poll.json(), { decision: "allow" });
-	// Delivered: a repeat poll 404s (the hook fails closed if it somehow
-	// polls again after delivery).
+	// Duplicate hook pollers share the decision until the TTL (issue #79).
 	const again = await fetch(approvalUrl(handle.port, `/approval/${ticket}`), {
 		headers: { [TOKEN_HEADER]: handle.token },
 	});
-	assert.equal(again.status, 404);
+	assert.deepEqual(await again.json(), { decision: "allow" });
+	await new Promise((r2) => setTimeout(r2, 120));
+	const expired = await fetch(approvalUrl(handle.port, `/approval/${ticket}`), {
+		headers: { [TOKEN_HEADER]: handle.token },
+	});
+	assert.equal(expired.status, 404, "expired ticket 404s (hook fails closed)");
+});
+
+test("approval gateTools all: reads and unknown tools park; bridge MCP calls allow directly", async () => {
+	const parkedNames: string[] = [];
+	const r = await startMcpServer(deps({ onApproval: (_t, p) => parkedNames.push(p.toolCall.name) }), {
+		approvalGateTools: () => "all",
+	});
+	const h = r.handle!;
+	handle = h;
+	const post = (body: string) =>
+		fetch(approvalUrl(h.port, "/approval"), {
+			method: "POST",
+			headers: { "content-type": "application/json", [TOKEN_HEADER]: h.token },
+			body,
+		});
+	const read = await post(hookPayload("read_file", { Path: "/w/a.ts" }));
+	const readBody = (await read.json()) as { ticket?: string };
+	assert.ok(readBody.ticket, "read_file parks under gateTools all");
+	const unknown = await post(hookPayload("update_steps", { steps: [] }));
+	assert.ok(((await unknown.json()) as { ticket?: string }).ticket, "unknown tool parks");
+	// Bridge's own MCP calls run in pi's loop: allow directly, never park.
+	const own = await post(hookPayload("mcp_pi-bridge_bash", {}));
+	assert.deepEqual(await own.json(), { decision: "allow" });
+	const ownLean = await post(hookPayload("call_mcp_tool", { ServerName: "pi-bridge", ToolName: "bash" }));
+	assert.deepEqual(await ownLean.json(), { decision: "allow" });
+	// Other MCP servers' calls stay gated.
+	const other = await post(hookPayload("mcp_github_search", { q: "x" }));
+	assert.ok(((await other.json()) as { ticket?: string }).ticket, "other MCP servers park");
+	assert.deepEqual(parkedNames, ["read_file", "update_steps", "mcp_github_search"]);
+});
+
+test("approval: duplicate hook fires with the same toolCall.id share one park", async () => {
+	let parks = 0;
+	const r = await startMcpServer(deps({ onApproval: () => (parks += 1) }));
+	const h = r.handle!;
+	handle = h;
+	const body = JSON.stringify({ toolCall: { id: "call-42", name: "run_command", args: { CommandLine: "ls" } } });
+	const first = await fetch(approvalUrl(h.port, "/approval"), {
+		method: "POST",
+		headers: { "content-type": "application/json", [TOKEN_HEADER]: h.token },
+		body,
+	});
+	const { ticket } = (await first.json()) as { ticket: string };
+	const second = await fetch(approvalUrl(h.port, "/approval"), {
+		method: "POST",
+		headers: { "content-type": "application/json", [TOKEN_HEADER]: h.token },
+		body,
+	});
+	const secondBody = (await second.json()) as { ticket: string };
+	assert.equal(parks, 1, "second hook fire must not park a new approval");
+	assert.equal(secondBody.ticket, ticket, "both fires poll the same ticket");
+	// Both pollers receive the same terminal decision.
+	assert.equal(h.approvals.resolve(ticket, { allow: true }), true);
+	for (let i = 0; i < 2; i++) {
+		const poll: Response = await fetch(approvalUrl(h.port, `/approval/${ticket}`), {
+			headers: { [TOKEN_HEADER]: h.token },
+		});
+		assert.deepEqual(await poll.json(), { decision: "allow" });
+	}
 });
 
 test("approval: resolve deny carries the reason (the model's only feedback)", async () => {
@@ -298,7 +361,7 @@ test("provider park: ungated native tool denies without parking", () => {
 	assert.equal(rt.pendingIds.includes("t4"), false);
 	assert.equal(park.decisions.length, 1);
 	assert.equal(park.decisions[0]?.allow, false);
-	assert.match(park.decisions[0]?.reason ?? "", /shadow call/);
+	assert.match(park.decisions[0]?.reason ?? "", /gate tool call/);
 });
 
 test("provider park: timeout denies fail-closed; the late result logs approval-late", async () => {
@@ -355,6 +418,34 @@ test("provider park: failAll settles parked approvals with a deny", () => {
 test("approval park budget matches the G9 envelope and the staged hook margin", () => {
 	assert.equal(APPROVAL_PARK_MS, APPROVAL_PARK_TIMEOUT_MS);
 	assert.equal(APPROVAL_PARK_MS, 480_000);
+});
+
+test("provider park: gateTools all pushes agy_read and agy_tool; changes coverage denies reads", () => {
+	const d = new RecordingDriver();
+	const rt = new ToolRoundTrips(d as unknown as StreamDriver);
+	const park = parkSpy(["ta1", "ta2"]);
+	rt.approvalGateMode = "dedicated";
+	rt.approvalGateTools = "all";
+	rt.approvalPark = park;
+	rt.onApproval("ta1", JSON.parse(hookPayload("read_file", { Path: "/w/a.ts" })) as never);
+	rt.onApproval("ta2", JSON.parse(hookPayload("update_steps", { steps: [] })) as never);
+	const readPush = d.pushed[0] as { name: string; args: Record<string, unknown> };
+	assert.equal(readPush.name, "agy_read");
+	assert.equal(readPush.args.path, "/w/a.ts");
+	assert.equal(readPush.args[GATE_MARKER], true);
+	const toolPush = d.pushed[1] as { name: string; args: Record<string, unknown> };
+	assert.equal(toolPush.name, "agy_tool");
+	assert.equal(toolPush.args.tool, "update_steps");
+	assert.deepEqual(toolPush.args.args, { steps: [] });
+
+	// Default changes coverage keeps denying native reads.
+	const d2 = new RecordingDriver();
+	const rt2 = new ToolRoundTrips(d2 as unknown as StreamDriver);
+	const park2 = parkSpy(["ta3"]);
+	rt2.approvalPark = park2;
+	rt2.onApproval("ta3", JSON.parse(hookPayload("read_file", { Path: "/w/a.ts" })) as never);
+	assert.deepEqual(d2.pushed, []);
+	assert.equal(park2.decisions[0]?.allow, false);
 });
 
 test("provider park: dedicated mode pushes agy_bash/agy_write/agy_edit tool names", () => {

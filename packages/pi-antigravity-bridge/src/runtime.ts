@@ -109,6 +109,11 @@ export interface BridgeRealm {
 	clearForkFor(previousSessionFile: string): void;
 	/** Drop all stashed forks (e.g. any non-`fork` `session_start`). */
 	clearForks(): void;
+	/** Tool coverage latched when this process last staged the gate hooks.
+	 *  The approval server and AskAntigravity read this, not live config: a
+	 *  mid-session gateTools change must not drift from the staged matcher. */
+	setApprovalGateTools(gateTools: "changes" | "all"): void;
+	approvalGateTools(): "changes" | "all";
 }
 
 interface Member {
@@ -131,6 +136,15 @@ class Realm implements BridgeRealm {
 	#starting: Promise<McpStartResult> | null = null;
 	#server: McpServerHandle | null = null;
 	#closing: Promise<void> = Promise.resolve();
+	#approvalGateTools: "changes" | "all" = "changes";
+
+	setApprovalGateTools(gateTools: "changes" | "all"): void {
+		this.#approvalGateTools = gateTools;
+	}
+
+	approvalGateTools(): "changes" | "all" {
+		return this.#approvalGateTools;
+	}
 
 	get store(): SessionStore {
 		this.#store ??= new SessionStore();
@@ -222,7 +236,11 @@ class Realm implements BridgeRealm {
 		member.log = log;
 		const first = this.#starting === null;
 		const starting = (this.#starting ??= this.#closing.then(() =>
-			startMcpServer(this.#router, { log: (event, data) => this.#log(event, data), addDirConfig: false }),
+			startMcpServer(this.#router, {
+				log: (event, data) => this.#log(event, data),
+				addDirConfig: false,
+				approvalGateTools: () => this.#approvalGateTools,
+			}),
 		));
 		let started: McpStartResult;
 		try {
@@ -315,7 +333,7 @@ class Realm implements BridgeRealm {
 		const open = [...this.#members].filter((m) => m.bridge && m.port.hasActiveTurn());
 		return open.length > 1
 			? `approval gate: ${SEVERAL_TURNS}`
-			: "approval gate: no antigravity turn is streaming, so this delegated run's mutating tool call cannot reach a pi-side approval and is denied; run the mutating step inside an antigravity turn, or set approvals.gateMode off";
+			: "approval gate: no antigravity turn is streaming, so this delegated run's tool call cannot reach a pi-side approval and is denied; run the work inside an antigravity turn, or set approvals.gateMode off";
 	}
 
 	#log(event: string, data?: unknown): void {

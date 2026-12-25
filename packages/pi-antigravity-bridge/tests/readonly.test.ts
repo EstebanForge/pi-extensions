@@ -457,7 +457,7 @@ test("saveConfig: env overrides are not baked into the file; null nested keys to
 			assert.equal(raw.mode, "accept-edits");
 			// The null nested objects were normalized instead of crashing.
 			assert.deepEqual(raw.acp, { usageEstimate: "estimate", sessionTimeoutMs: 20_000, sessionRetryOnTimeout: false, digestMaxChars: 24_000, leanAgentOptIn: false, elicitation: false });
-			assert.deepEqual(raw.approvals, { gateMode: "auto", mode: "ask" });
+			assert.deepEqual(raw.approvals, { gateMode: "auto", mode: "ask", gateTools: "changes" });
 		});
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
