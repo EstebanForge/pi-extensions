@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.7] - 2026-12-25
+
+### Fixed
+
+- Command-environment tests no longer leak ambient environment variables between cases (test-only change).
+
 ## [1.0.6] - 2026-11-10
 
 ### Fixed
