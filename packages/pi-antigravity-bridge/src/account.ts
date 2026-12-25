@@ -74,7 +74,13 @@ export function formatAgyAccountLine(account: AgyAccountInfo): string {
 	return account.status;
 }
 
-function probeLoginStatus(binary: string, timeoutMs: number): Promise<AgyLoginStatus> {
+/** Run `agy login --status` and parse the signed-in account (non-secret).
+ *  Shared by /agy doctor's account probe and the startup credential hint
+ *  fallback (issue #81). */
+export function probeLoginStatus(
+	binary: string,
+	timeoutMs: number = DEFAULT_STATUS_TIMEOUT_MS,
+): Promise<AgyLoginStatus> {
 	return new Promise((resolve) => {
 		let out = "";
 		let settled = false;

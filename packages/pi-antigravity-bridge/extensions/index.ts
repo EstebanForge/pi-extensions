@@ -98,7 +98,7 @@ import { isValidAgyAgentName, listAgyAgents } from "../src/agents.js";
 import { formatSubagentRoster, SubagentRoster } from "../src/subagent-roster.js";
 import { spawn } from "node:child_process";
 import { fetchAgyQuota, formatAgyQuotaReport } from "../src/usage.js";
-import { fetchAgyAccount, formatAgyAccountLine } from "../src/account.js";
+import { fetchAgyAccount, formatAgyAccountLine, probeLoginStatus } from "../src/account.js";
 import { artifactOpenCommand, listAgyArtifacts } from "../src/artifacts.js";
 import { showArtifactsBrowser } from "../src/artifacts-ui.js";
 import { listAgyTasks, tailAgyTaskLog } from "../src/tasks.js";
@@ -1149,6 +1149,27 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 
 	// Availability checks never block bridge startup. The setup offer owns
 	// prompting, deduplication, and failure containment.
+	// Startup credential hint (issue #81): marker files are only a hint, so
+	// when none exist fall back to `agy login --status` before warning. Runs
+	// fire-and-forget so a slow probe never delays the version check; the
+	// once-flag is set before the await so concurrent callers cannot double-warn.
+	async function checkAgyAuthHint(ctx: { ui: ExtensionUIContext; mode: string }): Promise<void> {
+		if (agyAuthHintWarned) return;
+		if (hasAntigravityAuthMetadata()) return;
+		agyAuthHintWarned = true;
+		try {
+			const status = await probeLoginStatus(binary);
+			if (status.status === "signed_in") return;
+			const authHint =
+				"No Antigravity credentials found on this machine (no credential files, and `agy login --status` does not report a signed-in account). Run `agy acp --login` before selecting an antigravity model.";
+			fileLog.log("auth-metadata", { found: false, status: status.status }, "warn");
+			if (ctx.mode === "tui") ctx.ui.notify(authHint, "warning");
+			else console.error(`[antigravity-bridge] ${authHint}`);
+		} catch (err) {
+			fileLog.log("auth-metadata", { error: String(err) }, "warn");
+		}
+	}
+
 	async function checkAgySetup(ctx: { ui: ExtensionUIContext; mode: string }, selectedEngine: Engine, explicit = false): Promise<void> {
 		try {
 			if (!isAgyInstalled(binary)) {
@@ -1166,16 +1187,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				if (explicit && ctx.mode === "tui") ctx.ui.notify(agyVersionMessage, "warning");
 				return;
 			}
+			// Soft, once-per-process login hint (issue #81): marker-file absence
+			// is only a hint, so the status probe decides in the background.
+			void checkAgyAuthHint(ctx);
 			const rawCheck = await checkAgyCliVersion(binary);
-			// Soft, once-per-process login hint: newer agy keeps tokens in the OS
-			// credential store, so marker-file absence is a hint, not proof.
-			if (!agyAuthHintWarned && !hasAntigravityAuthMetadata()) {
-				agyAuthHintWarned = true;
-				const authHint = "No Antigravity credentials found on this machine. Run `agy acp --login` before selecting an antigravity model (a keyring-only login may leave no credential files, in which case ignore this).";
-				fileLog.log("auth-metadata", { found: false }, "warn");
-				if (ctx.mode === "tui") ctx.ui.notify(authHint, "warning");
-				else console.error(`[antigravity-bridge] ${authHint}`);
-			}
 			const floor = selectedEngine === "acp" ? MIN_AGY_ACP_VERSION : MIN_AGY_VERSION;
 			const check = agyVersionVerdict(rawCheck.raw, floor);
 			if (check.status !== "unsupported") return;

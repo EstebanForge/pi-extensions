@@ -4,7 +4,8 @@
 // TEXT classifies a logged-out or expired account, and credential-file
 // METADATA (statSync only, never a content read) reports whether any
 // credential marker exists on disk. Newer agy versions keep tokens in the OS
-// credential store, so missing marker files are a hint, not proof.
+// credential store, so missing marker files are a hint, not proof: the
+// startup hint falls back to `agy login --status` before warning (issue #81).
 //
 // The reclassified errorMessage wording is load-bearing: pi-ai's
 // isRetryableAssistantError gates provider failover, and login is a

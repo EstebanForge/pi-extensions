@@ -14,8 +14,10 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 
 type Handler = (event: unknown, ctx: unknown) => void | Promise<void>;
 
-const AGY_ENV_KEYS = ["AGY_ENGINE", "AGY_APPROVALS", "AGY_APPROVALS_MODE", "AGY_BRIDGE_TOOLS"] as const;
-const SCRATCH_ENV_KEYS = ["PI_CODING_AGENT_DIR", "HOME", "AGY_BIN"] as const;
+const AGY_ENV_KEYS = ["AGY_ENGINE", "AGY_APPROVALS", "AGY_APPROVALS_MODE", "AGY_BRIDGE_TOOLS", "AGY_APPROVALS_GATE_TOOLS"] as const;
+// XDG_CONFIG_HOME/APPDATA would leak host credential markers into the
+// scratch HOME's auth-metadata check (resolveAntigravityUserConfigDir).
+const SCRATCH_ENV_KEYS = ["PI_CODING_AGENT_DIR", "HOME", "AGY_BIN", "XDG_CONFIG_HOME", "APPDATA"] as const;
 
 /** Minimal Antigravity model ref for driving the registered streamSimple. */
 export const probeModel: Model<Api> = {
@@ -57,7 +59,13 @@ export async function startSession(
 	config: Record<string, unknown>,
 	settings: { shellCommandPrefix?: string; shellPath?: string } | (() => never),
 	existingTools: ReadonlyArray<{ name: string; sourceInfo?: { source?: string; path?: string } }> = [],
-	options?: { blockedTools?: ReadonlyArray<string> },
+	options?: {
+		blockedTools?: ReadonlyArray<string>;
+		/** Custom agy stub script body (default exits 1). */
+		agyStub?: string;
+		/** Seed the scratch dirs before the session starts (marker files, ...). */
+		seed?: (dirs: { home: string; agentDir: string; workspace: string }) => void;
+	},
 ): Promise<GateSession> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-"));
 	const agentDir = path.join(dir, "agent");
@@ -70,10 +78,11 @@ export async function startSession(
 	// Stub agy: model discovery and version probes fail fast instead of
 	// spawning the real CLI.
 	const agy = path.join(dir, "agy");
-	fs.writeFileSync(agy, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+	fs.writeFileSync(agy, options?.agyStub ?? "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+	options?.seed?.({ home, agentDir, workspace });
 	const prevEnvs = [...AGY_ENV_KEYS, ...SCRATCH_ENV_KEYS].map((k) => [k, process.env[k]] as const);
 	const prevCwd = process.cwd();
-	for (const k of AGY_ENV_KEYS) delete process.env[k];
+	for (const k of [...AGY_ENV_KEYS, "XDG_CONFIG_HOME", "APPDATA"]) delete process.env[k];
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	process.env.HOME = home;
 	process.env.AGY_BIN = agy;
