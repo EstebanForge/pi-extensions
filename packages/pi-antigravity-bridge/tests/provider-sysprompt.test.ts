@@ -12,7 +12,7 @@ import path from "node:path";
 import { test } from "vitest";
 import { normalizeContext, type Api, type Message, type Model, type SimpleStreamOptions, type TranscriptContext, type Usage } from "@earendil-works/pi-ai";
 import {
-	ACP_TOOL_NOTE,
+	acpToolNote,
 	CODEMODE_MIXED_NOTE,
 	CODEMODE_NOTE,
 	SYS_PROMPT_UPDATE_CAP,
@@ -29,6 +29,7 @@ import {
 	sessionKey,
 } from "../src/provider.ts";
 import { COMPACT_RETURN_SENTENCE, leanAgentBody } from "../src/lean-agent.ts";
+import { PI_DEFAULT_TOOL_NAMES } from "../src/builtin-tools.ts";
 import { PROMPT_APPEND_FILE, readPromptAppendix } from "../src/prompt-append.ts";
 import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.ts";
 import { SessionStore } from "../src/sessions.ts";
@@ -36,6 +37,8 @@ import type { StreamDriver, DriverTurnRequest } from "../src/driver.ts";
 import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.ts";
 
 const SYS = "You are pi. Follow AGENTS.md.";
+const ACP_NOTE_BASH = acpToolNote(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+const ACP_NOTE_ALL = acpToolNote(PI_DEFAULT_TOOL_NAMES);
 
 test("fresh conversation: system prompt block is prepended", () => {
 	const out = buildFullPrompt(SYS, "", "hello");
@@ -108,27 +111,27 @@ test("empty-string system prompt is treated as absent", () => {
 });
 
 test("ACP direct-builtin sessions append the stall-guard note; other shapes do not", () => {
-	const out = buildFullPrompt(SYS, "", "hello", { acpToolsDirect: true });
-	assert.ok(out.includes(ACP_TOOL_NOTE), "ACP note rides the prompt");
+	const out = buildFullPrompt(SYS, "", "hello", { acpNote: ACP_NOTE_BASH });
+	assert.ok(out.includes(ACP_NOTE_BASH), "ACP note rides the prompt");
 	// Inside the delimited block, after the shared note.
 	const iShared = out.indexOf(TOOL_PRIORITY_NOTE);
-	const iAcp = out.indexOf(ACP_TOOL_NOTE);
+	const iAcp = out.indexOf(ACP_NOTE_BASH);
 	assert.ok(iAcp > iShared && iAcp < out.indexOf(SYSTEM_PROMPT_END));
-	// Issue #65: real-filesystem-path guidance rides ACP_TOOL_NOTE, not TOOL_PRIORITY_NOTE.
+	// Issue #65: real-filesystem-path guidance rides ACP_NOTE_BASH, not TOOL_PRIORITY_NOTE.
 	assert.equal(TOOL_PRIORITY_NOTE.includes("view_file only read brain artifacts"), false);
-	assert.equal(TOOL_PRIORITY_NOTE.includes("(read, ls, grep, find, edit, write, bash)"), false);
-	assert.match(ACP_TOOL_NOTE, /view_file only read brain artifacts/);
-	assert.match(ACP_TOOL_NOTE, /Pi Bridge file tools/);
+	assert.equal(TOOL_PRIORITY_NOTE.includes("Pi Bridge tools ("), false);
+	assert.match(ACP_NOTE_BASH, /view_file only read brain artifacts/);
+	assert.match(ACP_NOTE_BASH, /Pi Bridge file tools/);
 	// The fallback engines keep the byte-identical prompt of today.
-	assert.equal(buildFullPrompt(SYS, "", "hello").includes(ACP_TOOL_NOTE), false);
+	assert.equal(buildFullPrompt(SYS, "", "hello").includes(ACP_NOTE_BASH), false);
 	assert.equal(buildFullPrompt(SYS, "", "hello").includes("view_file only read brain artifacts"), false);
-	assert.equal(buildFullPrompt(SYS, "", "hello", { acpToolsDirect: false }).includes(ACP_TOOL_NOTE), false);
+	assert.equal(buildFullPrompt(SYS, "", "hello", { acpNote: "" }).includes(ACP_NOTE_BASH), false);
 });
 
 test("lean sessions suppress every tool note: the agent body is the protocol", () => {
 	const out = buildFullPrompt(SYS, "", "hello", { lean: true });
 	assert.equal(out.includes(TOOL_PRIORITY_NOTE), false);
-	assert.equal(out.includes(ACP_TOOL_NOTE), false);
+	assert.equal(out.includes(ACP_NOTE_BASH), false);
 	assert.equal(out.includes(CODEMODE_NOTE), false);
 	// The system-prompt block itself is untouched (gate unchanged).
 	assert.ok(out.includes(SYS));
@@ -142,21 +145,35 @@ test("lean sessions suppress every tool note: the agent body is the protocol", (
 	assert.ok(buildFullPrompt(SYS, "", "hello", { lean: false }).includes(TOOL_PRIORITY_NOTE));
 });
 
+test("ACP note builder: lists only active builtins, names the active shell, empty without a shell (issue #83)", () => {
+	const bashOnly = acpToolNote(["read", "bash", "edit", "write"]);
+	assert.match(bashOnly, /Pi Bridge tools \(read, bash, edit, write\)/);
+	assert.match(bashOnly, /Pi Bridge bash tool/);
+	assert.equal(bashOnly.includes("powershell"), false);
+	const psOnly = acpToolNote(["read", "powershell", "edit", "write"]);
+	assert.match(psOnly, /Pi Bridge tools \(read, powershell, edit, write\)/);
+	assert.match(psOnly, /Pi Bridge powershell tool/);
+	assert.equal(psOnly.includes("bash"), false);
+	const both = acpToolNote([...PI_DEFAULT_TOOL_NAMES]);
+	assert.match(both, /Pi Bridge shell tools \(bash or powershell\)/);
+	assert.equal(acpToolNote(["read", "edit", "write"]), "", "no shell: no note");
+});
+
 test("ACP stall-guard note steers long commands to bridge bash", () => {
 	// Observed live 2026-11-26: agy on ACP ran a 10-minute sleep with its
 	// native execute tool; the silent command hit the 5-minute stall guard
 	// and was killed with no result. The note must bound native waits.
-	assert.match(ACP_TOOL_NOTE, /Pi Bridge bash tool/);
-	assert.match(ACP_TOOL_NOTE, /five minutes/);
-	assert.match(ACP_TOOL_NOTE, /killed/);
-	assert.match(ACP_TOOL_NOTE, /STILL RUNNING|poll/);
+	assert.match(ACP_NOTE_BASH, /Pi Bridge bash tool/);
+	assert.match(ACP_NOTE_BASH, /five minutes/);
+	assert.match(ACP_NOTE_BASH, /killed/);
+	assert.match(ACP_NOTE_BASH, /STILL RUNNING|poll/);
 });
 
 test("codemode note names no pi tools: the live script surface is the truth (issue #48 follow-up)", () => {
 	// pi's active set varies per session (defaultTools, --tools, /reload); ls is
 	// a builtin the default set omits, so a hard-coded callable list makes the
 	// model call tools.<name>() entries the scripts cannot resolve.
-	for (const name of ["read", "ls", "grep", "find", "edit", "write", "bash"]) {
+	for (const name of ["read", "ls", "grep", "find", "edit", "write", "bash", "powershell"]) {
 		assert.equal(CODEMODE_NOTE.includes(`tools.${name}`), false);
 	}
 	// The note must still redirect work into scripts and hand the model the
@@ -186,15 +203,15 @@ test("codemode note keeps returns small and recovers spills in-script, naming no
 	// (tokens are not bytes).
 	assert.match(CODEMODE_NOTE, /8 ?KB/);
 	assert.match(CODEMODE_NOTE, /output\.txt/);
-	for (const name of ["read", "ls", "grep", "find", "edit", "write", "bash"]) {
+	for (const name of ["read", "ls", "grep", "find", "edit", "write", "bash", "powershell"]) {
 		assert.equal(CODEMODE_NOTE.includes(`tools.${name}`), false);
 	}
 });
 
 test("codemode and ACP notes compose after the shared note", () => {
-	const out = buildFullPrompt(SYS, "", "hello", { codemodeOnly: true, acpToolsDirect: true });
+	const out = buildFullPrompt(SYS, "", "hello", { codemodeOnly: true, acpNote: ACP_NOTE_BASH });
 	const iShared = out.indexOf(TOOL_PRIORITY_NOTE);
-	const iAcp = out.indexOf(ACP_TOOL_NOTE);
+	const iAcp = out.indexOf(ACP_NOTE_BASH);
 	const iCode = out.indexOf(CODEMODE_NOTE);
 	assert.ok(iShared >= 0 && iAcp > iShared && iCode > iAcp);
 });
@@ -214,9 +231,9 @@ test("mixed codemode note states the pair call shape, defers single ops to direc
 });
 
 test("mixed codemode note and ACP note compose; the two codemode notes never ride together (issue #55)", () => {
-	const out = buildFullPrompt(SYS, "", "hello", { codemodeMixed: true, acpToolsDirect: true });
+	const out = buildFullPrompt(SYS, "", "hello", { codemodeMixed: true, acpNote: ACP_NOTE_BASH });
 	const iShared = out.indexOf(TOOL_PRIORITY_NOTE);
-	const iAcp = out.indexOf(ACP_TOOL_NOTE);
+	const iAcp = out.indexOf(ACP_NOTE_BASH);
 	const iMixed = out.indexOf(CODEMODE_MIXED_NOTE);
 	assert.ok(iShared >= 0 && iAcp > iShared && iMixed > iAcp);
 	const solo = buildFullPrompt(SYS, "", "hello", { codemodeMixed: true });
@@ -224,7 +241,7 @@ test("mixed codemode note and ACP note compose; the two codemode notes never rid
 	assert.equal(solo.includes(CODEMODE_MIXED_NOTE), true);
 });
 
-test("ACP note gating probes bash activity, not just config (factory level)", async () => {
+test("ACP note gating probes shell activity, not just config (factory level)", async () => {
 	type Probe = boolean | ((name: string) => boolean);
 	const mkHarness = (probe: Probe): Harness => {
 		const seen: { opts?: DriverTurnRequest } = {};
@@ -256,7 +273,7 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 			hasActiveTool:
 				typeof probe === "function"
 					? probe
-					: (name: string) => probe || name !== "bash",
+					: (name: string) => probe || (name !== "bash" && name !== "powershell"),
 		});
 		return { seen, streamSimple, dir };
 	};
@@ -267,21 +284,30 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 		const stale = mkHarness(() => {
 			throw new Error("stale pi handle after /reload");
 		});
+		// Issue #83: a Windows-style set with only powershell (no bash) must
+		// still get the note, naming powershell instead of bash.
+		const psOnly = mkHarness((name) => ["read", "powershell", "edit", "write"].includes(name));
 		try {
 			await runTurn(on, "hello", SYS);
 			await runTurn(off, "hello", SYS);
 			// A throwing probe is the stale-handle case (codemodeNote guards the
 			// same throw); the note must fall back to riding, not kill the turn.
 			await runTurn(stale, "hello", SYS);
-			assert.ok(String(on.seen.opts?.prompt).includes(ACP_TOOL_NOTE), "bash active: note rides the inline ACP prompt");
-			assert.equal(String(off.seen.opts?.prompt).includes(ACP_TOOL_NOTE), false, "bash inactive: the note must not advertise tools pi does not have");
-			assert.equal(String(off.seen.opts?.prompt).includes("view_file only read brain artifacts"), false, "bash inactive: no brain-artifact file-tool redirect");
-			assert.ok(String(stale.seen.opts?.prompt).includes(ACP_TOOL_NOTE), "throwing probe: note rides via the true fallback and the turn completes");
+			await runTurn(psOnly, "hello", SYS);
+			assert.ok(String(on.seen.opts?.prompt).includes(ACP_NOTE_ALL), "shells active: note rides the inline ACP prompt");
+			assert.equal(String(off.seen.opts?.prompt).includes("[ACP note:"), false, "no shell active: the note must not advertise tools pi does not have");
+			assert.equal(String(off.seen.opts?.prompt).includes("view_file only read brain artifacts"), false, "no shell active: no brain-artifact file-tool redirect");
+			assert.ok(String(stale.seen.opts?.prompt).includes(ACP_NOTE_BASH), "throwing probe: note rides via the fallback (no powershell off Windows) and the turn completes");
 			assert.ok(String(on.seen.opts?.prompt).includes(TOOL_PRIORITY_NOTE));
+			const psPrompt = String(psOnly.seen.opts?.prompt);
+			assert.ok(psPrompt.includes("Pi Bridge tools (read, powershell, edit, write)"), "powershell-only: note lists the active builtins");
+			assert.ok(psPrompt.includes("Pi Bridge powershell tool"), "powershell-only: note steers long commands to powershell");
+			assert.equal(psPrompt.includes("bash"), false, "powershell-only: no bash mention");
 		} finally {
 			fs.rmSync(on.dir, { recursive: true, force: true });
 			fs.rmSync(off.dir, { recursive: true, force: true });
 			fs.rmSync(stale.dir, { recursive: true, force: true });
+			fs.rmSync(psOnly.dir, { recursive: true, force: true });
 		}
 	});
 	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, AGY_BRIDGE_TOOLS: "none" }, async () => {
@@ -289,7 +315,7 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 		const none = mkHarness(true);
 		try {
 			await runTurn(none, "hello", SYS);
-			assert.equal(String(none.seen.opts?.prompt).includes(ACP_TOOL_NOTE), false, "bridgeTools=none: no ACP note");
+			assert.equal(String(none.seen.opts?.prompt).includes("[ACP note:"), false, "bridgeTools=none: no ACP note");
 			assert.equal(String(none.seen.opts?.prompt).includes("view_file only read brain artifacts"), false, "bridgeTools=none: no brain-artifact file-tool redirect");
 		} finally {
 			fs.rmSync(none.dir, { recursive: true, force: true });
@@ -744,8 +770,8 @@ test("buildFullPrompt: the update flag swaps the preamble, keeps the block shape
 	assert.equal(out.includes(SYSTEM_PROMPT_PREAMBLE), false, "the fresh preamble must not coexist with the update preamble");
 	assert.equal(out.split(SYSTEM_PROMPT_END).length, 2, "exactly one delimited block");
 	// Notes stay inside the block (same composition as the fresh block).
-	const noted = buildFullPrompt(SYS2, "", "hello", { sysPromptUpdate: true, acpToolsDirect: true });
-	assert.ok(noted.indexOf(ACP_TOOL_NOTE) < noted.indexOf(SYSTEM_PROMPT_END));
+	const noted = buildFullPrompt(SYS2, "", "hello", { sysPromptUpdate: true, acpNote: ACP_NOTE_BASH });
+	assert.ok(noted.indexOf(ACP_NOTE_BASH) < noted.indexOf(SYSTEM_PROMPT_END));
 });
 
 test("buildFullPrompt: update flag without a prompt is a plain passthrough", () => {
@@ -1170,8 +1196,8 @@ test("ACP: a compaction rotation ships fresh and resets the update count", async
 // toward their own extensions without the bridge inventing tool names.
 
 test("user prompt-append rides last inside the system prompt block (issue #59)", () => {
-	const out = buildFullPrompt(SYS, "", "hello", { acpToolsDirect: true, userAppend: "PREFER PI'S TODO" });
-	const order = [SYS, TOOL_PRIORITY_NOTE, ACP_TOOL_NOTE, "PREFER PI'S TODO", SYSTEM_PROMPT_END].map((s) => out.indexOf(s));
+	const out = buildFullPrompt(SYS, "", "hello", { acpNote: ACP_NOTE_BASH, userAppend: "PREFER PI'S TODO" });
+	const order = [SYS, TOOL_PRIORITY_NOTE, ACP_NOTE_BASH, "PREFER PI'S TODO", SYSTEM_PROMPT_END].map((s) => out.indexOf(s));
 	assert.ok(order.every((i) => i >= 0), "every piece present");
 	assert.deepEqual(order, [...order].sort((a, b) => a - b), "append lands after the bridge notes, before END");
 	assert.equal(out.split(SYSTEM_PROMPT_END).length, 2, "one block only");
@@ -1180,8 +1206,8 @@ test("user prompt-append rides last inside the system prompt block (issue #59)",
 test("empty userAppend is byte-identical to omitting it", () => {
 	assert.equal(buildFullPrompt(SYS, "", "hello", { userAppend: "" }), buildFullPrompt(SYS, "", "hello"));
 	assert.equal(
-		buildFullPrompt(SYS, "", "hello", { acpToolsDirect: true, userAppend: "" }),
-		buildFullPrompt(SYS, "", "hello", { acpToolsDirect: true }),
+		buildFullPrompt(SYS, "", "hello", { acpNote: ACP_NOTE_BASH, userAppend: "" }),
+		buildFullPrompt(SYS, "", "hello", { acpNote: ACP_NOTE_BASH }),
 	);
 });
 

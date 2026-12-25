@@ -18,13 +18,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PI_DEFAULT_TOOL_NAMES } from "./builtin-tools.ts";
 
 export const LEAN_AGENT_NAME = "pi-bridge-lean";
 
-/** pi's seven default builtins, the direct-call surface under bridgeTools
- *  "all" on ACP (mirrors bridge-catalog PI_DEFAULT_TOOLS; kept in sync by
- *  the catalog tests). */
-const DIRECT_TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
+
 
 export interface LeanAgentTool {
 	name: string;
@@ -54,7 +52,7 @@ export function leanAgentBody({
 	codemodeDirect?: boolean;
 }): string {
 	const available = new Set(tools.map((t) => t.name));
-	const direct = DIRECT_TOOL_NAMES.filter((n) => available.has(n));
+	const direct = PI_DEFAULT_TOOL_NAMES.filter((n) => available.has(n));
 	const parts: string[] = [
 		'You run embedded in pi as a lean agent: your only tool is call_mcp_tool, and it reaches exactly one MCP server, "pi-bridge" (the pi extension bridge).',
 		'Call it with ServerName "pi-bridge", ToolName set to the pi tool name, and Arguments set to that tool\'s arguments object.',

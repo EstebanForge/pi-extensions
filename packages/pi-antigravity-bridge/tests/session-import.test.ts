@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AcpDriver } from "../src/acp/driver.ts";
 import { convertReplayUpdates, SessionReplayImporter, stripBridgeScaffolding } from "../src/session-import.ts";
-import { buildFullPrompt, DIGEST_PREAMBLE, SYSTEM_PROMPT_PREAMBLE, TOOL_PRIORITY_NOTE } from "../src/provider.ts";
+import { acpToolNote, buildFullPrompt, DIGEST_PREAMBLE, SYSTEM_PROMPT_PREAMBLE, TOOL_PRIORITY_NOTE } from "../src/provider.ts";
 
 const FAKE_SERVER = fileURLToPath(new URL("./helpers/fake-acp-server.mjs", import.meta.url));
 
@@ -104,7 +104,7 @@ test("ACP session/list and session/load replay work over the connection", async 
 
 
 test("session replay strips bridge prompt scaffolding from user messages", () => {
-	const full = buildFullPrompt("You are pi.", "DIGEST BODY", "hello user", { acpToolsDirect: true });
+	const full = buildFullPrompt("You are pi.", "DIGEST BODY", "hello user", { acpNote: acpToolNote(["read", "bash", "edit", "write"]) });
 	assert.ok(full.includes(SYSTEM_PROMPT_PREAMBLE));
 	assert.ok(full.includes(DIGEST_PREAMBLE));
 	assert.ok(full.includes(TOOL_PRIORITY_NOTE));

@@ -201,7 +201,7 @@ export interface AgyConfig {
 	/** Which pi tools the MCP bridge exposes to agy: "none" (bridge off),
 	 *  "all" (every registered non-core-builtin tool incl. other Ask*
 	 *  delegations; pi 1.x builtin MCP/discovery tools ride the proxied pair on
-	 *  both engines, and ACP declares the seven default builtins directly;
+	 *  both engines, and ACP declares pi's core file and shell builtins (incl. powershell) directly;
 	 *  default - users expect the bridge working out of the box, and the
 	 *  "mcp" surface serves an empty catalog on installs without
 	 *  pi-mcp-adapter), "mcp" (pi-mcp-adapter tools, pi 1.x builtin MCP and

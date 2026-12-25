@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Pi's `powershell` builtin is now bridged on Windows (issue #83, thanks @ThatAmuzak): it joins the core file and shell builtins list (`PI_DEFAULT_TOOL_NAMES`, the lean-agent direct list, and the ACP note), so an active `powershell` tool reaches agy directly under `bridgeTools: "all"` on ACP instead of falling back to agy's native `run_command` (which the reporter observed running legacy Windows PowerShell 5.1). Note the behavior change: bridged `powershell` runs pi-side and is not gated by `approvals.mode` or `skipPermissions` (like bridged bash on ACP), and permission extensions matching only `bash` do not match it. The ACP note now gates on an active `bash` or `powershell` and is built from the tools actually active in pi (it lists only those builtins and names the active shell, `acpToolNote()`), and the tool-priority note says "Pi Bridge shell tool" instead of naming bash only. [src/bridge-catalog.ts](src/bridge-catalog.ts), [src/lean-agent.ts](src/lean-agent.ts), [src/provider.ts](src/provider.ts), [docs/ENGINES.md](docs/ENGINES.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [tests/bridge-catalog.test.ts](tests/bridge-catalog.test.ts), [tests/lean-agent.test.ts](tests/lean-agent.test.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts), [tests/sysprompt-agent.test.ts](tests/sysprompt-agent.test.ts).
+
 ## [1.24.2] - 2026-12-25
 
 ### Added

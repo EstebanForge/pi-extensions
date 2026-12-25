@@ -1,4 +1,5 @@
 import { DEDICATED_GATE_TOOL_NAMES } from "./approval-gate.ts";
+import { PI_DEFAULT_TOOL_NAMES } from "./builtin-tools.ts";
 import type { BridgeTools, Engine } from "./config.ts";
 import { POLL_TOOL_NAME } from "./provider.ts";
 import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.ts";
@@ -23,8 +24,9 @@ export const CALL_TOOL_NAME = "bridge_call_tool";
 const MAX_DESC_NAMES_CHARS = 4000;
 const MAX_INFO_TOOLS_PER_CALL = 20;
 
-/** Pi's seven built-in default tools; only these stay always-loaded when active. */
-const PI_DEFAULT_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+/** Pi's core file and shell builtins; only these stay always-loaded when
+ *  active. */
+const PI_DEFAULT_TOOLS = new Set<string>(PI_DEFAULT_TOOL_NAMES);
 /** Strictly read-only core builtins eligible for MCP readOnlyHint. */
 const PI_READ_ONLY_BUILTINS = new Set(["read", "grep", "find", "ls"]);
 /** MCP tool annotations for provably read-only tools; probe-verified 2026-12-20
@@ -114,7 +116,7 @@ export function bridgedPiTools(
 				// ACP must declare pi's default builtins directly: undeclared tools
 				// fall through to agy's native twins (run_command, view_file),
 				// unreachable pi-side and past the poll machinery. Limited to the
-				// seven defaults. codemode is the one core builtin that also
+				// core file and shell builtins (powershell included, issue #83). codemode is the one core builtin that also
 				// bridges in `all` (issue #55): pi's own default coexistence
 				// surface, proxied by partitionBridgeTools on both engines so the
 				// script source stays one bridge_call_tool argument. stream-json

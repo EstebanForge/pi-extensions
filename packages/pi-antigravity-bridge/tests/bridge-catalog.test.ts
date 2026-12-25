@@ -372,22 +372,28 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "codemode",
 		]);
 		expect(names(bridgedPiTools(tools, active, "all", new Set(), "acp"))).toEqual([
-			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "read", "bash", "codemode",
+			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "read", "bash", "powershell", "codemode",
 		]);
 	});
 
-	it("keeps core non-default builtins out of all mode; codemode bridges when active (issue #55)", () => {
+	it("bridges powershell directly on ACP all mode, keeps core builtins out of stream-json (issue #83)", () => {
+		// powershell is a core file/shell builtin (Windows-only, opt-in via
+		// defaultTools/--tools): it rides the direct catalog on ACP like bash,
+		// while stream-json keeps every core builtin out.
+		expect(names(bridgedPiTools(tools, active, "all", new Set(), "acp"))).toContain("powershell");
+		expect(names(bridgedPiTools(tools, active, "all", new Set(), "stream-json"))).not.toContain("powershell");
+		expect(names(bridgedPiTools(tools, active, "all", new Set(), "stream-json"))).not.toContain("bash");
+		// Inactive powershell never bridges (non-Windows / default toolset).
+		expect(names(bridgedPiTools(tools, ["read", "bash"], "all", new Set(), "acp"))).not.toContain("powershell");
 		for (const engine of ["stream-json", "acp"] as const) {
-			const result = names(bridgedPiTools(tools, active, "all", new Set(), engine));
-			expect(result).not.toContain("powershell");
-			expect(result).toContain("codemode");
+			expect(names(bridgedPiTools(tools, active, "all", new Set(), engine))).toContain("codemode");
 		}
 	});
 
 	it("all mode routes codemode through the proxied pair on both engines (issue #55)", () => {
 		for (const engine of ["stream-json", "acp"] as const) {
 			const { direct, proxied } = partitionBridgeTools(bridgedPiTools(tools, active, "all", new Set(), engine));
-			expect(direct.map((t) => t.name)).toEqual(engine === "acp" ? ["read", "bash"] : []);
+			expect(direct.map((t) => t.name)).toEqual(engine === "acp" ? ["read", "bash", "powershell"] : []);
 			expect(proxied.map((t) => t.name)).toContain("codemode");
 		}
 	});
@@ -445,7 +451,7 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 
 	it("routes builtin MCP tools to the proxied pair, never direct", () => {
 		const { direct, proxied } = partitionBridgeTools(bridgedPiTools(tools, active, "all", new Set(), "acp"));
-		expect(direct.map((t) => t.name)).toEqual(["read", "bash"]);
+		expect(direct.map((t) => t.name)).toEqual(["read", "bash", "powershell"]);
 		expect(proxied.map((t) => t.name)).toEqual(["mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "codemode"]);
 	});
 

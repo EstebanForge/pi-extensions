@@ -27,7 +27,7 @@ src/daily-log.ts      daily NDJSON support log (one file per day, 14-day retenti
 src/redact.ts         redactText(): pattern-based secret scrubbing for free text, word-boundary anchored, applied where stderr tails and error strings leave their holders
 src/ask-tool.ts       the AskAntigravity one-shot delegation tool (model/thinking defaults)
 src/mcp-server.ts     MCP tool bridge server: ferries tools/list + tools/call; calls park in the provider round-trip. Also the approval park: POST /approval (ticket early-ack) + GET /approval/<id>, fail-closed on timeout/unwired/close
-src/bridge-catalog.ts the live bridge catalog: filters pi's tools per tools/list AND per tools/call by the active set, bridgeTools mode, /agy tools hides, the bridge's own tools, and the engine (ACP "all" declares pi's seven default builtins directly; stream-json keeps the default-builtin-free catalog; pi 1.x builtin MCP/tool_search tools bridge through the info/call pair on BOTH engines, issue #34)
+src/bridge-catalog.ts the live bridge catalog: filters pi's tools per tools/list AND per tools/call by the active set, bridgeTools mode, /agy tools hides, the bridge's own tools, and the engine (ACP "all" declares pi's core file and shell builtins directly, powershell included (issue #83); stream-json keeps the default-builtin-free catalog; pi 1.x builtin MCP/tool_search tools bridge through the info/call pair on BOTH engines, issue #34)
 src/mcp-registration.ts registers/unregisters the bridge in ~/.gemini/config/mcp_config.json for the stream-json CLI (per-pid, atomic, stale sweep) and flips our entries off around AskAntigravity spawns (refcounted; session start re-enables)
 src/approval-gate.ts  shadow tool factory (bash/write/edit): marker calls are ticket-verified approval round-trips, non-marker calls delegate; maps agy native tools onto the shadow surface
 src/approval-detect.ts third-party pi permission-extension detection; resolves approvals.gateMode auto (off until a gate extension exists)
@@ -92,8 +92,8 @@ Modules: `src/acp/jsonrpc.ts` (framing/correlation), `src/acp/home.ts` (private 
 (`AcpDriver`). Both engines implement `TurnDriver`; `provider.ts` depends on
 the interface only and is otherwise unchanged. ACP is also where the bridge
 catalog declares pi's builtins directly (`bridgeTools: "all"`; see
-[ENGINES.md](./ENGINES.md)) and where the `ACP_TOOL_NOTE` prompt steers long
-commands onto the bridge bash - on this engine a silent native command past
+[ENGINES.md](./ENGINES.md)) and where the `acpToolNote()` prompt steers long
+commands onto the bridge shell (bash or powershell) - on this engine a silent native command past
 the stall guard is killed agy-side with no result.
 
 Phase-2/3 additions (all ACP-only, verified live):
