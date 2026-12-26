@@ -61,6 +61,10 @@ export interface AcpDriverOptions {
 	extraEnv?: Record<string, string>;
 	/** Bridge registration for session/new AND session/load. */
 	mcpServers?: () => AcpMcpServer[];
+	/** Cumulative tools/list count served by the bridge (issue #87): the
+	 *  driver compares it against a spawn-time baseline to detect a process
+	 *  that skipped the MCP handshake (e.g. booted offline). */
+	mcpListCount?: () => number;
 	/** Gate B stopgap: how ACP turns synthesize usage while the server sends
 	 *  none. A function is resolved per turn (follows live config, like bin).
 	 *  Default "estimate". */
@@ -185,6 +189,10 @@ export class AcpDriver implements TurnDriver {
 	#agentInfo: { name?: string; title?: string } | undefined;
 	#homeTag = randomUUID().slice(0, 12);
 	#stagedHome: string | undefined;
+	/** Issue #87: first prompted turn of the current connection gets one MCP
+	 *  handshake check (spawn-time tools/list baseline). */
+	#mcpCheck: { conn: AcpConnection; baseline: number; done: boolean } | undefined;
+	#mcpRecycleSpent = false;
 
 	constructor(opts: AcpDriverOptions) {
 		this.#opts = opts;
@@ -402,6 +410,7 @@ export class AcpDriver implements TurnDriver {
 					turn.sessionId = created.sessionId;
 					this.#stats.sessionsCreated += 1;
 				} catch (err2) {
+					this.#recycleAfterSetupFailure(conn);
 					this.#failTurn(turn, `ACP session failed: ${describe(err2)}`);
 					return;
 				}
@@ -435,6 +444,7 @@ export class AcpDriver implements TurnDriver {
 					turn.request = request;
 				}
 			} else {
+				this.#recycleAfterSetupFailure(conn);
 				this.#failTurn(turn, `ACP session failed: ${describe(err)}`);
 				return;
 			}
@@ -459,6 +469,9 @@ export class AcpDriver implements TurnDriver {
 		try {
 			await this.#sessionStep(conn, turn, reused, () => this.#applyTurnConfig(conn, turn));
 		} catch (err) {
+			// Issue #87: a process booted offline can stay permanently poisoned
+			// (MCP handshake skipped); never reuse it after a setup failure.
+			this.#recycleAfterSetupFailure(conn);
 			this.#failTurn(turn, `ACP model selection failed: ${describe(err)}`);
 			return;
 		}
@@ -516,6 +529,7 @@ export class AcpDriver implements TurnDriver {
 				finished: true,
 				aborted: mapped.aborted,
 			});
+			this.#checkMcpHandshake(conn);
 		} catch (err) {
 			if (turn.closed) return;
 			const aborted = turn.aborted;
@@ -750,6 +764,38 @@ export class AcpDriver implements TurnDriver {
 		this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
 	}
 
+	/** Issue #87: after a setup failure, drop the connection so the next turn
+	 *  spawns a fresh process (a process booted offline can stay poisoned:
+	 *  its MCP handshake is skipped for its whole lifetime). Never kills a
+	 *  replacement that another path already spawned. */
+	#recycleAfterSetupFailure(conn: AcpConnection): void {
+		if (this.#conn !== conn) return;
+		this.#log("setup-failed-recycle", { pid: conn.pid });
+		this.#detachConn(true)?.kill();
+	}
+
+	/** Issue #87: on the first prompted turn of a connection, compare the
+	 *  bridge's tools/list count against the spawn-time baseline. No hit means
+	 *  the engine never loaded our MCP server: log it and recycle once for the
+	 *  next turn (capped until a later connection sees a hit, so a policy that
+	 *  really disables MCP cannot cause a respawn every turn). */
+	#checkMcpHandshake(conn: AcpConnection): void {
+		const check = this.#mcpCheck;
+		if (!check || check.done || check.conn !== conn || this.#conn !== conn) return;
+		check.done = true;
+		if ((this.#opts.mcpServers?.().length ?? 0) === 0) return;
+		const now = this.#opts.mcpListCount?.() ?? 0;
+		if (now > check.baseline) {
+			this.#mcpRecycleSpent = false;
+			return;
+		}
+		this.#log("mcp-handshake-missing", { pid: conn.pid, baseline: check.baseline, count: now });
+		if (this.#mcpRecycleSpent) return;
+		this.#mcpRecycleSpent = true;
+		this.#log("setup-failed-recycle", { pid: conn.pid, reason: "mcp-handshake-missing" });
+		this.#detachConn(true)?.kill();
+	}
+
 	#detachConn(preserveHome: boolean): AcpConnection | undefined {
 		const conn = this.#conn;
 		if (preserveHome && conn) {
@@ -812,6 +858,9 @@ export class AcpDriver implements TurnDriver {
 		});
 		this.#conn = conn;
 		this.#connElicitation = elicitationOn;
+		this.#mcpCheck = this.#opts.mcpListCount
+			? { conn, baseline: this.#opts.mcpListCount(), done: false }
+			: undefined;
 		this.#log("spawn", { bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin });
 		return conn.start().then(
 			() => {

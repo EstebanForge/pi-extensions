@@ -58,6 +58,9 @@ async function runDriver(
 		permissionParkMs?: number;
 		signal?: AbortSignal;
 		log?: (msg: string, data?: unknown) => void;
+		extraEnv?: Record<string, string>;
+		mcpServers?: () => Array<{ name: string; type: "http"; url: string; headers: Array<{ name: string; value: string }> }>;
+		mcpListCount?: () => number;
 		onHandle?: (
 			handle: Awaited<ReturnType<AcpDriver["run"]>>,
 			driver: AcpDriver,
@@ -69,7 +72,9 @@ async function runDriver(
 	const driver = new AcpDriver({
 		bin: process.execPath,
 		binArgs: [FAKE_SERVER],
-		extraEnv: { ACP_FAKE_SCENARIO: scenario, ACP_FAKE_LOG: logPath },
+		extraEnv: { ACP_FAKE_SCENARIO: scenario, ACP_FAKE_LOG: logPath, ...opts.extraEnv },
+		mcpServers: opts.mcpServers,
+		mcpListCount: opts.mcpListCount,
 		usageEstimate: opts.usageEstimate,
 		permissionPolicy: opts.permissionPolicy,
 		gateActive: opts.gateActive,
@@ -324,6 +329,120 @@ describe("acp/driver session reuse", () => {
 		const methods = sentRequests(run._logPath).map((r) => r.method);
 		assert.equal(methods.filter((m) => m === "session/load").length, 1);
 		assert.equal(methods.filter((m) => m === "session/prompt").length, 2);
+	});
+});
+
+describe("acp/driver offline-poison recovery (issue #87)", () => {
+	const secondTurn = async (run: DriverRun, conversationId?: string | null) => {
+		const handle = await run.driver.run({
+			cwd: path.dirname(run._logPath),
+			model: "gemini-3.8-flash",
+			effort: "low",
+			mode: "accept-edits",
+			skipPermissions: true,
+			...(conversationId ? { conversationId } : {}),
+			prompt: "again",
+		});
+		while ((await handle.next()) !== null) {}
+		return handle.outcome;
+	};
+
+	test("a config failure recycles the connection; the next turn runs on a fresh process", async () => {
+		const marker = path.join(tmpDir(), "config-marker");
+		const logs: string[] = [];
+		const run = await tracked("config-fail-once", {
+			prompt: "hi",
+			extraEnv: { ACP_FAKE_MARKER: marker },
+			log: (m) => logs.push(m),
+		});
+		const first = await run.handle.outcome;
+		assert.equal(first.status, "ERROR");
+		assert.match(first.error ?? "", /ACP model selection failed/);
+		const pid1 = run.driver.snapshot().pid;
+		const second = await secondTurn(run, first.conversationId);
+		assert.equal(second.status, "OK");
+		assert.equal(second.error, undefined, "the killed connection must not fail the next turn");
+		assert.notEqual(run.driver.snapshot().pid, pid1, "next turn spawns a fresh process");
+		assert.ok(logs.includes("setup-failed-recycle"));
+		assert.ok(logs.includes("stale-connection-exited"), "the killed connection exits without a live-turn error");
+	});
+
+	test("a session/new failure recycles the connection too", async () => {
+		const marker = path.join(tmpDir(), "new-marker");
+		const logs: string[] = [];
+		const run = await tracked("session-new-fail-once", {
+			prompt: "hi",
+			extraEnv: { ACP_FAKE_MARKER: marker },
+			log: (m) => logs.push(m),
+		});
+		const first = await run.handle.outcome;
+		assert.equal(first.status, "ERROR");
+		assert.match(first.error ?? "", /ACP session failed/);
+		const pid1 = run.driver.snapshot().pid;
+		const second = await secondTurn(run);
+		assert.equal(second.status, "OK");
+		assert.notEqual(run.driver.snapshot().pid, pid1);
+		assert.ok(logs.includes("setup-failed-recycle"));
+	});
+
+	test("a config failure on a reused connection recycles it", async () => {
+		const logs: string[] = [];
+		const run = await tracked("config-fail-second-turn", { prompt: "hi", log: (m) => logs.push(m) });
+		const first = await run.handle.outcome;
+		assert.equal(first.status, "OK");
+		const pid1 = run.driver.snapshot().pid;
+		const second = await secondTurn(run, SESSION_ID);
+		assert.equal(second.status, "ERROR");
+		assert.match(second.error ?? "", /ACP model selection failed/);
+		assert.ok(logs.includes("setup-failed-recycle"));
+		const third = await secondTurn(run, SESSION_ID);
+		assert.equal(third.status, "OK");
+		assert.notEqual(run.driver.snapshot().pid, pid1);
+	});
+
+	test("missing MCP handshake recycles once; a tools/list hit keeps the connection", async () => {
+		const mcpServers = () => [
+			{ name: "pi-bridge", type: "http" as const, url: "http://127.0.0.1:1/mcp", headers: [] },
+		];
+		// No tools/list hit: warn + recycle once for the next turn.
+		let count = 0;
+		const logs: string[] = [];
+		const run = await tracked("happy", {
+			prompt: "hi",
+			mcpServers,
+			mcpListCount: () => count,
+			log: (m) => logs.push(m),
+		});
+		assert.equal((await run.handle.outcome).status, "OK");
+		assert.ok(logs.includes("mcp-handshake-missing"));
+		const pid1 = run.driver.snapshot().pid;
+		const t2 = await secondTurn(run);
+		assert.equal(t2.status, "OK");
+		const pid2 = run.driver.snapshot().pid;
+		assert.notEqual(pid2, pid1, "recycled after the missing handshake");
+		// Cap: no second recycle until a tools/list hit is seen.
+		const t3 = await secondTurn(run);
+		assert.equal(t3.status, "OK");
+		assert.equal(run.driver.snapshot().pid, pid2, "at most one recycle while hits stay missing");
+
+		// A tools/list hit during the first turn: no recycle, same process.
+		let hits = 0;
+		const logs2: string[] = [];
+		const run2 = await tracked("happy", {
+			prompt: "hi",
+			mcpServers,
+			mcpListCount: () => hits,
+			log: (m) => logs2.push(m),
+			onSessionBound: () => {
+				hits = 1;
+			},
+		});
+		assert.equal((await run2.handle.outcome).status, "OK");
+		assert.equal(logs2.includes("mcp-handshake-missing"), false);
+		const pidA = run2.driver.snapshot().pid;
+		const t4 = await secondTurn(run2);
+		assert.equal(t4.status, "OK");
+		assert.equal(run2.driver.snapshot().pid, pidA, "healthy connection kept");
 	});
 });
 

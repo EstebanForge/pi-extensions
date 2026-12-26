@@ -90,10 +90,13 @@ export interface McpServerHandle {
 	token: string;
 	/** Approval-gate park controls (docs/TODO.md 2.5). */
 	approvals: ApprovalParkApi;
+	/** How many tools/list requests this surface has served (issue #87: proof
+	 *  that the engine actually loaded our MCP server). */
+	toolsListed: () => number;
 	/** Serve another bridge surface on this listener behind its own token.
 	 *  Requests carrying that token reach `deps`; requests carrying `token`
 	 *  keep reaching the deps passed to startMcpServer. remove() revokes it. */
-	addRoute: (deps: McpBridgeDeps) => { token: string; remove: () => void };
+	addRoute: (deps: McpBridgeDeps) => { token: string; remove: () => void; toolsListed: () => number };
 	close: () => Promise<void>;
 }
 
@@ -314,7 +317,11 @@ export async function startMcpServer(
 	const approvalTimeoutMs = opts.approvalTimeoutMs ?? APPROVAL_PARK_TIMEOUT_MS;
 	const approvalTerminalTtlMs = opts.approvalTerminalTtlMs ?? 30_000;
 
+	// Per-surface tools/list count (issue #87): the driver verifies the
+	// engine really loaded this MCP server on a fresh connection.
+	const listCounts = new WeakMap<McpBridgeDeps, number>();
 	const listHandler = async (surface: McpBridgeDeps) => {
+		listCounts.set(surface, (listCounts.get(surface) ?? 0) + 1);
 		const tools = surface.listTools();
 		log("list-tools", { count: tools.length });
 		return { tools };
@@ -683,10 +690,15 @@ export async function startMcpServer(
 					port,
 					token,
 					approvals: approvalsApi,
+					toolsListed: () => listCounts.get(deps) ?? 0,
 					addRoute: (routeDeps) => {
 						const routeToken = crypto.randomBytes(24).toString("hex");
 						routes.set(routeToken, routeDeps);
-						return { token: routeToken, remove: () => void routes.delete(routeToken) };
+						return {
+							token: routeToken,
+							remove: () => void routes.delete(routeToken),
+							toolsListed: () => listCounts.get(routeDeps) ?? 0,
+						};
 					},
 					close: async () => {
 						// Pending approvals fail closed on shutdown: the hook gets a

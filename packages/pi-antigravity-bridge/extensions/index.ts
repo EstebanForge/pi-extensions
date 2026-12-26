@@ -428,6 +428,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			return await answerElicitationForm(req, lockedUi, signal);
 		},
 		log: acpLog,
+		// Issue #87: per-connection MCP handshake evidence (tools/list count).
+		mcpListCount: () => mcpHandle?.toolsListed() ?? 0,
 		mcpServers: () => {
 			const handle = mcpHandle;
 			if (!handle) return [];

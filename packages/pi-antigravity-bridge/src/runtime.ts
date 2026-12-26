@@ -120,7 +120,7 @@ interface Member {
 	port: SessionPort;
 	bridge?: McpBridgeDeps;
 	log?: (event: string, data?: unknown) => void;
-	route?: { token: string; remove(): void };
+	route?: { token: string; remove(): void; toolsListed(): number };
 }
 
 const NO_TURN = "no active antigravity turn; the pi tool bridge only works while an antigravity model is streaming";
@@ -269,6 +269,7 @@ class Realm implements BridgeRealm {
 				token: route.token,
 				realmToken: server.token,
 				approvals: server.approvals,
+				toolsListed: () => route.toolsListed(),
 				close: async () => route.remove(),
 			},
 		};

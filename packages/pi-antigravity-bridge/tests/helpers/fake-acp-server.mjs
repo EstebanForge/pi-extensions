@@ -64,6 +64,7 @@ let streaming = false;
 let cancellationIgnored = false;
 let promptCount = 0;
 let newSessionCount = 0;
+let configCalls = 0;
 const timers = [];
 
 // Mimic a slow signal handler: intercept SIGTERM and linger before dying, so
@@ -264,6 +265,13 @@ async function handle(msg) {
         error(id, -32000, "Authentication required", { message: "run /agy auth-manual" });
         return;
       }
+      if (scenario === "session-new-fail-once" && process.env.ACP_FAKE_MARKER) {
+        if (!fs.existsSync(process.env.ACP_FAKE_MARKER)) {
+          fs.writeFileSync(process.env.ACP_FAKE_MARKER, "1");
+          error(id, -32000, "session/new unavailable offline");
+          return;
+        }
+      }
       result(id, {
         sessionId,
         modes: { currentModeId: "default", availableModes: [] },
@@ -359,6 +367,18 @@ async function handle(msg) {
       return;
 
     case "session/set_config_option":
+      if (params?.configId === "model") configCalls += 1;
+      if (scenario === "config-fail-once" && process.env.ACP_FAKE_MARKER) {
+        if (!fs.existsSync(process.env.ACP_FAKE_MARKER)) {
+          fs.writeFileSync(process.env.ACP_FAKE_MARKER, "1");
+          error(id, -32000, "config unavailable offline");
+          return;
+        }
+      }
+      if (scenario === "config-fail-second-turn" && configCalls >= 2) {
+        error(id, -32000, "config unavailable offline");
+        return;
+      }
       result(id, {
         configOptions: [
           { id: params.configId, currentValue: params.value, options: [], type: "select", name: params.configId, category: params.configId },
