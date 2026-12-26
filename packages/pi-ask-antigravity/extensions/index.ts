@@ -20,9 +20,8 @@
  * Two modes (agent decides per call):
  *   - omit conversationId  -> one-shot, agy starts fresh
  *   - pass conversationId   -> resume that agy conversation (full context)
- * The id is discovered on fresh runs by snapshotting agy's conversations dir
- * before spawn and diffing after (agy -p never prints it). This is the one
- * technique borrowed from antigravity-acp's scan.ts.
+ * Runs use `--output-format stream-json`: agy reports its own conversation id
+ * in the init event (issue #85), so no conversations-dir guessing is needed.
  *
  * Env:  AGY_BIN (binary path), AGY_EXTRA_ARGS (extra args; whitespace-split,
  *       so values containing spaces are not supported).
@@ -50,26 +49,23 @@ import {
 	buildAgyArgs,
 	buildFinalPrompt,
 	buildTimeBudgetNotice,
+	createAgyStreamReader,
 	MAX_TIMEOUT_MINUTES,
 	compareVersionsDesc,
-	CONVERSATIONS_DIR,
 	CONV_ID_RE,
 	configPaths,
 	createStopHandler,
 	createWakeSender,
-	DEFAULT_LINE_BUF_MAX_CHARS,
 	filterHiddenModels,
 	levelToTier,
 	loadLayeredRaw,
 	mergeCatalog,
-	newConversationId,
 	parseModelLine,
 	resolveAgyModel,
 	resolveSpawnTarget,
 	RunSpawnError,
 	runProcess,
 	saveLayeredConfig,
-	snapshotConversations,
 	summarizePrompt,
 	tryReadJson,
 	type Mode,
@@ -88,8 +84,6 @@ const DEFAULT_TIMEOUT_MIN = 30;
 const STATUS_INTERVAL_MS = 1000;
 const STATUS_TAIL_CHARS = 160;
 const DISCOVERY_TIMEOUT_MS = 8_000;
-const DISCOVERY_POLL_ATTEMPTS = 5;
-const DISCOVERY_POLL_MS = 100;
 
 // renderCall / renderResult preview limits (match pi-claude-bridge).
 const PREVIEW_MAX_CHARS = 1000;
@@ -369,7 +363,6 @@ const isBridgeInstalled = (): boolean => {
 	});
 };
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Query `agy models`. Returns [] on any failure (non-fatal). */
 export async function discoverModels(binary: string): Promise<ModelEntry[]> {
@@ -424,10 +417,10 @@ function extraArgs(): string[] {
 	return raw ? raw.split(/\s+/).filter((s) => s.length > 0) : [];
 }
 
-// --- Conversation discovery: shared peer adapter ---------------------------
-// The .db snapshot / new-id pick / /proc FD disambiguation technique lives
-// in pi-ask-shared (peers/antigravity.ts): snapshotConversations +
-// newConversationId. CONVERSATIONS_DIR (env-overridable) is exported there.
+// --- Conversation ids: stream-json init event (issue #85) ------------------
+// agy reports its own conversation id on the stream (`createAgyStreamReader`
+// in pi-ask-shared); the old conversations-dir snapshot guessing could bind
+// a concurrent run's id and is no longer used here.
 // --- Full-context export (opt-in includeContext) --------------------------
 // NOTE: duplicated per pi-ask-* package (each is self-contained). Duck-typed
 // over role/content to tolerate AgentMessage's union + custom message types.
@@ -530,16 +523,14 @@ interface ProcessRunOptions {
 	workdir: string;
 	timeoutMin: number;
 	startAt: number;
-	/** Mutated in place: conversationId discovery, stderr, durationMs. */
+	/** Mutated in place: conversationId (from agy's stream), stderr, durationMs. */
 	details: AgyDetails;
 	isContinuation: boolean;
-	snapshot: ReturnType<typeof snapshotConversations> | null;
 	/** Blocking passes pi's per-run signal; background passes none on purpose: a later Esc must not kill a detached run. */
 	signal?: AbortSignal;
 	/** Blocking only: throttled progress partials. */
 	onPartial?: (text: string) => void;
-	/** Background only: hands over the tree-kill switch plus the live child
-	 *  handle (pid for the FD-disambiguation poll) as soon as the child exists. */
+	/** Background only: hands over the tree-kill switch as soon as the child exists. */
 	onSpawn?: (kill: () => void, proc: ChildProcess) => void;
 	/** Background only: the child closed; discovery/classification still running. Arms the stop handler's finishing guard. */
 	onClose?: () => void;
@@ -549,8 +540,10 @@ interface ProcessRunOutcome {
 	exitCode: number;
 	aborted: boolean;
 	timedOut: boolean;
-	/** Full stdout, trimmed. Empty means the headless auto-deny failure mode. */
+	/** Full answer text (result.response or accumulated deltas), trimmed. */
 	answerText: string;
+	resultStatus?: string;
+	resultError?: string;
 }
 
 /** Tool-result shape this extension returns; keeps the background helper's literals narrow. */
@@ -560,79 +553,44 @@ interface AskToolResult {
 }
 
 /**
- * Spawns agy -p, accumulates stdout, runs conversation-id discovery (during
- * the run via the /proc FD resolver, then the post-exit scan fallback), and
- * resolves when the process tree closes.
+ * Spawns agy -p with --output-format stream-json, reads the NDJSON events for
+ * the conversation id and answer text, and resolves when the process tree
+ * closes (issue #85: no conversations-dir guessing).
  */
 async function runAgyProcess(opts: ProcessRunOptions): Promise<ProcessRunOutcome> {
-	const { binary, args, workdir, timeoutMin, startAt, details, isContinuation, snapshot, signal, onPartial, onSpawn, onClose } = opts;
-	let out = "";
+	const { binary, args, workdir, timeoutMin, startAt, details, isContinuation, signal, onPartial, onSpawn, onClose } = opts;
+	const reader = createAgyStreamReader();
 
 	const statusInterval = onPartial
 		? setInterval(() => {
 				const elapsed = Math.floor((Date.now() - startAt) / 1000);
-				const tail = out.slice(-STATUS_TAIL_CHARS);
+				const tail = reader.state.partialText.slice(-STATUS_TAIL_CHARS);
 				const text = tail ? `(running ${elapsed}s)\n…${tail}` : `(running ${elapsed}s)`;
 				onPartial(text);
 			}, STATUS_INTERVAL_MS)
 		: null;
 
 	try {
-		// Concurrent bind poll: while agy is ALIVE, the pid-based /proc FD
-		// resolver can disambiguate when a concurrent agy also drops a new
-		// .db. runProcess hands us the kill switch plus the spawned process
-		// through onSpawn; the pid is only useful while the tree lives, and
-		// the post-exit scan below is the fallback once it is gone.
-		let bindDuringRun: Promise<void> = Promise.resolve();
-
 		const outcome = await runProcess({
 			binary,
 			args,
 			cwd: workdir,
 			timeoutMs: timeoutMin * 60_000,
 			signal,
-			// Raw chunks stream live so the status tail matches the old
-			// during-run accumulation. The 1MB valve lives in runProcess for
-			// stdoutRaw; this accumulator applies the original's own valve
-			// (past 1MB, keep the last 100k) so a pathological stream cannot
-			// balloon memory through the live tail.
+			// NDJSON events feed the reader; no raw stdout accumulation needed.
 			onChunk: (chunk) => {
-				out += chunk;
-				if (out.length > DEFAULT_LINE_BUF_MAX_CHARS) out = out.slice(-100_000);
+				reader.push(chunk);
 			},
 			onSpawn: (kill, proc) => {
-				// Hand the kill switch to the background registry first, then
-				// start the bind poll against the live pid.
 				onSpawn?.(kill, proc);
-				if (!isContinuation && snapshot && proc.pid) {
-					bindDuringRun = (async () => {
-						for (let attempt = 0; attempt < DISCOVERY_POLL_ATTEMPTS; attempt++) {
-							if (details.conversationId) return;
-							if (proc.exitCode !== null) return; // agy gone: scan useless now
-							const found = newConversationId(CONVERSATIONS_DIR, snapshot, {
-								pid: proc.pid,
-							});
-							if (found) {
-								details.conversationId = found;
-								return;
-							}
-							await sleep(DISCOVERY_POLL_MS);
-						}
-					})().catch(() => {
-						/* best-effort: a bind error must never fail an otherwise-OK turn */
-					});
-				}
 			},
 		});
 
 		if (statusInterval) clearInterval(statusInterval);
 		// runProcess resolves only on stream close: the child is gone, output
-		// drained; discovery/classification still runs below.
+		// drained; classification still runs below.
 		onClose?.();
-
-		// Let the during-run bind poll finish (it bails immediately once agy
-		// has exited, so this rarely blocks).
-		await bindDuringRun;
+		reader.end();
 
 		// stderr feeds notes and wake messages, not forensics; runProcess
 		// applies the same 64k cap the inline accumulator used to.
@@ -642,22 +600,19 @@ async function runAgyProcess(opts: ProcessRunOptions): Promise<ProcessRunOutcome
 		details.timedOut = outcome.timedOut;
 		details.durationMs = Date.now() - startAt;
 
-		// For a fresh run, discover the conversation id agy just created
-		// (agy -p never prints it). Retry briefly since agy may flush its
-		// SQLite DB a moment after the process closes. A continuation run
-		// reuses the provided id (already set on details).
-		if (!isContinuation && !details.conversationId && snapshot) {
-			for (let attempt = 0; attempt < DISCOVERY_POLL_ATTEMPTS; attempt++) {
-				const found = newConversationId(CONVERSATIONS_DIR, snapshot);
-				if (found) {
-					details.conversationId = found;
-					break;
-				}
-				await sleep(DISCOVERY_POLL_MS);
-			}
+		// Fresh runs take the id agy reported on its stream; a continuation
+		// keeps the id it was given (agy echoes it, never a new one).
+		if (!isContinuation && reader.state.conversationId) {
+			details.conversationId = reader.state.conversationId;
 		}
 
-		return { ...outcome, answerText: out.trim() };
+		const answerText = (reader.state.answerText || reader.state.partialText).trim();
+		return {
+			...outcome,
+			answerText,
+			...(reader.state.resultStatus !== undefined ? { resultStatus: reader.state.resultStatus } : {}),
+			...(reader.state.resultError !== undefined ? { resultError: reader.state.resultError } : {}),
+		};
 	} catch (err) {
 		// Preserve the extension's spawn-error contract (fixed message).
 		if (err instanceof RunSpawnError) throw new AgySpawnError("failed to spawn agy");
@@ -691,6 +646,14 @@ function shapeFinalText(details: AgyDetails, outcome: ProcessRunOutcome, timeout
 		const note = details.stderr.trim()
 			? `agy exited with status ${outcome.exitCode}: ${details.stderr.trim()}`
 			: `agy exited with status ${outcome.exitCode}`;
+		return text ? `${text}\n\n[${note}]` : note;
+	}
+
+	// A non-success result.status is a failure even when the process exits 0
+	// (issue #85: the stream reports errors the exit code does not).
+	if (outcome.resultStatus !== undefined && outcome.resultStatus !== "SUCCESS") {
+		const reason = outcome.resultError ? `: ${outcome.resultError}` : "";
+		const note = `agy reported ${outcome.resultStatus}${reason}`;
 		return text ? `${text}\n\n[${note}]` : note;
 	}
 
@@ -1186,16 +1149,14 @@ export default async function (
 			}
 
 			// Continuity: if a conversationId is provided AND validates as an agy
-			// id (UUID-ish DB stem, never a leading-dash flag), resume it; otherwise
-			// snapshot the conversations dir so we can discover the new id agy
-			// creates (agy -p never prints it). This is the one mechanism
-			// borrowed from antigravity-acp's scan.ts. Validation rejects values
-			// that could misbind on agy's arg parser (e.g. --dangerously-skip-
-			// permissions passed as the token after --conversation).
+			// id (UUID-ish DB stem, never a leading-dash flag), resume it; a fresh
+			// run takes the id agy reports on its stream-json init event (#85).
+			// Validation rejects values that could misbind on agy's arg parser
+			// (e.g. --dangerously-skip-permissions passed as the token after
+			// --conversation).
 			const rawConvId = params.conversationId;
 			const isContinuation =
 				typeof rawConvId === "string" && rawConvId.length > 0 && CONV_ID_RE.test(rawConvId);
-			const snapshot = isContinuation ? null : snapshotConversations(CONVERSATIONS_DIR);
 
 			const mode: Mode = (params.mode as Mode | undefined) ?? "accept-edits";
 			// Plan runs stage a restricted reviewer agent: its tools list has NO
@@ -1267,6 +1228,7 @@ export default async function (
 				addDirs: contextFile ? [askContextDir()] : [],
 				extraArgs: extraArgs(),
 				prompt: effectivePrompt,
+				outputFormat: "stream-json",
 			});
 
 			const details: AgyDetails = {
@@ -1363,7 +1325,6 @@ export default async function (
 					startAt: start,
 					details,
 					isContinuation,
-					snapshot,
 					signal,
 					onPartial: onUpdate
 						? (text) => {
@@ -1377,7 +1338,8 @@ export default async function (
 
 				const finalText = shapeFinalText(details, outcome, timeoutMin);
 
-				if (outcome.aborted || outcome.timedOut || outcome.exitCode !== 0) {
+				const resultFailed = outcome.resultStatus !== undefined && outcome.resultStatus !== "SUCCESS";
+				if (outcome.aborted || outcome.timedOut || outcome.exitCode !== 0 || resultFailed) {
 					return { content: [{ type: "text", text: finalText }], details };
 				}
 
@@ -1510,7 +1472,6 @@ export default async function (
 			startAt: o.startAt,
 			details: o.details,
 			isContinuation: o.isContinuation,
-			snapshot: o.isContinuation ? null : snapshotConversations(CONVERSATIONS_DIR),
 			onSpawn: (kill) => {
 				kills.set(runId, kill);
 			},
@@ -1521,7 +1482,8 @@ export default async function (
 				const finalText = shapeFinalText(o.details, outcome, o.timeoutMin);
 				const elapsedS = Math.round((Date.now() - o.startAt) / 1000);
 				const handle = o.details.conversationId ? `conversationId=${o.details.conversationId}` : undefined;
-				const failed = outcome.timedOut || outcome.exitCode !== 0 || !outcome.answerText;
+				const resultFailed = outcome.resultStatus !== undefined && outcome.resultStatus !== "SUCCESS";
+				const failed = outcome.timedOut || outcome.exitCode !== 0 || !outcome.answerText || resultFailed;
 				// The settle latch makes /agy-stop and shutdown win races
 				// against this handler: a false return means their wake went out.
 				const settled = registry.settle(runId, {
@@ -1532,9 +1494,11 @@ export default async function (
 						? `timeout after ${o.timeoutMin}m`
 						: outcome.exitCode !== 0
 							? `exit status ${outcome.exitCode}`
-							: !outcome.answerText
-								? "agy exited cleanly but produced no output"
-								: undefined,
+							: resultFailed
+								? `agy reported ${outcome.resultStatus}${outcome.resultError ? `: ${outcome.resultError}` : ""}`
+								: !outcome.answerText
+									? "agy exited cleanly but produced no output"
+									: undefined,
 				});
 				if (!settled) return;
 				if (outcome.timedOut) {
@@ -1543,6 +1507,15 @@ export default async function (
 				} else if (outcome.exitCode !== 0) {
 					const reason = o.details.stderr.trim().slice(0, 400) || `exit status ${outcome.exitCode}`;
 					sendWake({ toolLabel: "agy", runId, ok: false, elapsedS, error: reason, handle });
+				} else if (resultFailed) {
+					sendWake({
+						toolLabel: "agy",
+						runId,
+						ok: false,
+						elapsedS,
+						error: `agy reported ${outcome.resultStatus}${outcome.resultError ? `: ${outcome.resultError}` : ""}`,
+						handle,
+					});
 				} else if (!outcome.answerText) {
 					sendWake({ toolLabel: "agy", runId, ok: false, elapsedS, error: "agy exited cleanly but produced no output (headless auto-deny?)", handle });
 				} else {

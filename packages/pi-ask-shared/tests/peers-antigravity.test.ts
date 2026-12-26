@@ -295,6 +295,13 @@ describe("buildAgyArgs", () => {
 		expect(args).not.toContain("--model");
 		expect(args).not.toContain("--effort");
 	});
+
+	it("adds --output-format stream-json only when requested (issue #85)", () => {
+		expect(buildAgyArgs({ ...base })).not.toContain("--output-format");
+		const args = buildAgyArgs({ ...base, outputFormat: "stream-json" });
+		expect(args[args.indexOf("--output-format") + 1]).toBe("stream-json");
+		expect(args[args.length - 2]).toBe("-p");
+	});
 });
 
 describe("CONV_ID_RE", () => {

@@ -362,34 +362,3 @@ test("spawn failure wakes as failed and releases suppression once", async () => 
 	assert.equal(sup.releases[0].mock.calls.length, 1);
 });
 
-test("/agy-stop during the finishing window refuses instead of discarding the answer", async () => {
-	writeFake(150);
-	const { state, tool } = await register();
-	const stop = state.commands.get("agy-stop");
-	assert.ok(stop);
-
-	const result = await tool.execute(
-		"t11",
-		{ prompt: "answer on the way", background: true },
-		undefined,
-		undefined,
-		runCtx(),
-	);
-	assert.match(result.content[0].text, /Background run bg_[0-9a-f]+ started/);
-
-	// The suppression release fires at close, so this wait ends inside the
-	// finishing window, well before discovery's ~500ms sweep settles the run.
-	await waitFor(() => sup.releases.length > 0 && sup.releases[0].mock.calls.length > 0, "close");
-	const notify = vi.fn();
-	await stop("", runCtx({ ui: { notify } }));
-	assert.match(notify.mock.calls[0][0], /already finished/);
-	assert.match(notify.mock.calls[0][0], /being delivered/);
-
-	await waitFor(() => state.sendMessage.mock.calls.length > 0, "wake");
-	const [msg] = state.sendMessage.mock.calls[0];
-	assert.match(msg.content, /finished/);
-	assert.match(msg.content, /FAKE AGY OUTPUT/);
-	assert.match(msg.content, /[Nn]o resume handle/);
-	assert.doesNotMatch(msg.content, /FAILED/);
-	assert.equal(state.sendMessage.mock.calls.length, 1);
-});

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Concurrent `AskAntigravity` runs can no longer bind another session's `conversationId` and edit the wrong workspace (issue #85, thanks @alesierraalta): runs pass `--output-format stream-json` and take the id agy reports in the `init` event, with `result.conversation_id` as backup; the conversations-dir snapshot and FD-disambiguation guessing is removed. A missing id leaves the handle empty instead of guessing, and a non-success `result.status` fails even when the process exits 0. [extensions/index.ts](extensions/index.ts), [tests/conversation.test.ts](tests/conversation.test.ts), [tests/fixtures/fake-agy.mjs](tests/fixtures/fake-agy.mjs).
+
 ## [1.3.9] - 2026-12-20
 
 ### Changed

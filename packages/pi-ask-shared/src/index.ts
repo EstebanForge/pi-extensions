@@ -9,6 +9,7 @@ export {
 	type SaveResult,
 } from "./config.ts";
 export { compareVersionsDesc } from "./versions.ts";
+export * from "./agy-stream.ts";
 export * from "./peers/antigravity.ts";
 export * from "./peers/claude.ts";
 export * from "./peers/codex.ts";

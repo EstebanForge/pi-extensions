@@ -41,7 +41,7 @@ function makeArgvCapturingAgyBin(argvFile: string): string {
 	const script = [
 		"#!/usr/bin/env bash",
 		`printf '%s\\0' "$@" > ${JSON.stringify(argvFile)}`,
-		"echo FAKE OUTPUT",
+		`echo '{"event":"result","result":{"status":"SUCCESS","response":"FAKE OUTPUT"}}'`,
 		"exit 0",
 		"",
 	].join("\n");
@@ -126,6 +126,7 @@ test("plan run never carries the skip flag, even with the reviewer agent staged"
 	);
 	assert.ok(argv.includes("--agent"), "plan run stages the restricted reviewer agent (damper)");
 	assert.ok(argv.includes("--mode"), "mode flag is passed");
+	assert.equal(argv[argv.indexOf("--output-format") + 1], "stream-json", "run reads agy's own conversation id from the stream (#85)");
 });
 
 test("plan continuation runs withhold the flag too", async () => {

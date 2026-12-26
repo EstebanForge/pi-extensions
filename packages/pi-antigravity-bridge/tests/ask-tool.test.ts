@@ -325,7 +325,7 @@ function makeArgvCapturingAgyBin(argvFile: string): string {
 	const script = [
 		"#!/usr/bin/env bash",
 		`printf '%s\\0' "$@" > ${JSON.stringify(argvFile)}`,
-		"echo ok",
+		`printf '%s\\n' '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'`,
 		"exit 0",
 		"",
 	].join("\n");

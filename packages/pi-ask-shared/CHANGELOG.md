@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `buildAgyArgs` accepts an opt-in `outputFormat: "stream-json"`, and `createAgyStreamReader()` parses agy's NDJSON stream incrementally (conversation id from the `init` event's top-level `conversation_id`, live `agent_response` deltas, final `result` response/status/error) so Ask consumers never guess a conversation id from the conversations directory (issue #85, thanks @alesierraalta). The legacy snapshot/diff helpers stay exported for compatibility. [src/agy-stream.ts](src/agy-stream.ts), [src/peers/antigravity.ts](src/peers/antigravity.ts), [tests/agy-stream.test.ts](tests/agy-stream.test.ts).
+
 ## [0.1.9] - 2026-12-25
 
 ### Changed

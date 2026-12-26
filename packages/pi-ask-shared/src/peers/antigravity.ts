@@ -410,6 +410,9 @@ export interface BuildAgyArgsOptions {
 	/** Pre-split env extras (AGY_EXTRA_ARGS); plan runs strip the skip flag. */
 	extraArgs: string[];
 	prompt: string;
+	/** Machine-readable NDJSON output (agy reports its own conversation id);
+	 *  opt-in because installed consumers expect plain text (issue #85). */
+	outputFormat?: "stream-json";
 }
 
 /** Build the `agy` argv for a `-p` run. Pure function so tests can pin the
@@ -445,6 +448,7 @@ export function buildAgyArgs(opts: BuildAgyArgsOptions): string[] {
 		args.push("--dangerously-skip-permissions");
 	}
 	if (opts.conversationId) args.push("--conversation", opts.conversationId);
+	if (opts.outputFormat === "stream-json") args.push("--output-format", "stream-json");
 	args.push("--print-timeout", `${opts.timeoutMinutes}m`);
 	for (const dir of opts.addDirs ?? []) args.push("--add-dir", dir);
 	args.push("-p", opts.prompt);
@@ -452,10 +456,12 @@ export function buildAgyArgs(opts: BuildAgyArgsOptions): string[] {
 	return args;
 }
 
-// --- Conversation discovery (the one technique borrowed from antigravity-acp) --
-// agy -p does NOT print the conversation id, so for a fresh prompt we snapshot
-// the conversations dir before spawn and pick the single new .db after. For a
-// continued call we pass --conversation <id> and agy reuses it (no new file).
+// --- Conversation discovery (legacy fallback; issue #85) ---------------------
+// Ask consumers now pass --output-format stream-json and read the id agy
+// reports itself (agy-stream.ts). The snapshot/diff helpers below remain
+// exported for compatibility with existing consumers; do not use them to
+// bind a fresh run when concurrent runs may be active: a single new .db can
+// belong to another session.
 
 export const CONVERSATIONS_DIR =
 	process.env.AGY_CONVERSATIONS_DIR ||
