@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in codemode native-tool routing policy (issue #86, thanks @atztao): with `codemodeNativeTools: "deny"` (env `AGY_CODEMODE_NATIVE_TOOLS`) under ACP + `bridgeTools: "codemode"`, a session-scoped PreToolUse hook rejects the overlapping native file/shell tools (`read_file`, `write_file`, `edit_file`, `run_command` and the legacy write/edit aliases) and tells the model to do the work through Pi codemode, but only when codemode and the matching pi capability are active (partial coverage: `read_file`→`read`, `run_command`→`bash` or `powershell`); writes inside agy's `artifactDirectoryPath` stay allowed, bridge MCP tools and unrelated native tools are untouched, and the routing group sorts before the approval-gate group with a server-side short-circuit so no approval dialog appears for a policy-denied call. It controls execution only and fails open on hook errors/timeouts (a routing preference, not a sandbox). `/agy doctor` reports the state. [src/codemode-policy.ts](src/codemode-policy.ts), [src/approval-hook.ts](src/approval-hook.ts), [src/acp/connection.ts](src/acp/connection.ts), [src/acp/driver.ts](src/acp/driver.ts), [src/mcp-server.ts](src/mcp-server.ts), [src/runtime.ts](src/runtime.ts), [src/config.ts](src/config.ts), [extensions/index.ts](extensions/index.ts), [README.md](README.md), [tests/codemode-policy.test.ts](tests/codemode-policy.test.ts), [scripts/probe-codemode-policy.mjs](scripts/probe-codemode-policy.mjs).
+
 ### Changed
 
 - The codemode prompt notes now point scripts to pi's `api()` lookup instead of the legacy `searchTools`/`describeTool` helpers, and no longer claim codemode takes only one argument (agy adds a `toolSummary` argument on eager MCP tools; issue #84, thanks @atztao). The mixed note drops the obsolete `codemode.json` manifest hint, and the lean-agent fallback text follows the same wording. [src/provider.ts](src/provider.ts), [src/lean-agent.ts](src/lean-agent.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts), [tests/lean-agent.test.ts](tests/lean-agent.test.ts).

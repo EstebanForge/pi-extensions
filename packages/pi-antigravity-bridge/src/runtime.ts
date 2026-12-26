@@ -27,6 +27,8 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { logsDir } from "./config.ts";
+import type { CodemodePolicyState } from "./codemode-policy.ts";
+import { routingHookScriptPath } from "./approval-hook.ts";
 import { unregisterBridgeServer } from "./mcp-registration.ts";
 import { startMcpServer, type McpBridgeDeps, type McpServerHandle, type McpStartResult } from "./mcp-server.ts";
 import { SessionStore, type AgySession } from "./sessions.ts";
@@ -114,6 +116,11 @@ export interface BridgeRealm {
 	 *  mid-session gateTools change must not drift from the staged matcher. */
 	setApprovalGateTools(gateTools: "changes" | "all"): void;
 	approvalGateTools(): "changes" | "all";
+	/** Codemode native-tool routing policy latched for this session (issue
+	 *  #86); null when inactive. The approval server short-circuits covered
+	 *  tools with this instead of parking them. */
+	setCodemodeNativePolicy(state: CodemodePolicyState | null): void;
+	codemodeNativePolicy(): CodemodePolicyState | null;
 }
 
 interface Member {
@@ -137,6 +144,7 @@ class Realm implements BridgeRealm {
 	#server: McpServerHandle | null = null;
 	#closing: Promise<void> = Promise.resolve();
 	#approvalGateTools: "changes" | "all" = "changes";
+	#codemodeNativePolicy: CodemodePolicyState | null = null;
 
 	setApprovalGateTools(gateTools: "changes" | "all"): void {
 		this.#approvalGateTools = gateTools;
@@ -144,6 +152,14 @@ class Realm implements BridgeRealm {
 
 	approvalGateTools(): "changes" | "all" {
 		return this.#approvalGateTools;
+	}
+
+	setCodemodeNativePolicy(state: CodemodePolicyState | null): void {
+		this.#codemodeNativePolicy = state;
+	}
+
+	codemodeNativePolicy(): CodemodePolicyState | null {
+		return this.#codemodeNativePolicy;
 	}
 
 	get store(): SessionStore {
@@ -240,6 +256,7 @@ class Realm implements BridgeRealm {
 				log: (event, data) => this.#log(event, data),
 				addDirConfig: false,
 				approvalGateTools: () => this.#approvalGateTools,
+				codemodeNativePolicy: () => this.#codemodeNativePolicy,
 			}),
 		));
 		let started: McpStartResult;
@@ -284,6 +301,7 @@ class Realm implements BridgeRealm {
 			const started = await starting;
 			await started.handle?.close();
 			fs.rmSync(approvalHookScriptPath(), { force: true });
+			fs.rmSync(routingHookScriptPath(), { force: true });
 			unregisterBridgeServer(process.pid);
 		})().catch(() => {
 			/* best effort */

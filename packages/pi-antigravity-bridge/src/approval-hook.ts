@@ -29,6 +29,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { routingMatcher } from "./codemode-policy.ts";
 import { bridgeMcpConfigDir } from "./mcp-server.ts";
 
 export const HOOK_GROUP = "pi-bridge-gate";
@@ -43,6 +44,75 @@ export const GATE_GROUP_PREFIX = "pi-bridge-gate";
 /** This session's group key. */
 export function gateGroupKey(pid: number = process.pid): string {
 	return `${GATE_GROUP_PREFIX}-${pid}`;
+}
+
+/** Routing-policy group key (issue #86). Sorts BEFORE the gate group key
+ *  (agy evaluates groups in alphabetical key order), so a policy deny hard-
+ *  blocks the call before the gate hook can park an approval dialog. */
+export function routingGroupKey(pid: number = process.pid): string {
+	return `pi-bridge-codemode-${pid}`;
+}
+
+/** Script path of the generated codemode routing policy hook. */
+export function routingHookScriptPath(dir: string = bridgeMcpConfigDir()): string {
+	return path.join(dir, `codemode-policy-${process.pid}.mjs`);
+}
+
+/** PreToolUse group for the codemode routing policy: anchored matcher over
+ *  the covered native tools, short timeout, static deny decisions (no HTTP). */
+export function buildRoutingGroup(scriptPath: string): Record<string, unknown> {
+	return {
+		enabled: true,
+		PreToolUse: [
+			{
+				matcher: routingMatcher(),
+				hooks: [
+					{
+						type: "command",
+						command: `node ${JSON.stringify(scriptPath)}`,
+						timeout: 10,
+					},
+				],
+			},
+		],
+	};
+}
+
+/** Merge one hook group into a staged home's config/hooks.json, preserving
+ *  every other group already there (user hooks, gate group). Unlike the gate
+ *  merge this never throws on an unreadable target: a routing preference
+ *  must not fail a turn. */
+export function mergeHookGroupIntoAcpHome(
+	stagedHome: string,
+	key: string,
+	group: Record<string, unknown>,
+): StageResult {
+	const target = path.join(stagedHome, "config", "hooks.json");
+	let merged: Record<string, unknown> = {};
+	try {
+		const existing = JSON.parse(fs.readFileSync(target, "utf8")) as unknown;
+		if (existing && typeof existing === "object" && !Array.isArray(existing)) {
+			merged = existing as Record<string, unknown>;
+		}
+	} catch {
+		/* absent or unparsable: the merge result carries only this group */
+	}
+	merged[key] = group;
+	const next = JSON.stringify(merged, null, 2) + "\n";
+	fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+	const tmp = `${target}.${process.pid}.tmp`;
+	try {
+		fs.writeFileSync(tmp, next, { mode: 0o600 });
+		fs.renameSync(tmp, target);
+	} catch (err) {
+		try {
+			fs.unlinkSync(tmp);
+		} catch {
+			/* nothing */
+		}
+		throw err;
+	}
+	return { wrote: true };
 }
 
 /** True if the process is running (EPERM counts: alive but not ours). */

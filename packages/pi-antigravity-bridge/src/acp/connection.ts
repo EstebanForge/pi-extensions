@@ -86,6 +86,10 @@ export interface AcpConnectionOptions {
 	/** mcpServers entries for session/new AND session/load (run 6: load takes
 	 *  the same param). Evaluated lazily per call. */
 	mcpServers?: () => AcpMcpServer[];
+	/** Extra hook groups to merge into the staged home at spawn (issue #86:
+	 *  the codemode routing policy). A throw is logged and ignored: it is a
+	 *  routing preference, never a fail-closed gate. */
+	extraStagedHooks?: (stagedHome: string) => void;
 	/** Permission policy for session/request_permission, evaluated per request:
 	 *  "auto" selects the first allow option; "deny" consults the human
 	 *  handler (parking) or fail-closes to the first reject option. Absent =
@@ -279,6 +283,13 @@ export class AcpConnection {
 			} catch (err) {
 				this.#releaseHome();
 				throw err;
+			}
+			if (this.#opts.extraStagedHooks) {
+				try {
+					this.#opts.extraStagedHooks(this.#stagedHome);
+				} catch (err) {
+					this.#opts.log("extra-staged-hooks-failed", { error: err instanceof Error ? err.message : String(err) });
+				}
 			}
 			if (this.#opts.leanAgent) {
 				try {

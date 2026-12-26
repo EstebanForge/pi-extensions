@@ -82,7 +82,8 @@ import {
 	type GateToolKind,
 } from "../src/approval-gate.ts";
 import { detectPermissionGateExtensions, resolveGateMode } from "../src/approval-detect.ts";
-import { hookScriptSource, removeGateHooks, stageGateHooks, sweepWorkspaceGateGroups } from "../src/approval-hook.ts";
+import { buildRoutingGroup, hookScriptSource, mergeHookGroupIntoAcpHome, removeGateHooks, routingGroupKey, routingHookScriptPath, stageGateHooks, sweepWorkspaceGateGroups } from "../src/approval-hook.ts";
+import { activeCodemodePolicy, routingHookScriptSource, type CodemodePolicyState } from "../src/codemode-policy.ts";
 import { StreamDriver } from "../src/driver.ts";
 import { AcpDriver } from "../src/acp/driver.ts";
 import { removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes, writeOwnBridgeEntry } from "../src/acp/home.ts";
@@ -258,6 +259,49 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let legacyFileAcpWarningShown = false;
 	let agySetupOffer: (() => Promise<void>) | null = null;
 	let agyMissingWarned = false;
+	// --- Codemode native-tool routing policy (issue #86) ---------------------
+	let codemodePolicyWarned = false;
+	const buildCodemodePolicy = ():
+		| { state: CodemodePolicyState; key: string; group: Record<string, unknown> }
+		| undefined => {
+		const cfg = loadConfig();
+		if (engine !== "acp" || cfg.bridgeTools !== "codemode" || cfg.codemodeNativeTools !== "deny" || leanAgent) {
+			return undefined;
+		}
+		let active: string[];
+		try {
+			active = pi.getActiveTools();
+		} catch {
+			return undefined;
+		}
+		const state = activeCodemodePolicy(active);
+		if (!state) return undefined;
+		try {
+			const scriptPath = routingHookScriptPath();
+			fs.mkdirSync(path.dirname(scriptPath), { recursive: true, mode: 0o700 });
+			fs.writeFileSync(scriptPath, routingHookScriptSource(state), { mode: 0o600 });
+			return { state, key: routingGroupKey(), group: buildRoutingGroup(scriptPath) };
+		} catch (err) {
+			if (!codemodePolicyWarned) {
+				codemodePolicyWarned = true;
+				fileLog.log("codemode-policy-staging-failed", { error: String(err) }, "warn");
+			}
+			return undefined;
+		}
+	};
+	const applyCodemodePolicyHooks = (stagedHome: string): void => {
+		const policy = buildCodemodePolicy();
+		realm.setCodemodeNativePolicy(policy?.state ?? null);
+		if (!policy) return;
+		try {
+			mergeHookGroupIntoAcpHome(stagedHome, policy.key, policy.group);
+		} catch (err) {
+			if (!codemodePolicyWarned) {
+				codemodePolicyWarned = true;
+				fileLog.log("codemode-policy-staging-failed", { error: String(err) }, "warn");
+			}
+		}
+	};
 	let agyVersionWarned = false;
 	let agyAuthHintWarned = false;
 	let agyVersionMessage = "";
@@ -428,6 +472,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			return await answerElicitationForm(req, lockedUi, signal);
 		},
 		log: acpLog,
+		// Issue #86: routing policy group merged into the staged home at spawn.
+		extraStagedHooks: applyCodemodePolicyHooks,
 		// Issue #87: per-connection MCP handshake evidence (tools/list count).
 		mcpListCount: () => mcpHandle?.toolsListed() ?? 0,
 		mcpServers: () => {
@@ -1303,6 +1349,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			}
 		}
 		void checkAgySetup(ctx, setupEngine);
+		// Codemode native-tool routing policy (issue #86): latch for this session.
+		realm.setCodemodeNativePolicy(buildCodemodePolicy()?.state ?? null);
 		// Legacy cleanup: users who ran the old consent-gated patcher still
 		// carry pi.invokeTool in their installed pi. Inert, but tell them once
 		// and offer /agy patch-cleanup. Never auto-edits the install.
@@ -2154,6 +2202,28 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				lines.push(
 					`  approval gate: dedicated (agy_bash, agy_write, agy_edit${config.approvals.gateTools === "all" ? ", agy_read, agy_tool" : ""}); third-party extensions matching bash/write/edit do not gate these calls, so approvals.mode=${config.approvals.mode} is the sole policy${config.approvals.mode === "allow" ? " (agy_* calls are NOT gated)" : ""}`,
 				);
+			}
+			// Codemode native-tool routing policy (issue #86).
+			if (config.codemodeNativeTools === "deny") {
+				const scopeOk = engine === "acp" && config.bridgeTools === "codemode" && !config.acp.leanAgentOptIn;
+				const policyState = scopeOk
+					? (() => {
+						try {
+							return activeCodemodePolicy(pi.getActiveTools());
+						} catch {
+							return null;
+						}
+					})()
+					: null;
+				if (policyState) {
+					lines.push(
+						`  codemode native tools: denied via PreToolUse policy (read=${policyState.read}, write=${policyState.write}, edit=${policyState.edit}, shell=${policyState.shell ?? "none"})`,
+					);
+				} else {
+					lines.push(
+						`  codemode native tools: policy inactive (${scopeOk ? "codemode tool is not active" : "needs engine acp, bridgeTools codemode, lean off"})`,
+					);
+				}
 			}
 			if (engine === "acp" && resolvedGateMode !== "off"
 				&& rawCliCheck.status === "ok" && agyVersionVerdict(rawCliCheck.raw, "1.5.12").status === "unsupported") {

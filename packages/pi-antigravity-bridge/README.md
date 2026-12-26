@@ -91,6 +91,10 @@ agy runs its own agent loop with native tools (`run_command`, `create_file`, `ed
 
 Full mechanics, configuration, and a sample gate extension: [docs/APPROVAL-GATE.md](docs/APPROVAL-GATE.md).
 
+## Codemode native-tool routing (opt-in, issue #86)
+
+With `bridgeTools: "codemode"` on ACP, agy still has its native file and shell tools, so the model can bypass Pi codemode. `codemodeNativeTools: "deny"` (default `"allow"`; env `AGY_CODEMODE_NATIVE_TOOLS`) stages a session-scoped PreToolUse hook that rejects the overlapping native tools — `read_file`, `write_file`, `edit_file`, `run_command` and the legacy write/edit aliases — and tells the model to do the work through Pi codemode (for example `tools.read` inside a codemode script). It only denies a tool when codemode and the matching pi capability are active in the session (partial coverage is normal: `read_file` needs `read`, `run_command` needs `bash` or `powershell`), and writes inside agy's own `artifactDirectoryPath` (brain artifacts, plans, spilled output) are allowed. Bridge MCP tools, unrelated native tools and approval rules are untouched. If the approval gate is also active, the routing group sorts before the gate group and the approval server short-circuits covered tools, so no approval dialog appears for a call the policy rejects. It controls execution, not tool visibility: the native tools stay in agy's tool list, and agy fails open on hook errors/timeouts, so treat it as a routing preference, not a sandbox. Requires `engine: "acp"`, `bridgeTools: "codemode"`, codemode active and lean mode off; `/agy doctor` shows the state and capabilities. A staging failure warns once and the turn continues. Applies to provider turns only, not AskAntigravity runs.
+
 ## Install
 
 > The bridge runs on pi's public APIs; the extension never edits your pi install.
@@ -226,6 +230,7 @@ For isolation when running any agent that executes commands without a confirmati
 | `AGY_APPROVALS` | Approval gate mode: `auto` (default; resolves to `shadow` only when a pi permission extension is detected), `shadow` (force the shadow-tool gate on; refuses to stage on non-builtin `bash`/`write`/`edit` collisions), `dedicated` (hidden `agy_bash`/`agy_write`/`agy_edit` tools that never replace builtins; third-party extensions matching `bash`/`write`/`edit` do not gate them, so `approvals.mode` is the sole policy), `off`. Unknown values fall back to `auto`, so a typo can never force the gate on. Wins over `config.approvals.gateMode`. Works on both engines: stream-json via `--add-dir`, ACP via the staged home's `config/hooks.json` (issue #18). |
 | `AGY_APPROVALS_MODE` | Fallback decision when no permission extension answers a gated call: `ask` (interactive prompt), `allow`, `deny` (headless default). Wins over `config.approvals.mode`. |
 | `AGY_APPROVALS_GATE_TOOLS` | Which agy native tools the gate covers: `changes` (default; `run_command` and the write/edit family) or `all` (every native tool call: reads map to `agy_read`, everything else to `agy_tool`; bridge MCP tools excluded; adds one round trip per native call; refuses `AskAntigravity` consults while the gate is active). Unknown values fall back to `changes` with a config warning. Wins over `config.approvals.gateTools`. |
+| `AGY_CODEMODE_NATIVE_TOOLS` | `allow` (default) or `deny`: under ACP + `bridgeTools: "codemode"`, `deny` rejects the overlapping native file/shell tools with a PreToolUse hook and steers the model to Pi codemode (issue #86; execution-only routing preference, fails open, not a sandbox). Unknown values fall back to `allow` with a config warning. Wins over `config.codemodeNativeTools`. |
 
 ## Debug logs
 

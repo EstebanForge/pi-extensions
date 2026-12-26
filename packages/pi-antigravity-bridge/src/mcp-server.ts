@@ -31,6 +31,7 @@ import {
 	SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/sdk/types.js";
 import { GATED_AGY_TOOL_SET, isBridgeOwnMcpCall } from "./approval-hook.ts";
+import { routingDenyReason, type CodemodePolicyState } from "./codemode-policy.ts";
 import type { McpToolDef } from "./bridge-catalog.ts";
 import { bridgeDir } from "./config.ts";
 import {
@@ -304,6 +305,9 @@ export async function startMcpServer(
 		/** Active tool coverage (approvals.gateTools). Read per request so a
 		 *  config change applies on the next hook without a listener restart. */
 		approvalGateTools?: () => "changes" | "all";
+		/** Codemode native-tool routing policy latched for the session (issue
+		 *  #86). Covered tools are denied before any park. */
+		codemodeNativePolicy?: () => CodemodePolicyState | null;
 		/** How long a settled park keeps answering polls so duplicate hook
 		 *  fires (same toolCall.id) share the decision. Default 30s. */
 		approvalTerminalTtlMs?: number;
@@ -485,6 +489,18 @@ export async function startMcpServer(
 			} catch {
 				res.writeHead(400, { "content-type": "application/json" }).end('{"error":"invalid payload"}');
 				return;
+			}
+			// Issue #86: when the codemode routing policy is active, covered native
+			// tools are denied before any park (hook order can no longer cause an
+			// approval dialog for a call the policy rejects).
+			const routingState = opts.codemodeNativePolicy?.();
+			if (routingState) {
+				const routingReason = routingDenyReason(payload.toolCall.name, payload.toolCall.args, { artifactDirectoryPath: payload.artifactDirectoryPath, cwd: payload.cwd }, routingState);
+				if (routingReason) {
+					log("codemode-policy-deny", { name: payload.toolCall.name });
+					denyDirect(res, routingReason);
+					return;
+				}
 			}
 			const gateTools = opts.approvalGateTools?.() ?? "changes";
 			// Defense in depth: in "changes" coverage the hooks matcher should

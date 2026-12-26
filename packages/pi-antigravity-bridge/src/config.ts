@@ -279,7 +279,20 @@ export interface AgyConfig {
 	 *  round-trip; this covers the rest. Default auto (off until a
 	 *  third-party permission extension is detected). See docs/TODO.md 2.5. */
 	approvals: GateConfig;
+	/** Routing preference for agy native file/shell tools under ACP +
+	 *  bridgeTools "codemode" (issue #86). "allow" (default): native tools
+	 *  behave as before. "deny": a session-scoped PreToolUse hook rejects the
+	 *  overlapping native tools (read_file, write_file, edit_file,
+	 *  run_command and legacy aliases) when the matching pi capability and
+	 *  codemode are active, telling the model to do the work through Pi
+	 *  codemode. It controls execution only (not tool visibility) and fails
+	 *  open on hook errors/timeouts: a routing preference, not a sandbox.
+	 *  Env AGY_CODEMODE_NATIVE_TOOLS wins over the file. */
+	codemodeNativeTools: CodemodeNativeTools;
 }
+
+/** See AgyConfig.codemodeNativeTools (issue #86). */
+export type CodemodeNativeTools = "allow" | "deny";
 
 export const DEFAULT_POLL_HANDOFF_AFTER = 3;
 export const MIN_POLL_HANDOFF_AFTER = 0;
@@ -313,6 +326,7 @@ const DEFAULTS: AgyConfig = {
 	turnTimeoutMin: 0, // placeholder: the real default is resolved per loadConfig call (defaultTurnTimeoutMin)
 	inactivityTimeoutMin: 5,
 	approvals: { gateMode: "auto", mode: "ask", gateTools: "changes" },
+	codemodeNativeTools: "allow",
 	acp: {
 		usageEstimate: "estimate",
 		sessionTimeoutMs: 20_000,
@@ -679,6 +693,22 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		}
 	}
 
+	// Issue #86: unknown values fall back to "allow" (never silently start
+	// rejecting native tools); a present-but-unparseable value warns.
+	const codemodeNativeRawValue = process.env.AGY_CODEMODE_NATIVE_TOOLS ?? file.codemodeNativeTools;
+	const codemodeNativeRaw = String(codemodeNativeRawValue ?? DEFAULTS.codemodeNativeTools).toLowerCase();
+	let codemodeNativeTools: CodemodeNativeTools;
+	if (codemodeNativeRaw === "allow" || codemodeNativeRaw === "deny") {
+		codemodeNativeTools = codemodeNativeRaw;
+	} else {
+		codemodeNativeTools = "allow";
+		if (codemodeNativeRawValue !== undefined) {
+			parseWarnings.push(
+				`codemodeNativeTools: ${JSON.stringify(codemodeNativeRawValue)} is not "allow" or "deny"; using default allow`,
+			);
+		}
+	}
+
 	const fileAcp = (typeof file.acp === "object" && file.acp !== null ? file.acp : {}) as Partial<AcpConfig>;
 	// Unknown values fall back to "estimate" (same narrow-parse pattern as
 	// gateMode: a typo must never silently change behavior).
@@ -759,6 +789,7 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		inactivityTimeoutMin,
 		agent,
 		approvals: { gateMode, mode: gateAskMode, gateTools },
+		codemodeNativeTools,
 		patchCleanupNotified: file.patchCleanupNotified === true,
 		streamJsonAcknowledged: file.streamJsonAcknowledged === true,
 		parseWarnings: parseWarnings.length > 0 ? parseWarnings : undefined,

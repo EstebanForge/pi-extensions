@@ -52,6 +52,13 @@ test("round-trip-fail names the bridge tool and reason", () => {
 	assert.equal(warnToastText("round-trip-fail"), "Bridge tool call failed: tool (unknown)");
 });
 
+test("codemode-policy-staging-failed names the error", () => {
+	assert.equal(
+		warnToastText("codemode-policy-staging-failed", { error: "EACCES" }),
+		"Codemode native-tool policy could not be staged: EACCES",
+	);
+});
+
 test("unknown events keep the generic shape", () => {
 	assert.equal(warnToastText("auth-required"), "Antigravity warning: auth-required");
 });

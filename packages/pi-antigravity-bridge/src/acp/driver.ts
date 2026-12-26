@@ -61,6 +61,8 @@ export interface AcpDriverOptions {
 	extraEnv?: Record<string, string>;
 	/** Bridge registration for session/new AND session/load. */
 	mcpServers?: () => AcpMcpServer[];
+	/** Extra hook groups merged into the staged home at spawn (issue #86). */
+	extraStagedHooks?: (stagedHome: string) => void;
 	/** Cumulative tools/list count served by the bridge (issue #87): the
 	 *  driver compares it against a spawn-time baseline to detect a process
 	 *  that skipped the MCP handshake (e.g. booted offline). */
@@ -835,6 +837,7 @@ export class AcpDriver implements TurnDriver {
 			extraEnv: this.#opts.extraEnv,
 			cwd,
 			mcpServers: this.#opts.mcpServers,
+			extraStagedHooks: this.#opts.extraStagedHooks,
 			log: (msg, data) => this.#log(msg, data),
 			// Fail-closed permissions: skipPermissions answers allow unless the
 			// approval gate is active; then (and for non-skip turns) a standing

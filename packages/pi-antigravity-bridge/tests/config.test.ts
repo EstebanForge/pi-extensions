@@ -28,6 +28,7 @@ function withoutAgyEnvs(run: () => void): void {
 		"AGY_INACTIVITY_TIMEOUT_MIN",
 		"AGY_DEFAULT_THINKING",
 		"AGY_HANDOFF",
+		"AGY_CODEMODE_NATIVE_TOOLS",
 	] as const;
 	const prevs = keys.map((k) => [k, process.env[k]] as const);
 	for (const k of keys) delete process.env[k];
@@ -737,5 +738,32 @@ test("config: handoff mode defaults to digest, env and file opt into sync, junk 
 		});
 	} finally {
 		fs.rmSync(p, { force: true });
+	}
+});
+
+test("config: codemodeNativeTools defaults allow, round-trips, env wins, junk warns (issue #86)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			assert.equal(loadConfig(p).codemodeNativeTools, "allow");
+			fs.writeFileSync(p, JSON.stringify({ codemodeNativeTools: "deny" }));
+			assert.equal(loadConfig(p).codemodeNativeTools, "deny");
+			saveConfig({ askTool: false }, p);
+			const raw = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, unknown>;
+			assert.equal(raw.codemodeNativeTools, "deny", "unrelated save keeps the value");
+		});
+		withoutAgyEnvs(() => {
+			process.env.AGY_CODEMODE_NATIVE_TOOLS = "allow";
+			assert.equal(loadConfig(p).codemodeNativeTools, "allow", "env wins over file");
+			delete process.env.AGY_CODEMODE_NATIVE_TOOLS;
+		});
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(p, JSON.stringify({ codemodeNativeTools: "sometimes" }));
+			const c = loadConfig(p);
+			assert.equal(c.codemodeNativeTools, "allow");
+			assert.ok((c.parseWarnings ?? []).some((line) => line.includes("codemodeNativeTools")));
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
 	}
 });

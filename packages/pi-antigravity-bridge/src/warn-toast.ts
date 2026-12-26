@@ -26,5 +26,8 @@ export function warnToastText(event: string, data?: unknown): string | null {
 	if (event === "turn-error") {
 		return `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
 	}
+	if (event === "codemode-policy-staging-failed") {
+		return `Codemode native-tool policy could not be staged: ${String(d.error ?? "unknown error")}`;
+	}
 	return `Antigravity warning: ${event}`;
 }
