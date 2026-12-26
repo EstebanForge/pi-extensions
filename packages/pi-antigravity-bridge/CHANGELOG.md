@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The codemode prompt notes now point scripts to pi's `api()` lookup instead of the legacy `searchTools`/`describeTool` helpers, and no longer claim codemode takes only one argument (agy adds a `toolSummary` argument on eager MCP tools; issue #84, thanks @atztao). The mixed note drops the obsolete `codemode.json` manifest hint, and the lean-agent fallback text follows the same wording. [src/provider.ts](src/provider.ts), [src/lean-agent.ts](src/lean-agent.ts), [tests/provider-sysprompt.test.ts](tests/provider-sysprompt.test.ts), [tests/lean-agent.test.ts](tests/lean-agent.test.ts).
+
 ### Fixed
 
 - An `agy acp` process booted offline (fail-closed plugin policy, MCP handshake skipped) is no longer reused after a setup failure (issue #87, thanks @ThatAmuzak): `AcpDriver` now recycles the connection when `session/new`, the post-load fresh session, or model/mode config apply fails, so the next turn spawns a fresh process and loads the Pi Bridge MCP server. As defense in depth, the first prompted turn of a connection compares the bridge's `tools/list` count against its spawn-time baseline (`mcpListCount`); a missing handshake logs `mcp-handshake-missing` and recycles once until a hit is seen, so an admin policy that really disables MCP cannot cause a respawn every turn. [src/acp/driver.ts](src/acp/driver.ts), [src/mcp-server.ts](src/mcp-server.ts), [src/runtime.ts](src/runtime.ts), [extensions/index.ts](extensions/index.ts), [tests/acp-driver.test.ts](tests/acp-driver.test.ts), [tests/helpers/fake-acp-server.mjs](tests/helpers/fake-acp-server.mjs), [scripts/probe-offline-acp.mjs](scripts/probe-offline-acp.mjs).

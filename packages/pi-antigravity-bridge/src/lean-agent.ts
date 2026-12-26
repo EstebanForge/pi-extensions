@@ -76,7 +76,7 @@ export function leanAgentBody({
 		if (cm?.description) parts.push(cm.description);
 		else
 			parts.push(
-				'Scripts run pi-side as the body of an async function: top-level await and return work; call pi tools as tools.<name>(args). ALL_TOOLS lists every callable tool, searchTools("<query>") ranks them, and describeTool("<name>") shows a call shape before you use it.',
+				'Scripts run pi-side as the body of an async function: top-level await and return work; call pi tools as tools.<name>(args). Before first use of a tool, return await api("<tool or namespace>") to see how to call it, or return await api({ query: "<what you want to do>" }) to search; ALL_TOOLS lists every callable tool.',
 			);
 		parts.push(COMPACT_RETURN_SENTENCE);
 	}

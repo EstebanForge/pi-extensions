@@ -343,21 +343,22 @@ export const ELICITATION_NOTE =
  *  scripts. Names no concrete tools (issue #48 follow-up): pi's active set
  *  varies per session and ALL_TOOLS only lists the live one, so any
  *  enumerated callable list invents tools.<name>() calls that cannot
- *  resolve. States codemode's own argument shape and the return-size hint
- *  (issue #52): agy lists pi-bridge tools lazily, so without the shape here
- *  fresh sessions burn a native read_file on codemode.json to learn it, and
- *  large returns spill to output.txt the model then reads natively. */
+ *  resolve. pi's codemode description says the input is "not JSON", so the
+ *  MCP argument shape is stated here (the manifest warning covers lazy
+ *  loading, issue #52), and large returns spill to output.txt the model then
+ *  reads natively. Discovery wording follows pi's api() lookup (issue #84). */
 export const CODEMODE_NOTE =
-	`This conversation runs in codemode configuration: pi tools other than codemode and any directly declared tools are not in your tool list; call pi tools from inside codemode scripts as tools.<name>(args). Scripts run pi-side as the body of an async function: top-level await and return work. ALL_TOOLS lists the tools your scripts can actually call, searchTools("<query>") ranks them, and describeTool("<name>") shows a call shape before you use one. codemode itself takes one argument, your script source: {"code": "<JavaScript>"}; its schema is stated here, so never read a codemode.json manifest to check it. Long or multi-step work belongs in one script, not many tool calls. ${COMPACT_RETURN_SENTENCE} Keep each script's return compact, roughly under 8 KB: larger returns can spill to a .system_generated/steps/<n>/output.txt file; if one appears anyway, read it with a codemode script, not a native read.`;
+	`This conversation runs in codemode configuration: pi tools other than codemode and any directly declared tools are not in your tool list; call pi tools from inside codemode scripts as tools.<name>(args). Scripts run pi-side as the body of an async function: top-level await and return work. Before first use of a tool, return await api("<tool or namespace>") to see how to call it (a large namespace may list only its tool names), or return await api({ query: "<what you want to do>" }) to search; ALL_TOOLS lists the tools your scripts can actually call. Pass the script to codemode as {"code": "<JavaScript>"}; its schema is stated here, so never read a codemode.json manifest to check it. Long or multi-step work belongs in one script, not many tool calls. ${COMPACT_RETURN_SENTENCE} Keep each script's return compact, roughly under 8 KB: larger returns can spill to a .system_generated/steps/<n>/output.txt file; if one appears anyway, read it with a codemode script, not a native read.`;
 
 /** Issue #55: shipped in bridgeTools "all" when the bridged catalog actually
  *  has codemode. CODEMODE_NOTE cannot ride there: its premise ("direct tools
  *  are not in your tool list") is false in a mixed catalog and it would
  *  contradict acpToolNote(). The mixed variant stays engine-neutral ("call
  *  tools directly", whichever surface the engine has) and states codemode's
- *  pair-call shape (#52: no manifest read) plus the compact-return hint. */
+ *  pair-call shape and the api() lookup (a proxied codemode shows the model
+ *  no description) plus the compact-return hint (issue #84). */
 export const CODEMODE_MIXED_NOTE =
-	`codemode is also available for batched or multi-step work: call bridge_call_tool with name "codemode" and arguments_json {"code": "<JavaScript source>"}; its schema is stated here, so never read a codemode.json manifest to check it. Call tools directly for single operations; a script earns its keep when several steps or tools compose into one answer. Scripts run pi-side as the body of an async function: top-level await and return work, and they call pi tools as tools.<name>(args); ALL_TOOLS lists the tools your scripts can actually call, searchTools("<query>") ranks them, and describeTool("<name>") shows a call shape before you use one. ${COMPACT_RETURN_SENTENCE} Keep each script's return compact, roughly under 8 KB: larger returns can spill to a .system_generated/steps/<n>/output.txt file; read it with a codemode script.`;
+	`codemode is also available for batched or multi-step work: call bridge_call_tool with name "codemode" and arguments_json {"code": "<JavaScript source>"}. Call tools directly for single operations; a script earns its keep when several steps or tools compose into one answer. Scripts run pi-side as the body of an async function: top-level await and return work, and they call pi tools as tools.<name>(args). Before first use of a tool in a script, return await api("<tool or namespace>") to see how to call it (a large namespace may list only its tool names), or return await api({ query: "<what you want to do>" }) to search; ALL_TOOLS lists the tools your scripts can actually call. ${COMPACT_RETURN_SENTENCE} Keep each script's return compact, roughly under 8 KB: larger returns can spill to a .system_generated/steps/<n>/output.txt file; read it with a codemode script.`;
 
 /** Appended after the tool-priority note when the engine's catalog actually
  *  declares pi's builtins directly (bridgeTools "all" on ACP). Built from the

@@ -78,8 +78,8 @@ describe("lean-agent body", () => {
 		assert.match(body, /ToolName "codemode"/);
 		assert.match(body, /tools\.<name>\(args\)/);
 		assert.match(body, /ALL_TOOLS/);
-		assert.match(body, /searchTools/);
-		assert.match(body, /describeTool/);
+		assert.match(body, /api\(/);
+		assert.doesNotMatch(body, /searchTools|describeTool/);
 		assert.match(body, /return only what the answer needs/);
 		assert.doesNotMatch(body, /tools\.read/);
 		assert.doesNotMatch(body, /tools\.bash/);

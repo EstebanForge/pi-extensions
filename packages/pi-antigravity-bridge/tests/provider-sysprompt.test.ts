@@ -180,7 +180,11 @@ test("codemode note names no pi tools: the live script surface is the truth (iss
 	// dynamic discovery surface instead of any enumerated list.
 	assert.match(CODEMODE_NOTE, /tools\.<name>\(args\)/);
 	assert.match(CODEMODE_NOTE, /ALL_TOOLS/);
-	assert.match(CODEMODE_NOTE, /describeTool/);
+	// Discovery follows pi 1.12's api() lookup, not the legacy helpers (#84).
+	assert.match(CODEMODE_NOTE, /api\(/);
+	assert.match(CODEMODE_NOTE, /query:/);
+	assert.doesNotMatch(CODEMODE_NOTE, /describeTool|searchTools/);
+	assert.doesNotMatch(CODEMODE_NOTE, /takes one argument/);
 });
 
 test("codemode note states the codemode argument shape so no manifest read is needed (issue #52)", () => {
@@ -219,10 +223,12 @@ test("codemode and ACP notes compose after the shared note", () => {
 test("mixed codemode note states the pair call shape, defers single ops to direct calls (issue #55)", () => {
 	assert.match(CODEMODE_MIXED_NOTE, /bridge_call_tool/);
 	assert.match(CODEMODE_MIXED_NOTE, /"code"/);
-	// Same #52 discipline as CODEMODE_NOTE: the shape is stated here.
-	assert.match(CODEMODE_MIXED_NOTE, /codemode\.json/);
 	assert.match(CODEMODE_MIXED_NOTE, /directly for single operations/);
 	assert.match(CODEMODE_MIXED_NOTE, /ALL_TOOLS/);
+	assert.match(CODEMODE_MIXED_NOTE, /api\(/);
+	assert.doesNotMatch(CODEMODE_MIXED_NOTE, /describeTool|searchTools/);
+	// A proxied codemode has no manifest of its own to read.
+	assert.doesNotMatch(CODEMODE_MIXED_NOTE, /codemode\.json/);
 	assert.match(CODEMODE_MIXED_NOTE, /return only what the answer needs/);
 	assert.match(CODEMODE_MIXED_NOTE, /under 8 KB/);
 	// CODEMODE_NOTE's premise is false in a mixed catalog: direct tools ARE
