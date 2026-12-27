@@ -28,7 +28,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { logsDir } from "./config.ts";
 import type { CodemodePolicyState } from "./codemode-policy.ts";
-import { routingHookScriptPath } from "./approval-hook.ts";
+import { removeRoutingHookScripts } from "./approval-hook.ts";
 import { unregisterBridgeServer } from "./mcp-registration.ts";
 import { startMcpServer, type McpBridgeDeps, type McpServerHandle, type McpStartResult } from "./mcp-server.ts";
 import { SessionStore, type AgySession } from "./sessions.ts";
@@ -301,7 +301,7 @@ class Realm implements BridgeRealm {
 			const started = await starting;
 			await started.handle?.close();
 			fs.rmSync(approvalHookScriptPath(), { force: true });
-			fs.rmSync(routingHookScriptPath(), { force: true });
+			removeRoutingHookScripts();
 			unregisterBridgeServer(process.pid);
 		})().catch(() => {
 			/* best effort */

@@ -53,19 +53,34 @@ export function routingGroupKey(pid: number = process.pid): string {
 	return `pi-bridge-codemode-${pid}`;
 }
 
-/** Script path of the generated codemode routing policy hook. */
-export function routingHookScriptPath(dir: string = bridgeMcpConfigDir()): string {
-	return path.join(dir, `codemode-policy-${process.pid}.mjs`);
+/** Script path of the generated codemode routing policy hook. `tag`
+ *  separates concurrent spawns' scripts (e.g. a hash of the staged home), so
+ *  a second session's spawn never overwrites the script the first is using. */
+export function routingHookScriptPath(dir: string = bridgeMcpConfigDir(), tag?: string): string {
+	return path.join(dir, `codemode-policy-${process.pid}${tag ? `-${tag}` : ""}.mjs`);
+}
+
+/** Removes every routing hook script this process wrote (teardown). */
+export function removeRoutingHookScripts(dir: string = bridgeMcpConfigDir()): void {
+	try {
+		for (const name of fs.readdirSync(dir)) {
+			if (name.startsWith(`codemode-policy-${process.pid}`) && name.endsWith(".mjs")) {
+				fs.rmSync(path.join(dir, name), { force: true });
+			}
+		}
+	} catch {
+		/* dir absent or unreadable: nothing to remove */
+	}
 }
 
 /** PreToolUse group for the codemode routing policy: anchored matcher over
  *  the covered native tools, short timeout, static deny decisions (no HTTP). */
-export function buildRoutingGroup(scriptPath: string): Record<string, unknown> {
+export function buildRoutingGroup(scriptPath: string, matcher: string): Record<string, unknown> {
 	return {
 		enabled: true,
 		PreToolUse: [
 			{
-				matcher: routingMatcher(),
+				matcher,
 				hooks: [
 					{
 						type: "command",

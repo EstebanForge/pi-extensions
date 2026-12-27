@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { normalizeAgyAgentName } from "./agents.ts";
+import { type CodemodeNativeRules, parseCodemodeNativeRules } from "./codemode-policy.ts";
 import { writeJsonAtomic } from "./atomic-write.ts";
 
 /** pi's agent dir (env override PI_CODING_AGENT_DIR, else ~/.pi/agent); every
@@ -289,6 +290,11 @@ export interface AgyConfig {
 	 *  open on hook errors/timeouts: a routing preference, not a sandbox.
 	 *  Env AGY_CODEMODE_NATIVE_TOOLS wins over the file. */
 	codemodeNativeTools: CodemodeNativeTools;
+	/** Extra native tools the codemode routing policy denies (issue #88), as
+	 *  native tool name -> Pi tool name (denied only while that Pi tool is
+	 *  active) or true (always denied while the policy is active). Only used
+	 *  while codemodeNativeTools is "deny"; default {} (no change). */
+	codemodeNativeRules: CodemodeNativeRules;
 }
 
 /** See AgyConfig.codemodeNativeTools (issue #86). */
@@ -327,6 +333,7 @@ const DEFAULTS: AgyConfig = {
 	inactivityTimeoutMin: 5,
 	approvals: { gateMode: "auto", mode: "ask", gateTools: "changes" },
 	codemodeNativeTools: "allow",
+	codemodeNativeRules: {},
 	acp: {
 		usageEstimate: "estimate",
 		sessionTimeoutMs: 20_000,
@@ -709,6 +716,13 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		}
 	}
 
+	// Issue #88: extra routing rules; invalid entries are dropped with a
+	// warning and never disable the base policy.
+	const codemodeNativeRules = parseCodemodeNativeRules(file.codemodeNativeRules, (message) => parseWarnings.push(message));
+	if (Object.keys(codemodeNativeRules).length > 0 && codemodeNativeTools !== "deny") {
+		parseWarnings.push('codemodeNativeRules: ignored while codemodeNativeTools is not "deny"');
+	}
+
 	const fileAcp = (typeof file.acp === "object" && file.acp !== null ? file.acp : {}) as Partial<AcpConfig>;
 	// Unknown values fall back to "estimate" (same narrow-parse pattern as
 	// gateMode: a typo must never silently change behavior).
@@ -790,6 +804,7 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		agent,
 		approvals: { gateMode, mode: gateAskMode, gateTools },
 		codemodeNativeTools,
+		codemodeNativeRules,
 		patchCleanupNotified: file.patchCleanupNotified === true,
 		streamJsonAcknowledged: file.streamJsonAcknowledged === true,
 		parseWarnings: parseWarnings.length > 0 ? parseWarnings : undefined,

@@ -767,3 +767,110 @@ test("config: codemodeNativeTools defaults allow, round-trips, env wins, junk wa
 		fs.rmSync(path.dirname(p), { recursive: true, force: true });
 	}
 });
+
+test("config: codemodeNativeRules parse, warn on bad entries and while switch is allow, and round-trip (issue #88)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			assert.deepEqual(loadConfig(p).codemodeNativeRules, {});
+			fs.writeFileSync(
+				p,
+				JSON.stringify({ codemodeNativeTools: "deny", codemodeNativeRules: { search_web: "web_search", schedule: true } }),
+			);
+			assert.deepEqual(loadConfig(p).codemodeNativeRules, { search_web: "web_search", schedule: true });
+			saveConfig({ askTool: false }, p);
+			const raw = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, unknown>;
+			assert.deepEqual(raw.codemodeNativeRules, { search_web: "web_search", schedule: true }, "unrelated save keeps the rules");
+		});
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(p, JSON.stringify({ codemodeNativeRules: { search_web: "web_search" } }));
+			const c = loadConfig(p);
+			assert.deepEqual(c.codemodeNativeRules, { search_web: "web_search" });
+			assert.ok(
+				(c.parseWarnings ?? []).some((line) => line.includes('codemodeNativeRules: ignored while codemodeNativeTools is not "deny"')),
+			);
+		});
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(
+				p,
+				JSON.stringify({
+					codemodeNativeTools: "deny",
+					codemodeNativeRules: { search_web: "web_search", "bad.name": true, read_file: "read", call_mcp_tool: true, schedule: false },
+				}),
+			);
+			const c = loadConfig(p);
+			assert.deepEqual(c.codemodeNativeRules, { search_web: "web_search" });
+			assert.ok((c.parseWarnings ?? []).length >= 4, "each bad entry warns");
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+
+test("config: codemodeNativeRules env override and per-entry warnings (issue #88)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(
+				p,
+				JSON.stringify({
+					codemodeNativeTools: "allow",
+					codemodeNativeRules: { search_web: "web_search" },
+				}),
+			);
+			// AGY_CODEMODE_NATIVE_TOOLS=deny wins over the file: rules are used, no ignored warning.
+			process.env.AGY_CODEMODE_NATIVE_TOOLS = "deny";
+			const denied = loadConfig(p);
+			assert.equal(denied.codemodeNativeTools, "deny");
+			assert.deepEqual(denied.codemodeNativeRules, { search_web: "web_search" });
+			assert.equal(
+				(denied.parseWarnings ?? []).some((line) => line.includes("codemodeNativeRules: ignored")),
+				false,
+				"env deny activates the rules",
+			);
+			delete process.env.AGY_CODEMODE_NATIVE_TOOLS;
+			// env allow wins over a file deny: rules are ignored with a warning.
+			fs.writeFileSync(
+				p,
+				JSON.stringify({
+					codemodeNativeTools: "deny",
+					codemodeNativeRules: { search_web: "web_search" },
+				}),
+			);
+			process.env.AGY_CODEMODE_NATIVE_TOOLS = "allow";
+			const allowed = loadConfig(p);
+			assert.equal(allowed.codemodeNativeTools, "allow");
+			assert.ok(
+				(allowed.parseWarnings ?? []).some((line) => line.includes("codemodeNativeRules: ignored")),
+				"env allow ignores the rules",
+			);
+			delete process.env.AGY_CODEMODE_NATIVE_TOOLS;
+		});
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(
+				p,
+				JSON.stringify({
+					codemodeNativeTools: "deny",
+					codemodeNativeRules: {
+						search_web: "web_search",
+						"bad.name": true,
+						read_file: "read",
+						call_mcp_tool: true,
+						schedule: false,
+					},
+				}),
+			);
+			const c = loadConfig(p);
+			assert.deepEqual(c.codemodeNativeRules, { search_web: "web_search" });
+			const warnings = c.parseWarnings ?? [];
+			assert.ok(warnings.some((line) => line.includes('"bad.name"')));
+			assert.ok(warnings.some((line) => line.includes("read_file is already covered")));
+			assert.ok(warnings.some((line) => line.includes("call_mcp_tool cannot be denied")));
+			assert.ok(warnings.some((line) => line.includes("codemodeNativeRules.schedule")));
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+

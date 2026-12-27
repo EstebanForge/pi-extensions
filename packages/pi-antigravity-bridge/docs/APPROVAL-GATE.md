@@ -1,6 +1,6 @@
 # Approval gate (agy native tools)
 
-> Related, opt-in and separate from the gate: `codemodeNativeTools: "deny"` stages a static PreToolUse routing hook that rejects overlapping native file/shell calls and steers the model to Pi codemode (issue #86). See the README section "Codemode native-tool routing". When both are active, the routing group sorts before the gate group and the approval server short-circuits covered tools, so no approval dialog appears for a policy-denied call.
+> Related, opt-in and separate from the gate: `codemodeNativeTools: "deny"` stages a static PreToolUse routing hook that rejects overlapping native file/shell calls and steers the model to Pi codemode (issue #86); `codemodeNativeRules` adds extra native tools (Pi-tool-gated or always denied) to the same hook (issue #88). See the README section "Codemode native-tool routing". When both are active, the routing group sorts before the gate group and the approval server short-circuits covered tools, so no approval dialog appears for a policy-denied call.
 
 agy is not a plain model: it runs its own agent loop with its own native tools (`run_command`, `create_file`, `edit_file`, ...). Those calls execute inside agy with no pi involvement, so pi's permission extensions never saw them. The approval gate closes that gap: agy native tool calls pass through a pi-side approval in a form the existing permission-extension ecosystem gates with zero changes.
 

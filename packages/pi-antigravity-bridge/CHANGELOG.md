@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Extra codemode native-tool routing rules (issue #88, thanks @atztao): `codemodeNativeRules` (default `{}`, only while `codemodeNativeTools: "deny"`) maps additional agy native tools to the Pi tool they are gated on (`"search_web": "web_search"`, `"invoke_subagent": "subagent"`) or to `true` for an unconditional deny while the policy is active (`"schedule": true`); the `ask_question` rule is skipped while `acp.elicitation` is on. Rules join the same routing hook matcher and approval-server short-circuit, resolve at each ACP spawn, reject base-map/reserved/badly-named entries with a config warning, and are listed per rule (denied or skipped, with the reason) in `/agy doctor`. Live-probed on agy 1.6.4 (`scripts/probe-codemode-rules.mjs`): `schedule`, `ask_question`, `search_web` and `invoke_subagent` all fire PreToolUse and honor a deny. Also fixed: the realm routing state now latches only after the hook merge succeeds, and doctor reports the staged policy when one exists.
+
 ## [1.24.4] - 2026-12-26
 
 ### Added

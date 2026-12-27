@@ -16,6 +16,7 @@
 // authentication instructions, patch-cleanup, and session clear. Config persists to
 // <agentDir>/antigravity-bridge/config.json so toggles survive restarts.
 
+import { createHash } from "node:crypto";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
@@ -83,7 +84,7 @@ import {
 } from "../src/approval-gate.ts";
 import { detectPermissionGateExtensions, resolveGateMode } from "../src/approval-detect.ts";
 import { buildRoutingGroup, hookScriptSource, mergeHookGroupIntoAcpHome, removeGateHooks, routingGroupKey, routingHookScriptPath, stageGateHooks, sweepWorkspaceGateGroups } from "../src/approval-hook.ts";
-import { activeCodemodePolicy, routingHookScriptSource, type CodemodePolicyState } from "../src/codemode-policy.ts";
+import { activeCodemodePolicy, routingHookScriptSource, routingMatcher, type CodemodePolicyState } from "../src/codemode-policy.ts";
 import { StreamDriver } from "../src/driver.ts";
 import { AcpDriver } from "../src/acp/driver.ts";
 import { removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes, writeOwnBridgeEntry } from "../src/acp/home.ts";
@@ -259,9 +260,17 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let legacyFileAcpWarningShown = false;
 	let agySetupOffer: (() => Promise<void>) | null = null;
 	let agyMissingWarned = false;
-	// --- Codemode native-tool routing policy (issue #86) ---------------------
+	// --- Codemode native-tool routing policy (issue #86, extra rules #88) ---
 	let codemodePolicyWarned = false;
-	const buildCodemodePolicy = ():
+	let codemodeStagingFailed = false;
+	// The policy state whose routing hook was last merged into a staged ACP home
+	// (undefined: none staged yet, or the last merge failed). The /agy doctor
+	// reads this, never an un-staged guess.
+	let stagedCodemodePolicy: CodemodePolicyState | undefined;
+	// Whether this session was the one that latched the shared realm's policy, so
+	// a second session starting or spawning never clears another session's state.
+	let realmPolicyOwned = false;
+	const buildCodemodePolicy = (stagedHome?: string):
 		| { state: CodemodePolicyState; key: string; group: Record<string, unknown> }
 		| undefined => {
 		const cfg = loadConfig();
@@ -274,13 +283,17 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		} catch {
 			return undefined;
 		}
-		const state = activeCodemodePolicy(active);
+		const state = activeCodemodePolicy(active, { rules: cfg.codemodeNativeRules, elicitation: cfg.acp.elicitation });
 		if (!state) return undefined;
 		try {
-			const scriptPath = routingHookScriptPath();
+			const source = routingHookScriptSource(state);
+			// Per-spawn script name: a second session's spawn never overwrites the
+			// script the first session's agy is still running.
+			const tag = stagedHome === undefined ? undefined : createHash("sha1").update(stagedHome).digest("hex").slice(0, 8);
+			const scriptPath = routingHookScriptPath(undefined, tag);
 			fs.mkdirSync(path.dirname(scriptPath), { recursive: true, mode: 0o700 });
-			fs.writeFileSync(scriptPath, routingHookScriptSource(state), { mode: 0o600 });
-			return { state, key: routingGroupKey(), group: buildRoutingGroup(scriptPath) };
+			fs.writeFileSync(scriptPath, source, { mode: 0o600 });
+			return { state, key: routingGroupKey(), group: buildRoutingGroup(scriptPath, routingMatcher(state)) };
 		} catch (err) {
 			if (!codemodePolicyWarned) {
 				codemodePolicyWarned = true;
@@ -290,12 +303,31 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		}
 	};
 	const applyCodemodePolicyHooks = (stagedHome: string): void => {
-		const policy = buildCodemodePolicy();
-		realm.setCodemodeNativePolicy(policy?.state ?? null);
-		if (!policy) return;
+		const policy = buildCodemodePolicy(stagedHome);
+		if (!policy) {
+			stagedCodemodePolicy = undefined;
+			codemodeStagingFailed = false;
+			if (realmPolicyOwned) {
+				realm.setCodemodeNativePolicy(null);
+				realmPolicyOwned = false;
+			}
+			return;
+		}
 		try {
 			mergeHookGroupIntoAcpHome(stagedHome, policy.key, policy.group);
+			// Latched only after the merge succeeded: a failed merge must never
+			// leave the approval server denying while no routing hook is staged.
+			stagedCodemodePolicy = policy.state;
+			codemodeStagingFailed = false;
+			realm.setCodemodeNativePolicy(policy.state);
+			realmPolicyOwned = true;
 		} catch (err) {
+			stagedCodemodePolicy = undefined;
+			codemodeStagingFailed = true;
+			if (realmPolicyOwned) {
+				realm.setCodemodeNativePolicy(null);
+				realmPolicyOwned = false;
+			}
 			if (!codemodePolicyWarned) {
 				codemodePolicyWarned = true;
 				fileLog.log("codemode-policy-staging-failed", { error: String(err) }, "warn");
@@ -1130,6 +1162,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		leanAgent,
 		getMcpPort: () => mcpHandle?.port ?? null,
 		getGateUnavailable: () => gateUnavailable,
+		getStagedCodemodePolicy: () => stagedCodemodePolicy,
+		getCodemodeStagingFailed: () => codemodeStagingFailed,
 		streamIsolated: streamHome.isolated,
 		bridgeTools: getBridgeTools,
 		hiddenBridgeTools,
@@ -1349,8 +1383,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			}
 		}
 		void checkAgySetup(ctx, setupEngine);
-		// Codemode native-tool routing policy (issue #86): latch for this session.
-		realm.setCodemodeNativePolicy(buildCodemodePolicy()?.state ?? null);
+		// Codemode native-tool routing policy (issue #86): the state is latched at
+		// each ACP spawn, after its routing hook actually merged (no hook is
+		// staged yet here). Only this session's own latch is cleared; another
+		// session's state on the shared realm is left alone.
+		stagedCodemodePolicy = undefined;
+		codemodeStagingFailed = false;
+		if (realmPolicyOwned) {
+			realm.setCodemodeNativePolicy(null);
+			realmPolicyOwned = false;
+		}
 		// Legacy cleanup: users who ran the old consent-gated patcher still
 		// carry pi.invokeTool in their installed pi. Inert, but tell them once
 		// and offer /agy patch-cleanup. Never auto-edits the install.
@@ -1822,6 +1864,10 @@ interface AgyCommandCtx {
 	leanAgent: boolean;
 	getMcpPort: () => number | null;
 	getGateUnavailable: () => string | undefined;
+	/** Codemode routing policy state last staged into an ACP home (undefined: none yet). */
+	getStagedCodemodePolicy: () => CodemodePolicyState | undefined;
+	/** Whether the last codemode routing hook staging attempt failed. */
+	getCodemodeStagingFailed: () => boolean;
 	/** stream-json MCP-home isolation state (issue #14): false when the CLI
 	 *  refused --gemini_dir or a sandbox override kept the legacy path. */
 	streamIsolated: boolean;
@@ -2203,27 +2249,43 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					`  approval gate: dedicated (agy_bash, agy_write, agy_edit${config.approvals.gateTools === "all" ? ", agy_read, agy_tool" : ""}); third-party extensions matching bash/write/edit do not gate these calls, so approvals.mode=${config.approvals.mode} is the sole policy${config.approvals.mode === "allow" ? " (agy_* calls are NOT gated)" : ""}`,
 				);
 			}
-			// Codemode native-tool routing policy (issue #86).
+			// Codemode native-tool routing policy (issue #86, extra rules #88).
 			if (config.codemodeNativeTools === "deny") {
 				const scopeOk = engine === "acp" && config.bridgeTools === "codemode" && !config.acp.leanAgentOptIn;
-				const policyState = scopeOk
-					? (() => {
+				const staged = ctx.getStagedCodemodePolicy();
+				let fresh: CodemodePolicyState | null | undefined;
+				const freshState = () => {
+					if (fresh !== undefined) return fresh;
+					fresh = scopeOk ? (() => {
 						try {
-							return activeCodemodePolicy(pi.getActiveTools());
+							return activeCodemodePolicy(pi.getActiveTools(), { rules: config.codemodeNativeRules, elicitation: config.acp.elicitation });
 						} catch {
 							return null;
 						}
-					})()
-					: null;
+					})() : null;
+					return fresh;
+				};
+				const policyState = staged ?? freshState();
 				if (policyState) {
+					const changed = staged !== undefined && JSON.stringify(staged) !== JSON.stringify(freshState());
 					lines.push(
-						`  codemode native tools: denied via PreToolUse policy (read=${policyState.read}, write=${policyState.write}, edit=${policyState.edit}, shell=${policyState.shell ?? "none"})`,
+						`  codemode native tools: denied via PreToolUse policy (read=${policyState.read}, write=${policyState.write}, edit=${policyState.edit}, shell=${policyState.shell ?? "none"})${staged === undefined ? " (applies on next ACP connection)" : changed ? " (config or tools changed; applies on next ACP connection)" : ""}`,
 					);
+					for (const rule of policyState.rules ?? []) {
+						const target = rule.pi ?? "always";
+						lines.push(
+							`  codemode native rule: ${rule.native} -> ${target} (${rule.denied ? "denied" : `skipped: ${rule.skipped ?? "inactive"}`})`,
+						);
+					}
+				} else if (ctx.getCodemodeStagingFailed()) {
+					lines.push("  codemode native tools: policy inactive (staging failed; see the bridge log)");
 				} else {
 					lines.push(
 						`  codemode native tools: policy inactive (${scopeOk ? "codemode tool is not active" : "needs engine acp, bridgeTools codemode, lean off"})`,
 					);
 				}
+			} else if (Object.keys(config.codemodeNativeRules).length > 0) {
+				lines.push(`  codemode native rules: ignored (codemodeNativeTools is not "deny")`);
 			}
 			if (engine === "acp" && resolvedGateMode !== "off"
 				&& rawCliCheck.status === "ok" && agyVersionVerdict(rawCliCheck.raw, "1.5.12").status === "unsupported") {

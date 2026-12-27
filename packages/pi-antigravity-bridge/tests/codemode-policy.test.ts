@@ -10,12 +10,22 @@ import { fileURLToPath } from "node:url";
 import { test } from "vitest";
 import {
 	CODEMODE_NATIVE_POLICY_MAP,
+	RESERVED_NATIVE_RULE_NAMES,
 	activeCodemodePolicy,
+	parseCodemodeNativeRules,
 	routingDenyReason,
 	routingHookScriptSource,
 	routingMatcher,
+	type CodemodePolicyState,
 } from "../src/codemode-policy.ts";
-import { buildRoutingGroup, gateGroupKey, mergeHookGroupIntoAcpHome, routingGroupKey } from "../src/approval-hook.ts";
+import {
+	buildRoutingGroup,
+	gateGroupKey,
+	mergeHookGroupIntoAcpHome,
+	removeRoutingHookScripts,
+	routingGroupKey,
+	routingHookScriptPath,
+} from "../src/approval-hook.ts";
 import { AcpConnection } from "../src/acp/connection.ts";
 import { TOKEN_HEADER, startMcpServer } from "../src/mcp-server.ts";
 
@@ -28,6 +38,8 @@ test("activeCodemodePolicy: requires codemode, maps capabilities and the active 
 		write: true,
 		edit: true,
 		shell: "bash",
+		extra: {},
+		rules: [],
 	});
 	// PowerShell-only Windows set; bash wins when both are active.
 	assert.deepEqual(activeCodemodePolicy(["codemode", "powershell", "read"]), {
@@ -35,6 +47,8 @@ test("activeCodemodePolicy: requires codemode, maps capabilities and the active 
 		write: false,
 		edit: false,
 		shell: "powershell",
+		extra: {},
+		rules: [],
 	});
 	assert.equal(activeCodemodePolicy(["codemode", "bash", "powershell"])?.shell, "bash");
 });
@@ -119,8 +133,14 @@ test("routing group key sorts before the gate group key; merge preserves other g
 			path.join(home, "config", "hooks.json"),
 			JSON.stringify({ "user-linter": { enabled: true }, [gateGroupKey(42)]: { enabled: true, PreToolUse: [] } }),
 		);
-		const group = buildRoutingGroup("/tmp/hook.mjs");
+		const group = buildRoutingGroup("/tmp/hook.mjs", routingMatcher());
 		assert.ok(JSON.stringify(group).includes("^(read_file|"), "anchored native matcher");
+		const withExtra = buildRoutingGroup(
+			"/tmp/hook.mjs",
+			routingMatcher(activeCodemodePolicy(["codemode", "web_search"], { rules: { search_web: "web_search" } })!),
+		);
+		assert.ok(JSON.stringify(withExtra).includes("search_web"), "group matcher carries resolved extra rules");
+		assert.ok(JSON.stringify(withExtra).includes("read_file"), "group matcher keeps the base map");
 		const res = mergeHookGroupIntoAcpHome(home, routingGroupKey(42), group);
 		assert.equal(res.wrote, true);
 		const written = JSON.parse(fs.readFileSync(path.join(home, "config", "hooks.json"), "utf8")) as Record<string, unknown>;
@@ -164,7 +184,7 @@ test("AcpConnection merges extra staged hook groups at spawn", async () => {
 
 test("approval server short-circuits covered tools under the routing policy without parking", async () => {
 	let parked = 0;
-	let policy: { read: boolean; write: boolean; edit: boolean; shell: "bash" | "powershell" | null } | null = {
+	let policy: CodemodePolicyState | null = {
 		read: true,
 		write: true,
 		edit: true,
@@ -210,7 +230,153 @@ test("approval server short-circuits covered tools under the routing policy with
 		const allowed = await post({ toolCall: { name: "read_file", args: { Path: "/w/a.ts" } }, cwd: "/w" });
 		assert.ok(((await allowed.json()) as { ticket?: string }).ticket);
 		assert.equal(parked, 3);
+		// Extra rule (issue #88): schedule denied before any park; unmatched still parks.
+		policy = activeCodemodePolicy(["codemode", "read", "write", "edit", "bash"], { rules: { schedule: true } });
+		const scheduled = await post({ toolCall: { name: "schedule", args: { Prompt: "x" } }, cwd: "/w" });
+		const scheduledBody = (await scheduled.json()) as { decision?: string; reason?: string; ticket?: string };
+		assert.equal(scheduledBody.decision, "deny");
+		assert.match(scheduledBody.reason ?? "", /Native schedule is off/);
+		assert.equal(scheduledBody.ticket, undefined, "no park for a policy-denied extra rule");
+		assert.equal(parked, 3);
+		const otherAgain = await post({ toolCall: { name: "update_steps", args: {} } });
+		assert.ok(((await otherAgain.json()) as { ticket?: string }).ticket);
+		assert.equal(parked, 4);
 	} finally {
 		await handle.handle?.close();
 	}
 });
+
+test("parseCodemodeNativeRules: keeps valid entries, drops invalid ones with warnings", () => {
+	const warnings: string[] = [];
+	const rules = parseCodemodeNativeRules(
+		{
+			search_web: "web_search",
+			invoke_subagent: "subagent",
+			schedule: true,
+			"bad.name": "x",
+			Bad: "x",
+			read_file: "read",
+			call_mcp_tool: true,
+			view_file: true,
+			manage_task: "manage",
+			falseRule: false,
+			nullRule: null,
+			badPi: "not a tool",
+			emptyPi: "",
+		},
+		(w) => warnings.push(w),
+	);
+	assert.deepEqual(rules, { search_web: "web_search", invoke_subagent: "subagent", schedule: true });
+	assert.equal(warnings.length, 10);
+	for (const needle of ["bad.name", "Bad", "read_file", "call_mcp_tool", "view_file", "manage_task", "falseRule", "nullRule", "badPi", "emptyPi"]) {
+		assert.ok(warnings.some((w) => w.includes(needle)), `warned about ${needle}`);
+	}
+	assert.deepEqual(parseCodemodeNativeRules(undefined, () => assert.fail("no warning for undefined")), {});
+	const shapeWarnings: string[] = [];
+	assert.deepEqual(parseCodemodeNativeRules([], (w) => shapeWarnings.push(w)), {});
+	assert.deepEqual(parseCodemodeNativeRules("x", (w) => shapeWarnings.push(w)), {});
+	assert.equal(shapeWarnings.length, 2, "array and string shapes warn");
+	for (const name of RESERVED_NATIVE_RULE_NAMES) assert.equal(Object.hasOwn(rules, name), false);
+});
+
+test("activeCodemodePolicy: extra rules resolve (pi-gated, unconditional, ask_question and elicitation)", () => {
+	const rules = { search_web: "web_search", invoke_subagent: "subagent", schedule: true, ask_question: true } as const;
+	assert.equal(activeCodemodePolicy(["read", "web_search"], { rules }), null, "no codemode -> inactive even with rules");
+	const on = activeCodemodePolicy(["codemode", "read", "web_search", "subagent"], { rules, elicitation: false });
+	assert.ok(on);
+	assert.match(on?.extra?.search_web ?? "", /use tools\.web_search inside the script/);
+	const hyphen = activeCodemodePolicy(["codemode", "my-tool"], { rules: { search_web: "my-tool" } });
+	assert.match(hyphen?.extra?.search_web ?? "", /use tools\["my-tool"\] inside the script/);
+	assert.match(on?.extra?.invoke_subagent ?? "", /use tools\.subagent/);
+	assert.match(on?.extra?.schedule ?? "", /Native schedule is off for this session\. Continue without it\./);
+	assert.match(on?.extra?.ask_question ?? "", /Native ask_question is off/);
+	const off = activeCodemodePolicy(["codemode", "read"], { rules, elicitation: false });
+	assert.equal(off?.extra?.search_web, undefined, "inactive pi tool -> no deny");
+	assert.equal(off?.extra?.invoke_subagent, undefined);
+	assert.match(off?.extra?.schedule ?? "", /Continue without it/, "unconditional stays active");
+	assert.deepEqual(on?.rules?.find((r) => r.native === "search_web"), { native: "search_web", pi: "web_search", denied: true });
+	assert.deepEqual(off?.rules?.find((r) => r.native === "search_web"), {
+		native: "search_web",
+		pi: "web_search",
+		denied: false,
+		skipped: "web_search is not active",
+	});
+	const elicit = activeCodemodePolicy(["codemode", "read"], { rules, elicitation: true });
+	assert.equal(elicit?.extra?.ask_question, undefined, "ask_question skipped while ACP elicitation is on");
+	assert.deepEqual(elicit?.rules?.find((r) => r.native === "ask_question"), {
+		native: "ask_question",
+		denied: false,
+		skipped: "ACP elicitation is on",
+	});
+});
+
+test("extra rules join the matcher and deny reason; artifact allow stays base-only", () => {
+	const state = activeCodemodePolicy(["codemode", "read", "web_search"], {
+		rules: { search_web: "web_search", schedule: true, invoke_subagent: "subagent" } as const,
+		elicitation: false,
+	})!;
+	const re = new RegExp(routingMatcher(state));
+	assert.ok(re.test("search_web"));
+	assert.ok(re.test("schedule"));
+	assert.ok(re.test("read_file"));
+	assert.equal(re.test("invoke_subagent"), false, "inactive pi-gated rule not in matcher");
+	assert.equal(re.test("call_mcp_tool"), false);
+	assert.equal(re.test("mcp_pi-bridge_bash"), false);
+	assert.match(routingDenyReason("search_web", { query: "x" }, { cwd: "/w" }, state) ?? "", /tools\.web_search/);
+	assert.match(routingDenyReason("schedule", { DurationSeconds: 60 }, {}, state) ?? "", /Continue without it/);
+	assert.equal(routingDenyReason("invoke_subagent", {}, {}, state), null);
+	// Extra rules never get the artifact-path allow (even with Path args inside the brain dir).
+	const payload = { cwd: "/w", artifactDirectoryPath: "/home/u/brain/c1" };
+	assert.match(routingDenyReason("search_web", { Path: "/home/u/brain/c1/x" }, payload, state) ?? "", /tools\.web_search/);
+});
+
+test("generated hook script: extra rules deny with their reason, inactive rules pass, prototype names are own keys", () => {
+	const state = activeCodemodePolicy(["codemode", "read", "web_search"], {
+		rules: { search_web: "web_search", schedule: true, invoke_subagent: "subagent", constructor: true } as const,
+		elicitation: false,
+	})!;
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-route-extra-"));
+	const script = path.join(dir, "hook.mjs");
+	fs.writeFileSync(script, routingHookScriptSource(state));
+	const run = (name: string, args: Record<string, unknown> = {}) =>
+		JSON.parse(
+			spawnSync(process.execPath, [script], {
+				input: JSON.stringify({ toolCall: { name, args }, cwd: "/w" }),
+				encoding: "utf8",
+			}).stdout,
+		) as { decision?: string; reason?: string };
+	try {
+		const search = run("search_web", { query: "x" });
+		assert.equal(search.decision, "deny");
+		assert.match(search.reason ?? "", /tools\.web_search/);
+		const scheduled = run("schedule", { DurationSeconds: 60 });
+		assert.equal(scheduled.decision, "deny");
+		assert.match(scheduled.reason ?? "", /Continue without it/);
+		assert.deepEqual(run("invoke_subagent"), {}, "inactive pi-gated rule passes");
+		assert.equal(run("constructor").decision, "deny", "own key, not the prototype");
+		assert.deepEqual(run("write_file", { Path: "/w/a" }), {}, "inactive base capability still passes");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+
+test("routing hook scripts are named per spawn and teardown removes all of this process's scripts", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-route-scripts-"));
+	try {
+		const a = routingHookScriptPath(dir, "aaaaaaaa");
+		const b = routingHookScriptPath(dir, "bbbbbbbb");
+		assert.notEqual(a, b, "two spawns never share a script path");
+		const foreign = path.join(dir, "foreign.mjs");
+		fs.writeFileSync(a, "a");
+		fs.writeFileSync(b, "b");
+		fs.writeFileSync(foreign, "x");
+		removeRoutingHookScripts(dir);
+		assert.equal(fs.existsSync(a), false);
+		assert.equal(fs.existsSync(b), false);
+		assert.equal(fs.existsSync(foreign), true, "foreign files left alone");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
