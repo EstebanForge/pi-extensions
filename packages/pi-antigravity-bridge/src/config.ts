@@ -266,12 +266,12 @@ export interface AgyConfig {
 	 *  nobody can abort and one runaway turn blocks the drivers' serialized
 	 *  turn queue. Explicit values opt into the gate: 1..1440 valid, 0
 	 *  disables, anything else (garbage, negative, >1440) falls back to the
-	 *  TTY-aware default. The inactivity stall guard (5m silence) still bounds
+	 *  TTY-aware default. The inactivity stall guard (10m silence) still bounds
 	 *  a hung server either way. Next-turn effect. Env AGY_TURN_TIMEOUT_MIN
 	 *  wins over the file. */
 	turnTimeoutMin: number;
 	/** Silence cap in minutes, both engines: no stream-json stdout / no ACP
-	 *  session/update for this long fails the turn as a stall. Default 5;
+	 *  session/update for this long fails the turn as a stall. Default 10;
 	 *  0 disables the guard. Next-turn effect.
 	 *  Env AGY_INACTIVITY_TIMEOUT_MIN wins over the file. */
 	inactivityTimeoutMin: number;
@@ -330,7 +330,7 @@ const DEFAULTS: AgyConfig = {
 	digest: true,
 	systemPrompt: true,
 	turnTimeoutMin: 0, // placeholder: the real default is resolved per loadConfig call (defaultTurnTimeoutMin)
-	inactivityTimeoutMin: 5,
+	inactivityTimeoutMin: 10,
 	approvals: { gateMode: "auto", mode: "ask", gateTools: "changes" },
 	codemodeNativeTools: "allow",
 	codemodeNativeRules: {},

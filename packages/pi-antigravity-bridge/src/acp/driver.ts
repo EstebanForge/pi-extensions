@@ -45,6 +45,8 @@ import {
 
 const LIFECYCLE_LIMIT = 24;
 const DEFAULT_PREEMPT_CANCEL_TIMEOUT_MS = 2_500;
+/** How long an idle stall waits for session/cancel to settle before killing agy (issue #90). */
+const STALL_CANCEL_GRACE_MS = 2_500;
 
 export interface AcpDriverOptions {
 	/** agy CLI binary. Tests may substitute node with a fake-server script. */
@@ -83,6 +85,8 @@ export interface AcpDriverOptions {
 	elicitationEnabled?: () => boolean;
 	/** Park budget for one elicitation form (tests shrink it). */
 	elicitationParkMs?: number;
+	/** Grace after session/cancel on an idle stall before killing agy (tests shrink it). */
+	stallCancelGraceMs?: number;
 	/** Standing policy consulted when the turn is not skipPermissions, or
 	 *  skipPermissions is overridden by gateActive: "auto" answers the first
 	 *  allow option synchronously, "deny" consults the human handler or
@@ -141,6 +145,8 @@ interface ActiveTurn {
 	promptStarted: boolean;
 	aborted: boolean;
 	abortedBy: "signal" | "timer" | null;
+	/** Idle-stall cancel in flight (issue #90): the message the turn must settle with as a retryable ERROR. */
+	stalled?: string;
 	parks: number;
 	/** Wall-clock deadline of the overall timer; null while paused. */
 	overallDeadline: number | null;
@@ -207,7 +213,10 @@ export class AcpDriver implements TurnDriver {
 
 	get activeHandle(): TurnHandle | null {
 		const t = this.#active;
-		return t && !t.closed ? this.#makeHandle(t) : null;
+		// An idle-stall cancel in flight (issue #90) is no live turn for bridge
+		// calls or approvals: a late call must be refused, not parked into a
+		// turn that is settling as a retryable error.
+		return t && !t.closed && t.stalled === undefined ? this.#makeHandle(t) : null;
 	}
 
 	set onTurnEnd(fn: ((outcome: TurnOutcome) => void) | undefined) {
@@ -577,6 +586,7 @@ export class AcpDriver implements TurnDriver {
 			!turn.closed &&
 			!turn.aborted &&
 			turn.abortedBy === null &&
+			turn.stalled === undefined &&
 			turn.textDeltas === 0 &&
 			turn.thoughtDeltas === 0 &&
 			turn.toolCalls.size === 0 &&
@@ -592,6 +602,8 @@ export class AcpDriver implements TurnDriver {
 			if (!retryable()) throw err;
 			this.#armIdle(turn);
 			if (onReload) await onReload();
+			// A stall cancel during onReload must not re-prompt either.
+			if (!retryable()) throw err;
 			return await step();
 		}
 	}
@@ -623,11 +635,14 @@ export class AcpDriver implements TurnDriver {
 		const turn = this.#active;
 		if (!turn || turn.closed) return;
 		if (sessionId !== null && sessionId !== turn.sessionId) return;
-		if (turn.idleStretchUntilMs !== undefined) {
-			if (this.#nowMs() >= turn.idleStretchUntilMs) turn.idleStretchUntilMs = undefined;
-			this.#armIdle(turn);
-		} else if (turn.idleTimer) {
-			turn.idleTimer.refresh();
+		// Late frames during an idle-stall cancel must not re-arm or refresh the idle timer.
+		if (turn.stalled === undefined) {
+			if (turn.idleStretchUntilMs !== undefined) {
+				if (this.#nowMs() >= turn.idleStretchUntilMs) turn.idleStretchUntilMs = undefined;
+				this.#armIdle(turn);
+			} else if (turn.idleTimer) {
+				turn.idleTimer.refresh();
+			}
 		}
 		const mapped = mapUpdate(update);
 		if (!mapped) return;
@@ -999,7 +1014,7 @@ export class AcpDriver implements TurnDriver {
 	}
 
 	#idleBudgetMs(turn: ActiveTurn): number {
-		return (turn.request.inactivityMin ?? 5) * 60_000;
+		return (turn.request.inactivityMin ?? 10) * 60_000;
 	}
 
 	#nowMs(): number {
@@ -1035,6 +1050,9 @@ export class AcpDriver implements TurnDriver {
 		turn.overallTimer = setTimeout(() => {
 			if (turn.closed) return;
 			turn.abortedBy = "timer";
+			// The overall deadline is a hard cap, not a retryable stall: drop any
+			// in-flight stall flag so the deadline error is the one that settles.
+			turn.stalled = undefined;
 			this.#log("timeout", { sessionId: turn.sessionId });
 			this.#conn?.abortAll("turn deadline");
 			this.#conn?.kill();
@@ -1065,17 +1083,59 @@ export class AcpDriver implements TurnDriver {
 	#armIdle(turn: ActiveTurn): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		if (turn.parks > 0) return; // parked: idle timer resumes on unpark
+		if (turn.stalled !== undefined) return; // cancel already in flight (issue #90)
 		const baseIdleMs = this.#idleBudgetMs(turn);
 		// 0 disables the stall guard (config inactivityTimeoutMin: 0).
 		if (baseIdleMs <= 0) return;
 		const idleMs = effectiveIdleTimeoutMs(baseIdleMs, turn.idleStretchUntilMs, this.#nowMs());
 		turn.idleTimer = setTimeout(() => {
-			if (turn.closed) return;
-			this.#log("stall", { sessionId: turn.sessionId });
-			this.#conn?.abortAll("idle stall");
-			this.#conn?.kill();
-			this.#failTurn(turn, `ACP stalled for ${Math.max(1, Math.round(idleMs / 60_000))}m with no output`);
+			if (turn.closed || turn.stalled !== undefined) return;
+			const message = `ACP stalled: timed out after ${Math.max(1, Math.round(idleMs / 60_000))}m with no output`;
+			this.#log("stall", {
+				sessionId: turn.sessionId,
+				idleMs,
+				textDeltas: turn.textDeltas,
+				thoughtDeltas: turn.thoughtDeltas,
+				toolCalls: turn.toolCalls.size,
+				parks: turn.parks,
+				model: turn.request.model,
+				effort: turn.request.effort,
+			});
+			const conn = this.#conn;
+			if (!conn?.alive || turn.sessionId === "" || !turn.promptStarted) {
+				this.#killAndFailStall(turn, message);
+				return;
+			}
+			// Cancel in place first: keeps the ACP process and conversation warm for
+			// Pi's retry; a hung upstream may never answer, so a grace kill follows.
+			turn.stalled = message;
+			try {
+				conn.cancel(turn.sessionId);
+			} catch (err) {
+				this.#log("stall-cancel-failed", { sessionId: turn.sessionId, message: describe(err) });
+				this.#killAndFailStall(turn, message);
+				return;
+			}
+			const graceMs = this.#opts.stallCancelGraceMs ?? STALL_CANCEL_GRACE_MS;
+			const grace = setTimeout(() => {
+				if (turn.closed) return;
+				if (turn.aborted) {
+					// The person aborted during the grace: tear down as an abort, not a stall.
+					this.#teardownAbort(turn);
+					return;
+				}
+				this.#log("stall-cancel-timeout", { sessionId: turn.sessionId, graceMs });
+				this.#killAndFailStall(turn, message);
+			}, graceMs);
+			void turn.outcome.finally(() => clearTimeout(grace));
 		}, idleMs);
+	}
+
+	/** Idle-stall fallback: tear the connection down and fail the turn with the retryable stall message. */
+	#killAndFailStall(turn: ActiveTurn, message: string): void {
+		this.#conn?.abortAll("idle stall");
+		this.#conn?.kill();
+		this.#failTurn(turn, message);
 	}
 
 	#clearIdle(turn: ActiveTurn): void {
@@ -1087,6 +1147,15 @@ export class AcpDriver implements TurnDriver {
 
 	#settle(turn: ActiveTurn, outcome: TurnOutcome): void {
 		if (turn.closed) return;
+		// Idle stall (issue #90): a cancelled (or rejected/exited) turn settles as a
+		// retryable ERROR with the stall message, never as an aborted turn, unless
+		// the person aborted it during the cancel grace or the turn completed OK
+		// (end_turn won the race with the cancel; its result must not be discarded).
+		if (turn.stalled !== undefined && !turn.aborted && (outcome.aborted || outcome.status !== "OK")) {
+			outcome.status = "ERROR";
+			outcome.error = turn.stalled;
+			outcome.aborted = false;
+		}
 		// Provenance for the sync settle contract, populated once here so the
 		// failTurn, connection-exit and abort paths all carry it (??= keeps any
 		// explicitly set value).
@@ -1339,6 +1408,8 @@ export class AcpDriver implements TurnDriver {
 		this.#log(`close:${reason}${cause ? `:${cause}` : ""}`);
 		const turn = this.#active;
 		if (turn && !turn.closed) {
+			// A close during the stall grace keeps its own recycle/shutdown error.
+			turn.stalled = undefined;
 			this.#settle(turn, {
 				conversationId: turn.sessionId,
 				status: "ERROR",

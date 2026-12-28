@@ -415,12 +415,12 @@ export class StreamDriver implements TurnDriver {
 	#armIdle(turn: ActiveTurn): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		if (turn.parks > 0) return;
-		const idleMin = turn.request.inactivityMin ?? 5;
+		const idleMin = turn.request.inactivityMin ?? 10;
 		// 0 disables the stall guard (config inactivityTimeoutMin: 0).
 		if (idleMin <= 0) return;
 		const idleMs = effectiveIdleTimeoutMs(idleMin * 60_000, turn.idleStretchUntilMs, Date.now());
 		turn.idleTimer = setTimeout(() => {
-			void this.#turnDeadlineGuard(turn, "stall", `agy stalled for ${Math.max(1, Math.round(idleMs / 60_000))}m with no output`);
+			void this.#turnDeadlineGuard(turn, "stall", `agy stalled: timed out after ${Math.max(1, Math.round(idleMs / 60_000))}m with no output`);
 		}, idleMs);
 	}
 

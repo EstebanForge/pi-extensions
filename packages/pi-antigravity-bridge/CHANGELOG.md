@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- ACP idle stalls (issue #90, thanks @atztao): the stall error now reads `ACP stalled: timed out after Nm with no output` (and the stream-json equivalent), which Pi's auto-retry classifies as retryable, so unattended runs recover instead of halting. On ACP the idle stall cancels the turn in place with a 2.5s grace before killing `agy acp`, so the process stays warm for the retry (conversation reuse depends on the existing binding; a sync-handoff rebuild on the retryable error is unchanged); a cancelled or rejected stalled prompt settles as that retryable error (never as a plain abort, and the reused-session reload retry never re-prompts after it), while a user abort during the grace stays aborted. The stall log record now carries `idleMs`, `textDeltas`, `thoughtDeltas`, `toolCalls`, `parks`, `model` and `effort`.
+
+### Changed
+
+- `inactivityTimeoutMin` default raised from 5 to 10 minutes: high-effort turns with large codemode tool-call payloads can be silent for minutes while agy generates arguments with no incremental frames.
+
 ## [1.24.5] - 2026-12-26
 
 ### Added

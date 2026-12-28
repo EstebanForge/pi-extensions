@@ -363,7 +363,7 @@ test("config: turn caps default TTY-aware (headless 20m) and round-trip", () => 
 		stubTTY(false, () => {
 			const c = loadConfig(p);
 			assert.equal(c.turnTimeoutMin, 20);
-			assert.equal(c.inactivityTimeoutMin, 5);
+			assert.equal(c.inactivityTimeoutMin, 10);
 		});
 		saveConfig({ turnTimeoutMin: 45, inactivityTimeoutMin: 0 }, p);
 		const next = loadConfig(p);
@@ -419,7 +419,7 @@ test("config: invalid turn cap values fall back to the defaults, 0 stays disable
 			saveConfig({ turnTimeoutMin: -3, inactivityTimeoutMin: "abc" as never }, p);
 			const c = loadConfig(p);
 			assert.equal(c.turnTimeoutMin, 20);
-			assert.equal(c.inactivityTimeoutMin, 5);
+			assert.equal(c.inactivityTimeoutMin, 10);
 		});
 	} finally {
 		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;

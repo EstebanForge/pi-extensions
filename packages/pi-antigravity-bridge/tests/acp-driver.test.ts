@@ -1789,6 +1789,9 @@ rl.on("line", (line) => {
 			bin: process.execPath,
 			binArgs: [serverScript],
 			log: () => {},
+			// The server ignores session/cancel and replies at 600ms: shrink the grace so
+			// the MCP stall kill lands before that reply (issue #90).
+			stallCancelGraceMs: 100,
 		});
 		cleanups.push(() => {
 			void driver.close("shutdown");

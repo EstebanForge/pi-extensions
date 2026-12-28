@@ -76,7 +76,7 @@ export interface DriverTurnRequest extends DriverProfile {
 	/** Overall turn cap in minutes (default 10). Fractional values are valid
 	 *  (tests use sub-minute caps). 0 disables the cap. */
 	timeoutMin?: number;
-	/** Stdout-inactivity cap in minutes (default 5). 0 disables the cap. */
+	/** Stdout-inactivity cap in minutes (default 10). 0 disables the cap. */
 	inactivityMin?: number;
 }
 

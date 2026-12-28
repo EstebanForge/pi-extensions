@@ -366,7 +366,7 @@ export const CODEMODE_MIXED_NOTE =
  *  the active shell (bash, powershell, or both), and returns "" when no
  *  shell is active. On ACP the native tools run agy-side: view_file rejects
  *  real filesystem paths (artifact sandbox), and a silent native command past
- *  the bridge's 5-minute stall guard is killed, so the note steers file paths
+ *  the bridge's stall guard (10m default) is killed, so the note steers file paths
  *  onto the bridge file tools and long commands onto the bridge shell. */
 export function acpToolNote(activeNames: readonly string[]): string {
 	const active = new Set(activeNames);

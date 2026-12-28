@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { describe, test } from "vitest";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 import { StreamDriver, waitForPidGroupExit } from "../src/driver.ts";
 import type { DriverActivity } from "../src/driver-types.ts";
 
@@ -228,6 +229,12 @@ describe("stream-json driver issue-#2 evidence fields", () => {
 		assert.equal(outcome.status, "ERROR");
 		assert.equal(outcome.sawResult, false);
 		assert.equal(outcome.deadline, "stall");
+		assert.match(outcome.error ?? "", /agy stalled: timed out after/);
+		assert.equal(
+			isRetryableAssistantError({ stopReason: "error", errorMessage: outcome.error } as never),
+			true,
+			"stream-json stall error is retryable by Pi",
+		);
 		await driver.close("shutdown");
 	}, 30_000);
 });
