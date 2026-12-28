@@ -1,19 +1,28 @@
 // Lean ACP agent (opt-in only, config.acp.leanAgentOptIn): stage a minimal
 // custom agent into the isolated agy home so the spawned engine runs with
-// agy's default components excluded — the model's only tool becomes the
-// generic call_mcp_tool wrapper reaching the bridge MCP server, instead of
-// agy's full native tool set and default prompt (~19k tokens).
+// agy's default components excluded — the model's tools become the generic
+// call_mcp_tool wrapper reaching the bridge MCP server plus agy's native
+// read_file (needed for large images agy offloads to a file, issue #89),
+// instead of agy's full native tool set and default prompt (~19k tokens).
 //
-// Probe-verified on agy 1.5.22 (2026-12-02):
-// - the frontmatter below yields the lean surface (689 input tokens vs
-//   ~19,300 default); ANY tools key — top-level or nested in an mcpServers
-//   entry — resurrects the default component set or invalidates the file;
+// Probe-verified on agy 1.6.4 (2026-12-26):
+// - the frontmatter below yields the lean surface (the 689-vs-~19,300 input
+//   token baseline was probed on 1.5.22 without tools; `read_file` adds
+//   roughly 2-4k input tokens per request); `tools: [read_file]` adds ONLY
+//   read_file (no default toolset resurrection: run_command, write_file,
+//   edit_file, search_web and the subagent tools stay absent; call_mcp_tool,
+//   list_resources, read_resource and manage_task remain);
+// - large MCP tool-result images are offloaded by agy to a brain media file
+//   and the model gets a "[Resource offloaded to file://...]" link; read_file
+//   reads that file and the model can see the image (issue #89);
 // - the mcpServers entry needs only the server NAME: session/new carries the
 //   url and the credential header;
 // - the agent file must exist before the agy process spawns (an unknown
 //   --agent name makes session/new hang);
 // - agent files staged INSIDE the --gemini-dir home are discovered, so the
 //   lean agent never lands in the user's global agents dir.
+// agy auto-updates, so there is no version gate for the pre-1.6.4 behavior
+// where any tools key resurrected the default component set.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -54,7 +63,7 @@ export function leanAgentBody({
 	const available = new Set(tools.map((t) => t.name));
 	const direct = PI_DEFAULT_TOOL_NAMES.filter((n) => available.has(n));
 	const parts: string[] = [
-		'You run embedded in pi as a lean agent: your only tool is call_mcp_tool, and it reaches exactly one MCP server, "pi-bridge" (the pi extension bridge).',
+		'You run embedded in pi as a lean agent: your pi tools are reached through call_mcp_tool, which reaches exactly one MCP server, "pi-bridge" (the pi extension bridge).',
 		'Call it with ServerName "pi-bridge", ToolName set to the pi tool name, and Arguments set to that tool\'s arguments object.',
 	];
 	if (direct.length > 0) {
@@ -87,7 +96,7 @@ export function leanAgentBody({
 		'When a call answers STILL RUNNING with a callId, call ToolName "bridge_poll_result" with Arguments {"callId":"<id>"} until it settles. If the poll answer tells you to stop polling and end the turn, obey it: the settled result arrives as your next message.',
 	);
 	parts.push(
-		"Your native task and subagent tools are not pi's: never delegate through native subagent tools, do the work yourself through the pi tools above, and keep results in your reply. The pi read tool returns image files as visible images. When you need the user's input, ask through pi's ask_user_question tool (discover it with bridge_tool_info).",
+		"Your native task and subagent tools are not pi's: never delegate through native subagent tools, do the work yourself through the pi tools above, and keep results in your reply. The pi read tool returns image files as visible images. When a pi tool result says a resource was offloaded to a file:// link (large images are), call read_file with the local path (without the file:// prefix) to view it; use read_file only for offloaded resources, and keep workspace reads on the pi tools above. When you need the user's input, ask through pi's ask_user_question tool (discover it with bridge_tool_info).",
 	);
 	return `${parts.join("\n\n")}\n`;
 }
@@ -99,12 +108,13 @@ export function leanAgentMd(name: string, body: string): string {
 	return [
 		"---",
 		`name: ${name}`,
-		'description: "pi-bridge lean agent (pi tools only)"',
+		'description: "pi-bridge lean agent (pi tools + read_file)"',
 		"mainAgent: true",
 		"model: inherit",
 		"subagent: false",
 		"agents: []",
 		"excludeDefaultComponents: true",
+		"tools: [read_file]",
 		"inheritCustomizations: false",
 		"mcpServers:",
 		"  - name: pi-bridge",

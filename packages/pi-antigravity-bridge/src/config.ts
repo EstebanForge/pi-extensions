@@ -114,8 +114,8 @@ export interface AcpConfig {
 	 *  over the file. Stream-json ignores this and keeps its 8k / 25KB cap. */
 	digestMaxChars: number;
 	/** Lean agent opt-in: spawn the ACP engine with a staged lean agent file
-	 *  (default components excluded) so the model's only tool is the bridge
-	 *  MCP surface. Default false; changing it requires a pi restart (the
+	 *  (default components excluded) so the model's tools are the bridge MCP
+	 *  surface plus native read_file (issue #89). Default false; changing it requires a pi restart (the
 	 *  agent file stages at spawn). Env AGY_ACP_LEAN_AGENT_OPT_IN wins over
 	 *  the file. Config/env only, no UI surface: a tools-minimal custom agent
 	 *  sits in a gray area of the Antigravity Additional Terms §6 (README,

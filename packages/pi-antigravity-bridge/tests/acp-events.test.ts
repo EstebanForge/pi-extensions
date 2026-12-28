@@ -337,7 +337,7 @@ describe("acp/events mapUpdate", () => {
 
 describe("acp/events lean call_mcp_tool frames", () => {
 	// Live-captured on agy 1.5.22 (2026-12-02) with an excludeDefaultComponents
-	// agent: the model's only tool is the generic call_mcp_tool wrapper, the
+	// agent: the pi-bridge tool is the generic call_mcp_tool wrapper, the
 	// real tool hides in rawInput {ServerName, ToolName, Arguments}, and no
 	// _meta.mcp or mcp_<server>_<tool> name exists.
 	test("tool_call: unwrap ServerName/ToolName/Arguments", () => {
@@ -379,6 +379,23 @@ describe("acp/events lean call_mcp_tool frames", () => {
 			rawOutput: "boom",
 		});
 		assert.deepEqual(mapped, { kind: "tool_error", toolCallId: "call-lean-2", message: "boom", mcpServer: "pi-bridge" });
+	});
+
+	test("native read_file (lean, issue #89) is not unwrapped as an MCP call", () => {
+		const mapped = mapUpdate({
+			sessionUpdate: "tool_call",
+			toolCallId: "call-read-1",
+			name: "read_file",
+			title: "Read file",
+			kind: "read",
+			status: "in_progress",
+			rawInput: { Path: "/w/media_0.png" },
+		});
+		assert.ok(mapped && mapped.kind === "tool_start");
+		if (mapped.kind !== "tool_start") return;
+		assert.equal(mapped.name, "read_file");
+		assert.equal(mapped.mcpServer, undefined);
+		assert.deepEqual(mapped.args, { Path: "/w/media_0.png" });
 	});
 
 	test("foreign server keeps its own identity", () => {

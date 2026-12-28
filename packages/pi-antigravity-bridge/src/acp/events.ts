@@ -143,8 +143,9 @@ function nativeMcpTool(update: Record<string, unknown>): { name: string; server:
 	return match ? { server: match[1]!, name: match[2]! } : undefined;
 }
 
-/** Lean-agent frames (excludeDefaultComponents agents): the model's only tool
- *  is the generic call_mcp_tool wrapper and the real call hides in
+/** Lean-agent frames (excludeDefaultComponents agents): the pi-bridge tool is
+ *  the generic call_mcp_tool wrapper (the lean agent's only declared native
+ *  tool is read_file, issue #89) and the real call hides in
  *  rawInput {ServerName, ToolName, Arguments} — no _meta.mcp, no
  *  mcp_<server>_<tool> name. Without this unwrap the pi-bridge display
  *  filter, poll folding and round-trip tracking all miss the call
