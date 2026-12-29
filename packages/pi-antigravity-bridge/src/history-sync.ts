@@ -10,6 +10,12 @@ import {
 	type HistoryProjection,
 } from "./history-projection.ts";
 
+/** Idle stall whose cancel agy confirmed (issue #91): the conversation still
+ *  holds the turn, so the retry may stay warm instead of rebuilding. */
+export const CLEAN_STALL = "clean-stall";
+/** Plan reason of a warm retry over a clean-stall record (repeat-stall guard). */
+export const STALL_RETRY = "stall-retry";
+
 export type SyncPhase = "idle" | "syncing" | "running" | "draining";
 
 export interface SyncInFlight {
@@ -155,7 +161,24 @@ export function planHistorySync(projection: HistoryProjection, state?: SessionSy
 	const checkpoint = reconcileCheckpoint(projection, state);
 	let kind: HistorySyncPlan["kind"] = "continue";
 	let reason = "matching-prefix";
-	if (state?.invalidReason) {
+	// Clean-stall retry (issue #91): the stalled turn's target covers the whole
+	// projection, so Pi's identical retry can continue the warm conversation.
+	// A non-user tail (parked continuation) resumes with no input; a trailing
+	// user run re-sends itself on the same conversation and still ships any
+	// delta between the pre-turn checkpoint and the run.
+	const stalledTarget = state?.invalidReason === CLEAN_STALL ? state.inFlight?.target : undefined;
+	const stalledMatch =
+		stalledTarget !== undefined &&
+		stalledTarget.entryCount === projection.entries.length &&
+		matchesCheckpoint(projection, stalledTarget);
+	const stalledUserTail = stalledMatch && trailingUserRunStart(projection, options) < projection.entries.length;
+	if (stalledMatch && !stalledUserTail) {
+		kind = "resume";
+		reason = STALL_RETRY;
+	} else if (stalledMatch && checkpoint) {
+		kind = "continue";
+		reason = STALL_RETRY;
+	} else if (state?.invalidReason) {
 		kind = "rebuild";
 		reason = state.invalidReason;
 	} else if (options.continuation && state?.inFlight) {

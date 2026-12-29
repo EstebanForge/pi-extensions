@@ -184,6 +184,90 @@ describe("AcpHistorySync finish ordering", () => {
 		expect(outcome).toMatchObject({ settled: "invalidated", reason: "unconfirmed-turn" });
 	});
 
+	it("clean-stall invalidates with clean-stall on a warm confirmed conversation (issue #91)", () => {
+		// Turn 1 confirms conv-1, then a parked continuation stalls cleanly.
+		const warm = [user("a", 1), assistant("r", 2)];
+		const warmProjection = projectHistory(warm);
+		const existing: AgySession = {
+			conversationId: "conv-1",
+			lastStepIdx: -1,
+			lastMessageCount: 0,
+			sync: { version: 1, epoch: 0, checkpoint: historyCheckpoint(warmProjection), expectedAssistantHash: semanticMessageHash(assistant("r", 2)) },
+		};
+		const cont = [...warm, user("b", 3), assistant("use", 4, "toolUse"), tr(5)];
+		const sync = new AcpHistorySync(cont, existing, { continuation: true });
+		sync.bound("t1");
+		sync.dispatching();
+		const outcome = sync.finish(
+			{ ok: false, conversationId: "conv-1", promptAttempted: true, promptTerminal: true, aborted: false, stalled: true },
+			assistant("partial", 6, "error"),
+			cont,
+		);
+		expect(outcome).toMatchObject({ settled: "invalidated", reason: "clean-stall" });
+		expect(sync.record().sync?.invalidReason).toBe("clean-stall");
+		expect(sync.record().sync?.inFlight?.target).toEqual(historyCheckpoint(projectHistory(cont)));
+	});
+
+	it("a non-terminal or aborted stall is not a clean stall", () => {
+		const messages = [user("a", 1), assistant("r", 2), user("b", 3)];
+		const projection = projectHistory(messages);
+		const existing: AgySession = {
+			conversationId: "conv-1",
+			lastStepIdx: -1,
+			lastMessageCount: 0,
+			sync: { version: 1, epoch: 0, checkpoint: historyCheckpoint(projection, 2) },
+		};
+		const sync = new AcpHistorySync(messages, existing);
+		sync.bound("t1");
+		sync.dispatching();
+		const outcome = sync.finish(
+			{ ok: false, conversationId: "conv-1", promptAttempted: true, promptTerminal: false, aborted: false, stalled: true },
+			assistant("x", 4),
+			messages,
+		);
+		expect(outcome).toMatchObject({ settled: "invalidated", reason: "delivery-unknown" });
+	});
+
+	it("a stall on a fresh rebuild conversation is not resumable", () => {
+		const sync = new AcpHistorySync(request, undefined);
+		sync.bound("t1");
+		sync.dispatching();
+		const outcome = sync.finish(
+			{ ok: false, conversationId: "conv-1", promptAttempted: true, promptTerminal: true, aborted: false, stalled: true },
+			assistant("x", 2),
+			request,
+		);
+		expect(outcome).toMatchObject({ settled: "invalidated", reason: "unconfirmed-turn" });
+	});
+
+	it("a stall on the stall-retry pass itself rebuilds instead of retrying forever", () => {
+		const messages = [user("a", 1), assistant("r", 2), user("b", 3)];
+		const projection = projectHistory(messages);
+		const target = historyCheckpoint(projection);
+		const existing: AgySession = {
+			conversationId: "conv-1",
+			lastStepIdx: -1,
+			lastMessageCount: 0,
+			sync: {
+				version: 1,
+				epoch: 2,
+				checkpoint: historyCheckpoint(projection, 2),
+				invalidReason: "clean-stall",
+				inFlight: { turnId: "t1", target, submission: "dispatching" },
+			},
+		};
+		const sync = new AcpHistorySync(messages, existing);
+		expect(sync.plan.reason).toBe("stall-retry");
+		sync.bound("t1");
+		sync.dispatching();
+		const outcome = sync.finish(
+			{ ok: false, conversationId: "conv-1", promptAttempted: true, promptTerminal: true, aborted: false, stalled: true },
+			assistant("x", 4),
+			messages,
+		);
+		expect(outcome).toMatchObject({ settled: "invalidated", reason: "unconfirmed-turn" });
+	});
+
 	it("invalidates unexpected-session-change on a binding mismatch over a warm session", () => {
 		const messages = [user("a", 1), assistant("r", 2), user("b", 3)];
 		const projection = projectHistory(messages);

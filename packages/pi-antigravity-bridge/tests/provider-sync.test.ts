@@ -94,6 +94,8 @@ interface TurnScript {
 	activities?: DriverActivity[];
 	/** When set, the turn resolves as a failed outcome (ERROR, terminal). */
 	failure?: string;
+	/** The failure is a clean idle-stall cancel (deadline "stall", issue #91). */
+	stalled?: boolean;
 	/** Fire onSessionLoadFailed (ignore its rebuild input) before resolving. */
 	fireLoadFail?: boolean;
 	/** When set, the turn parks on a bridge tool call so the next pass runs as a live continuation. */
@@ -135,6 +137,7 @@ function makeFakeDriver(
 						sawResult: true,
 						promptAttempted: true,
 						promptTerminal: true,
+						...(script.stalled ? { deadline: "stall" as const } : {}),
 						error: script.failure,
 					}
 				: {
@@ -189,6 +192,7 @@ interface Harness {
 	store: SessionStore;
 	dir: string;
 	engine: "acp" | "stream-json";
+	roundTrips: ToolRoundTrips;
 }
 
 function harness(scripts: TurnScript[], engine: "acp" | "stream-json" = "acp"): Harness {
@@ -208,7 +212,7 @@ function harness(scripts: TurnScript[], engine: "acp" | "stream-json" = "acp"): 
 		roundTrips,
 		log: (event, data, level) => logs.push({ event, data, level }),
 	});
-	const h: Harness = { requests, logs, store, dir, engine };
+	const h: Harness = { requests, logs, store, dir, engine, roundTrips };
 	(h as Harness & { stream: unknown }).stream = streamSimple;
 	return h;
 }
@@ -823,6 +827,164 @@ test("sync mode: onSessionLoadFailed over 3 MiB returns a digest-shaped swap pro
 			);
 			const rec = await readRecord(h);
 			assert.equal((rec.sync as { digestFallback?: boolean } | undefined)?.digestFallback, true, "digestFallback latched after load-failed oversize");
+		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+// --- Issue #91: warm conversation across clean idle-stall retries ---
+
+const STALL_ERROR = "ACP stalled: timed out after 10m with no output";
+
+test("sync clean-stall retry (Case A): a parked continuation stall retries warm and keeps sync", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+		const h = harness([
+			{ conversationId: "conv-1", response: "saw alpha", activities: [{ type: "text", delta: "saw alpha" } as DriverActivity] },
+			{ conversationId: "conv-1", response: "saw beta", failure: STALL_ERROR, stalled: true, parkCall: { id: "c1", name: "read", args: { path: "beta.txt" } } },
+			{ conversationId: "conv-1", response: "recovered", activities: [{ type: "text", delta: "recovered" } as DriverActivity] },
+			{ conversationId: "conv-1", response: "next" },
+		]);
+		try {
+			await runTurn(h, [user("read alpha", 1)], SYS);
+			await runTurn(h, [user("read alpha", 1), ownTurn("saw alpha", 2), user("read beta", 3)], SYS);
+			const cont: Message[] = [
+				user("read alpha", 1),
+				ownTurn("saw alpha", 2),
+				user("read beta", 3),
+				toolUseTurn("c1", "read", 4000),
+				toolResultMsg("c1", "read", "beta contents", 5000),
+			];
+			await runTurn(h, cont, SYS);
+			const stallSettle = h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { reason?: string } | undefined;
+			assert.equal(stallSettle?.reason, "clean-stall", "a clean stall records clean-stall, not a hard invalidation");
+
+			// Pi auto-retry drops the failed attempt: same transcript, toolResult tail.
+			await runTurn(h, cont, SYS);
+			const retry = h.requests[2]!;
+			assert.equal(retry.conversationId, "conv-1", "the retry reuses the warm conversation");
+			assert.ok(promptText(retry).includes("previous attempt of this turn failed"), "a synthetic resume prompt, not a rebuild");
+			assert.equal(retry.contextBlock, undefined, "no history block on the warm retry");
+			const retrySettle = h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { settled?: string } | undefined;
+			assert.equal(retrySettle?.settled, "terminal", "the warm retry settles through the sync contract");
+			const rec = await readRecord(h);
+			const sync = rec.sync as { checkpoint?: unknown; invalidReason?: string } | undefined;
+			assert.ok(sync?.checkpoint, "the retry checkpointed the conversation");
+			assert.equal(sync?.invalidReason, undefined, "the clean-stall reason was consumed");
+
+			// The next fresh user turn stays warm on conv-1 instead of rebuilding.
+			await runTurn(h, [...cont, ownTurn("recovered", 6000), user("next question", 7000)], SYS);
+			assert.equal(h.requests[3]!.conversationId, "conv-1", "the next turn continues warm");
+			assert.equal(h.requests[3]!.contextBlock, undefined, "no rebuild history re-injected");
+		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+test("sync clean-stall retry (Case B): a user-turn stall retries on the same conversation", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+		const h = harness([
+			{ conversationId: "conv-1", response: "ok1", activities: [{ type: "text", delta: "ok1" } as DriverActivity] },
+			{ conversationId: "conv-1", failure: STALL_ERROR, stalled: true },
+			{ conversationId: "conv-1", response: "recovered", activities: [{ type: "text", delta: "recovered" } as DriverActivity] },
+			{ conversationId: "conv-1", response: "next" },
+		]);
+		try {
+			await runTurn(h, [user("task one", 1)], SYS);
+			const messages: Message[] = [user("task one", 1), ownTurn("ok1", 2), user("task two", 3)];
+			await runTurn(h, messages, SYS);
+			const stallSettle = h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { reason?: string } | undefined;
+			assert.equal(stallSettle?.reason, "clean-stall");
+
+			await runTurn(h, messages, SYS);
+			const retry = h.requests[2]!;
+			assert.equal(retry.conversationId, "conv-1", "the retry reuses the warm conversation instead of rebuilding");
+			assert.ok(promptText(retry).includes("task two"), "the trailing user run is re-sent");
+			assert.equal(retry.contextBlock, undefined, "no history block: the checkpoint already covers the conversation");
+			const retrySettle = h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { settled?: string } | undefined;
+			assert.equal(retrySettle?.settled, "terminal");
+
+			await runTurn(h, [...messages, ownTurn("recovered", 4), user("task three", 5)], SYS);
+			assert.equal(h.requests[3]!.conversationId, "conv-1", "the next turn continues warm");
+		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+test("sync clean-stall retry fails closed to rebuild when the transcript changed", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+		const h = harness([
+			{ conversationId: "conv-1", response: "ok1", activities: [{ type: "text", delta: "ok1" } as DriverActivity] },
+			{ conversationId: "conv-1", failure: STALL_ERROR, stalled: true },
+			{ conversationId: "conv-2", response: "fresh" },
+		]);
+		try {
+			await runTurn(h, [user("task one", 1)], SYS);
+			await runTurn(h, [user("task one", 1), ownTurn("ok1", 2), user("task two", 3)], SYS);
+			// The user edited the stalled turn before retrying.
+			await runTurn(h, [user("task one", 1), ownTurn("ok1", 2), user("task two edited", 3)], SYS);
+			const retry = h.requests[2]!;
+			assert.equal(retry.conversationId, null, "a diverged retry rebuilds fresh");
+			assert.ok(retry.contextBlock, "the rebuild re-ships history");
+			assert.equal(h.logs.some((l) => l.event === "sync-churn-fallback"), false, "a stall mismatch never trips the churn gate");
+		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+test("sync clean-stall retry: an undelivered mid-park steer invalidates instead of checkpointing past it", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+		const h = harness([
+			{ conversationId: "conv-1", response: "saw alpha", activities: [{ type: "text", delta: "saw alpha" } as DriverActivity] },
+			{ conversationId: "conv-1", response: "saw beta", failure: STALL_ERROR, stalled: true, parkCall: { id: "c1", name: "read", args: { path: "beta.txt" } } },
+			{ conversationId: "conv-2", response: "fresh" },
+		]);
+		try {
+			await runTurn(h, [user("read alpha", 1)], SYS);
+			await runTurn(h, [user("read alpha", 1), ownTurn("saw alpha", 2), user("read beta", 3)], SYS);
+			// A steer that cannot ride the carrier (a park with no carriable
+			// response) must never be checkpointed past by a warm retry.
+			const steered: Message[] = [
+				user("read alpha", 1),
+				ownTurn("saw alpha", 2),
+				user("read beta", 3),
+				toolUseTurn("c1", "read", 4000),
+				user("also read gamma", 4500),
+				toolResultMsg("c1", "read", "beta contents", 5000),
+			];
+			await runTurn(h, steered, SYS);
+			const stallSettle = h.logs.filter((l) => l.event === "sync-settle").pop()?.data as { reason?: string } | undefined;
+			assert.equal(stallSettle?.reason, "unconfirmed-turn", "an undelivered steer must not be checkpointed past");
+			// The next fresh turn rebuilds and re-ships the steer in its history.
+			await runTurn(h, [...steered, ownTurn("recovered", 6000), user("next question", 7000)], SYS);
+			assert.equal(h.requests[2]!.conversationId, null, "the rebuild starts a fresh conversation");
+			assert.ok(h.requests[2]!.contextBlock?.text.includes("also read gamma"), "the undelivered steer is re-shipped as history");
+		} finally {
+			cleanup(h);
+		}
+	});
+});
+
+test("sync clean-stall retry: a second clean stall on the retry rebuilds instead of looping", async () => {
+	await withEnv({ AGY_HANDOFF: "sync", AGY_SYSTEM_PROMPT: "on" }, async () => {
+		const h = harness([
+			{ conversationId: "conv-1", response: "ok1", activities: [{ type: "text", delta: "ok1" } as DriverActivity] },
+			{ conversationId: "conv-1", failure: STALL_ERROR, stalled: true },
+			{ conversationId: "conv-1", failure: STALL_ERROR, stalled: true },
+			{ conversationId: "conv-2", response: "fresh" },
+		]);
+		try {
+			await runTurn(h, [user("task one", 1)], SYS);
+			const messages: Message[] = [user("task one", 1), ownTurn("ok1", 2), user("task two", 3)];
+			await runTurn(h, messages, SYS);
+			await runTurn(h, messages, SYS); // warm retry, stalls again
+			const reasons = h.logs.filter((l) => l.event === "sync-settle").map((l) => (l.data as { reason?: string }).reason);
+			assert.deepEqual(reasons.slice(1), ["clean-stall", "unconfirmed-turn"], "the second stall invalidates");
+			await runTurn(h, messages, SYS);
+			assert.equal(h.requests[3]!.conversationId, null, "the third attempt rebuilds fresh");
 		} finally {
 			cleanup(h);
 		}

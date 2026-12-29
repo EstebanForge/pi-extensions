@@ -9,7 +9,14 @@
 // Run: npm test
 
 import { projectHistory, serializeHistory, type HistoryProjection, type StagedImageRef } from "../history-projection.ts";
-import { SessionSyncCoordinator, type HistorySyncPlan, type SessionSyncState, type SyncOptions } from "../history-sync.ts";
+import {
+	CLEAN_STALL,
+	STALL_RETRY,
+	SessionSyncCoordinator,
+	type HistorySyncPlan,
+	type SessionSyncState,
+	type SyncOptions,
+} from "../history-sync.ts";
 import type { AgySession } from "../sessions.ts";
 import type { Message } from "@earendil-works/pi-ai";
 import {
@@ -34,6 +41,8 @@ export interface SyncTurnOutcome {
 	/** The transport reported a terminal result for the prompt. */
 	promptTerminal?: boolean;
 	aborted?: boolean;
+	/** Clean idle-stall cancel: the conversation still holds the turn (issue #91). */
+	stalled?: boolean;
 }
 
 export interface SyncInput {
@@ -207,7 +216,15 @@ export class AcpHistorySync {
 		// A terminal-but-failed outcome (refusal, engine error with a result
 		// frame) IS confirmed delivery - only an attempted prompt that never
 		// went terminal stays delivery-unknown; everything else never left.
-		const reason = outcome.promptAttempted && !outcome.promptTerminal ? "delivery-unknown" : "unconfirmed-turn";
+		// A clean stall over a confirmed conversation is resumable instead
+		// (issue #91): the retry may stay warm. A stall on the retry itself
+		// invalidates, so a stuck conversation still rebuilds eventually.
+		const reason =
+			outcome.promptAttempted && !outcome.promptTerminal
+				? "delivery-unknown"
+				: outcome.stalled && outcome.promptTerminal && this.#conversationId && !this.freshConversation && this.#plan.reason !== STALL_RETRY
+					? CLEAN_STALL
+					: "unconfirmed-turn";
 		this.#coordinator.invalidate(reason);
 		return { settled: "invalidated", reason };
 	}

@@ -72,6 +72,7 @@ describe("ACP idle stall (issue #90)", () => {
 		assert.match(outcome.error ?? "", /ACP stalled: timed out after/);
 		assert.equal(outcome.promptAttempted, true);
 		assert.equal(outcome.promptTerminal, true);
+		assert.equal(outcome.deadline, "stall", "a clean cancelled stall is marked for warm sync retry (issue #91)");
 		assert.equal(isRetryableAssistantError({ stopReason: "error", errorMessage: outcome.error } as never), true);
 		assert.ok(fs.existsSync(cancelMarker), "session/cancel was sent before any kill");
 		const stall = logs.find((l) => l.msg === "stall");
@@ -108,6 +109,7 @@ describe("ACP idle stall (issue #90)", () => {
 		assert.equal(outcome.status, "ERROR");
 		assert.equal(outcome.aborted, false);
 		assert.match(outcome.error ?? "", /ACP stalled: timed out after/);
+		assert.equal(outcome.deadline, undefined, "a grace kill never answered the prompt: not resumable");
 		assert.ok(logs.some((l) => l.msg === "stall-cancel-timeout"), "grace timeout logged");
 		assert.ok(logs.some((l) => l.msg === "kill"), "process killed after the grace");
 	}, 10_000);
@@ -127,6 +129,18 @@ describe("ACP idle stall (issue #90)", () => {
 		assert.equal(fs.readFileSync(promptCountFile, "utf8"), "2", "no reload retry re-prompted after the stall cancel");
 	}, 10_000);
 
+	test("a refusal racing the cancel grace is not a clean stall", async () => {
+		const dir = tmpDir();
+		const logs: Array<{ msg: string; data?: unknown }> = [];
+		const driver = makeDriver(dir, { IDLE_MODE: "cancel-refusal" }, logs, { stallCancelGraceMs: 500 });
+		const handle = await driver.run({ cwd: dir, model: "gemini-4-hydrogen", effort: "low", mode: "accept-edits", skipPermissions: true, prompt: "stall-me", timeoutMin: 0, inactivityMin: 0.003 });
+		const outcome = await handle.outcome;
+		assert.equal(outcome.status, "ERROR");
+		assert.equal(outcome.aborted, false);
+		assert.equal(outcome.promptTerminal, true);
+		assert.equal(outcome.deadline, undefined, "only a cancelled stopReason proves the conversation holds the turn");
+	}, 10_000);
+
 	test("a person abort during the cancel grace stays aborted", async () => {
 		const dir = tmpDir();
 		const logs: Array<{ msg: string; data?: unknown }> = [];
@@ -140,6 +154,7 @@ describe("ACP idle stall (issue #90)", () => {
 		const outcome = await handle.outcome;
 		assert.equal(outcome.aborted, true);
 		assert.equal(outcome.error, undefined);
+		assert.equal(outcome.deadline, undefined, "a person abort is never a clean stall");
 	}, 10_000);
 
 	test("a turn that completes just before the cancel wins (end_turn) and is not turned into an ERROR", async () => {
@@ -151,6 +166,7 @@ describe("ACP idle stall (issue #90)", () => {
 		assert.equal(outcome.status, "OK");
 		assert.equal(outcome.aborted, false);
 		assert.equal(outcome.error, undefined);
+		assert.equal(outcome.deadline, undefined, "a turn that completed OK is never marked stalled");
 		assert.match(outcome.response, /late-ok/);
 	});
 
@@ -166,6 +182,7 @@ describe("ACP idle stall (issue #90)", () => {
 		controller.abort();
 		const outcome = await handle.outcome;
 		assert.equal(outcome.aborted, true);
+		assert.equal(outcome.deadline, undefined);
 	});
 });
 

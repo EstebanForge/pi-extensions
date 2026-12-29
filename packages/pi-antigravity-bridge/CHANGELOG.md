@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Clean idle-stall retries keep the warm ACP conversation and its prompt cache under `handoff: "sync"` (issue #91, thanks @atztao): a stalled turn whose `session/cancel` was answered with `cancelled` now records a resumable `clean-stall` instead of a hard invalidation, so Pi's auto-retry continues the same agy conversation (a parked-continuation retry sends the synthetic resume prompt, a user-turn retry re-sends the trailing user run) and settles through the sync checkpoint; previously a user-turn stall rebuilt a fresh conversation with the whole history re-injected, and a continuation stall's resume retry dropped the sync record so the next user turn rebuilt. Every mismatch (edited/branched transcript, a new turn, an uncarried steer, a late redelivery, a fresh rebuild conversation, or a stall on the retry itself) still falls back to the existing rebuild, and a failed `session/load` on a resume retry now rebuilds with the full history and a non-empty prompt instead of sending a bare resume prompt into a blank conversation. The ACP driver marks only a clean `cancelled` stall as `deadline: "stall"`, so a refusal racing the cancel grace or a grace kill is never treated as resumable.
+
 ## [1.24.6] - 2026-12-28
 
 ### Fixed

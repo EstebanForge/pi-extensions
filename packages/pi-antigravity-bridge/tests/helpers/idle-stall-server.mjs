@@ -1,6 +1,7 @@
 // Scripted ACP server for idle-stall tests (issue #90). Modes via IDLE_MODE:
 // cancel-ok (answer session/cancel with cancelled), cancel-delay (120ms later),
-// cancel-error (answer the prompt with a JSON-RPC error), ignore-cancel (never answer).
+// cancel-error (answer the prompt with a JSON-RPC error), cancel-refusal
+// (answer with stopReason refusal), ignore-cancel (never answer).
 import readline from "node:readline";
 import fs from "node:fs";
 const rl = readline.createInterface({ input: process.stdin });
@@ -49,6 +50,9 @@ rl.on("line", (line) => {
 		} else if (mode === "cancel-error") {
 			pending = null;
 			send({ jsonrpc: "2.0", id, error: { code: -32000, message: "cancel failed" } });
+		} else if (mode === "cancel-refusal") {
+			pending = null;
+			send({ jsonrpc: "2.0", id, result: { stopReason: "refusal" } });
 		} else if (mode === "cancel-end-turn") {
 			// The turn completed just before the cancel landed: its result must win.
 			pending = null;

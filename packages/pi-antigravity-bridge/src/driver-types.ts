@@ -135,9 +135,12 @@ export interface TurnOutcome {
 	 *  ACP. A deadline kill or process exit before the result frame means the
 	 *  turn never committed. */
 	sawResult?: boolean;
-	/** Stream-json only: the turn ended via the overall/inactivity deadline
-	 *  guard (not a user abort, not a process crash). With sawResult false on
-	 *  a resumed conversation this marks the conversation as poisoned. */
+	/** The turn ended via the overall/inactivity deadline guard (not a user
+	 *  abort, not a process crash). Stream-json: with sawResult false on a
+	 *  resumed conversation this marks the conversation as poisoned. ACP sets
+	 *  "stall" only on a clean idle-stall cancel whose cancelled result arrived
+	 *  (issue #91); poisonedResume/silentDrop stay stream-json-only (they need
+	 *  sawResult/modelOutputSeen false, undefined on ACP). */
 	deadline?: "timeout" | "stall";
 	/** ACP provenance, populated in #settle from the turn flags (??=) so
 	 *  every path - failTurn, connection exit, abort - carries them. The

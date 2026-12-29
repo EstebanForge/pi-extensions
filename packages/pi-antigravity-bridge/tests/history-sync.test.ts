@@ -6,6 +6,8 @@ import {
 	semanticMessageHash,
 } from "../src/history-projection.ts";
 import {
+	CLEAN_STALL,
+	STALL_RETRY,
 	SessionSyncCoordinator,
 	narrowSessionSync,
 	planHistorySync,
@@ -157,6 +159,61 @@ describe("planHistorySync decisions", () => {
 		expect(plan.history.map((e) => e.sourceIndex)).toEqual([0, 1]);
 		expect(plan.embeddedContext).toBeDefined();
 		expect(plan.historyImages).toHaveLength(0);
+	});
+});
+
+describe("clean-stall retry (issue #91)", () => {
+	const stalledState = (projection: ReturnType<typeof projectHistory>, base?: ReturnType<typeof historyCheckpoint>) => ({
+		version: 1 as const,
+		epoch: 2,
+		...(base ? { checkpoint: base } : {}),
+		invalidReason: CLEAN_STALL,
+		inFlight: { turnId: "sid:s@acp", target: historyCheckpoint(projection), submission: "dispatching" as const, ...(base ? { base } : {}) },
+	});
+
+	it("resumes warm with no input when the transcript still ends in a tool result", () => {
+		const messages = [user("a", 1), assistant("r", 2), toolResult(3)];
+		const projection = projectHistory(messages);
+		const plan = planHistorySync(projection, stalledState(projection, historyCheckpoint(projection, 1)));
+		expect(plan).toMatchObject({ kind: "resume", reason: STALL_RETRY, history: [], currentUser: [] });
+		expect(plan.embeddedContext).toBeUndefined();
+	});
+
+	it("resumes warm even with no prior checkpoint (first-turn stall)", () => {
+		const messages = [user("a", 1), assistant("r", 2), toolResult(3)];
+		const projection = projectHistory(messages);
+		// Non-user tail: checkpoint is never touched, so the first-turn case is safe.
+		expect(planHistorySync(projection, stalledState(projection))).toMatchObject({ kind: "resume", reason: STALL_RETRY });
+	});
+
+	it("re-sends a trailing user run on the warm conversation and keeps any owed delta", () => {
+		const messages = [user("a", 1), assistant("r", 2), user("foreign", 3), assistant("fr", 4), user("b", 5)];
+		const projection = projectHistory(messages);
+		const plan = planHistorySync(projection, stalledState(projection, historyCheckpoint(projection, 2)));
+		expect(plan.kind).toBe("continue");
+		expect(plan.reason).toBe(STALL_RETRY);
+		expect(plan.history.map((e) => e.sourceIndex)).toEqual([2, 3]);
+		expect(plan.currentUser.map((e) => e.sourceIndex)).toEqual([4]);
+	});
+
+	it("rebuilds when the projection diverged from the stalled target", () => {
+		const stalled = projectHistory([user("a", 1), assistant("r", 2), user("b", 3)]);
+		const edited = projectHistory([user("a", 1), assistant("r", 2), user("b-edited", 3)]);
+		expect(planHistorySync(edited, stalledState(stalled, historyCheckpoint(stalled, 2)))).toMatchObject({ kind: "rebuild", reason: CLEAN_STALL });
+		// an extra entry (new user turn) also fails closed
+		const grown = projectHistory([user("a", 1), assistant("r", 2), user("b", 3), assistant("r2", 4), user("c", 5)]);
+		expect(planHistorySync(grown, stalledState(stalled, historyCheckpoint(stalled, 2)))).toMatchObject({ kind: "rebuild", reason: CLEAN_STALL });
+	});
+
+	it("fails closed to rebuild for a user-tail stall without a prior checkpoint", () => {
+		const projection = projectHistory([user("a", 1)]);
+		expect(planHistorySync(projection, stalledState(projection))).toMatchObject({ kind: "rebuild", reason: CLEAN_STALL });
+	});
+
+	it("only clean-stall carries the retry; other invalid reasons still rebuild", () => {
+		const projection = projectHistory([user("a", 1), assistant("r", 2), toolResult(3)]);
+		const state = { ...stalledState(projection), invalidReason: "unconfirmed-turn" };
+		expect(planHistorySync(projection, state)).toMatchObject({ kind: "rebuild", reason: "unconfirmed-turn" });
 	});
 });
 
