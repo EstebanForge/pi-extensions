@@ -2,11 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.24.8] - 2026-12-30
 
 ### Fixed
 
-- Nested in-process completions no longer deadlock behind their own parked turn (issue #92, thanks @aroman): when a pi tool calls the Antigravity provider while the parent turn is parked on that tool, the realm now flags the call as foreign (unmatched session id, no claimed signal, sole member) and the provider runs it on a per-call sealed, tool-less ACP driver instead of queueing behind the parent's FIFO. The sealed driver gets its own scratch workspace, a sealed home (no inherited global MCP servers, hooks, agents or GEMINI.md; the credentials link is kept), an empty `mcpServers` list, a no-tools agent file, a deny-all PreToolUse hook and denied permissions; it forces `mode: "default"` and `skipPermissions: false`, never reuses a conversation, uses a fresh `ToolRoundTrips` and never reads/writes the session store. Calls without a pending park, claimed compaction signals, exact or `id:`-prefixed session ids and multi-member unmatched calls keep their previous behavior; caller-supplied tools on a nested call are refused with a diagnostic instead of silently dropping them, and a missing isolated-driver factory fails promptly instead of hanging. The isolated lane also closes the parent's stranded-result theft and wrong-reentry paths by construction (issue #92 review).
+- Nested in-process completions no longer deadlock behind their own parked turn (issue #92, thanks @aroman): when a pi tool calls the Antigravity provider while the parent turn is parked on that tool, the realm now flags the call as foreign (sole member, no claimed signal, and an unmatched or absent session id) and the provider runs it on a per-call sealed, tool-less ACP driver instead of queueing behind the parent's FIFO. The sealed driver gets its own scratch workspace, a sealed home (no inherited global MCP servers, hooks, agents or GEMINI.md; the credentials link is kept), an empty `mcpServers` list, a no-tools agent file, a deny-all PreToolUse hook and denied permissions; it forces `mode: "default"` and `skipPermissions: false`, never reuses a conversation, uses a fresh `ToolRoundTrips` and never reads/writes the session store. Calls without a pending park, claimed compaction signals, exact or `id:`-prefixed session ids and multi-member unmatched calls keep their previous behavior; caller-supplied tools on a nested call are refused with a diagnostic instead of silently dropping them, and a missing isolated-driver factory fails promptly instead of hanging. The isolated lane also closes the parent's stranded-result theft and wrong-reentry paths by construction (issue #92 review).
 
 ### Added
 
