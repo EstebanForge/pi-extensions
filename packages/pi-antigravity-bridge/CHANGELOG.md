@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The `AskAntigravity` `model` parameter description no longer names model lines; it points the caller at `agy models` and the configured default (`gemini-helium`, medium thinking). The retired family aliases (`flash`, `pro`, `gemini`) no longer resolve in the shared resolver: `flash`/`gemini` produced an agy "not recognized" error and `pro` matched `gemini-pro-orchestrator*` by substring. `AGY_DEFAULT_MODEL` and the `/agy model` docs now describe exact/base slugs. Requires `@estebanforge/pi-ask-shared` 0.1.11 (`AGY_MODEL_PARAM_DESCRIPTION` export); raise the dependency floor once shared publishes. [src/ask-tool.ts](src/ask-tool.ts), [src/config.ts](src/config.ts), [README.md](README.md).
+
 ### Fixed
 
 - `/agy doctor` no longer calls `~/.gemini/antigravity-acp` "unused" or advises removing it (issue #77, thanks @And0Null): the bridge never uses that directory (its agy runs with the default `--app-data-dir antigravity-cli`), but another ACP client can use it via `--app-data-dir`, so the line now reports it as another agy dir and warns not to delete it. The startup credential hint keeps relying on the marker files plus the `agy login --status` fallback (issue #81, shipped in 1.24.2); a token under `antigravity-acp` is deliberately not counted as a bridge credential because the bridge's own agy cannot authenticate from it.

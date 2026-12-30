@@ -36,27 +36,22 @@ Pi (orchestrator)
 
 No ACP server, no SQLite reverse-engineering, no `acpx`, no third-party binary. `agy -p` (print mode) prints its response to stdout, so we capture it directly.
 
-## Model aliases
+## Model names
 
-Verbose `agy models` strings (`Gemini 3.5 Flash (Medium)`) are hostile to natural requests. This extension resolves friendly aliases to the exact string:
+Google renames its agy model lines every few weeks, so the extension does not carry a list of them. `agy models` is the source of truth: run it to see the current slugs, then pass one of these forms as `model`:
 
-| User says | Resolves to |
+| You pass | Resolves to |
 | --- | --- |
-| `flash` | latest Flash, default tier (Medium) |
-| `pro` | latest Pro (Pro has no Medium → **High**) |
-| `gemini` | alias for `flash` |
-| `flash high` | latest Flash, High |
-| `pro low` | latest Pro, Low |
-| `3.5 flash` | pinned version, default tier |
-| `3.1 pro` | pinned Pro version (→ High) |
-| `sonnet` | Claude Sonnet 5.5, default tier (Medium) |
-| `opus` | Claude Opus 5.5, default tier (Medium) |
-| `Gemini 3.5 Flash (Medium)` | exact passthrough |
+| `gemini-4-neon-high` | exact slug: base `gemini-4-neon` plus `--effort high` |
+| `gemini-4-neon` | bare base slug: the variant nearest `thinking` (or the configured default tier) |
+| `sonnet` | Claude Sonnet 5.5 at the tier nearest `thinking` |
+| `opus` | Claude Opus 5.5 at the tier nearest `thinking` |
+| `gemini-pro-orchestrator` | exact slug with no tier: passed through whole |
 
-- **Latest** = highest version number available for the family.
-- **Default tier**: Flash → Medium, Pro → High. Overridable per-config (below).
-- When a tier is unavailable for a family, the nearest is chosen with ties broken toward the higher tier (so "latest and greatest" wins).
-- The non-Gemini aliases (`sonnet`, `opus`) are a static overlay (the full low/medium/high tier spread) merged with the live `agy models` catalog. Live entries always win on case-insensitive full-string equality, so an updated `agy` listing takes precedence over the hardcoded fallback. A bare base id (`claude-sonnet-5-5`) resolves to the nearest tier variant; the retired `gpt-oss` family resolves to nothing.
+- The default is `gemini-helium` at `medium` thinking (see Configuration).
+- When the requested tier is unavailable for a base, the nearest listed tier is chosen with ties broken toward the higher tier.
+- The Claude aliases (`sonnet`, `opus`) are a static overlay (the full low/medium/high tier spread) merged with the live `agy models` catalog. Live entries always win on case-insensitive full-string equality, so an updated `agy` listing takes precedence over the hardcoded fallback. The retired `gpt-oss` family is filtered out of the catalog, so it never resolves.
+- Anything the resolver does not recognize passes through to agy unchanged, and agy's error lists the models it currently offers.
 
 ## Execution modes (`mode`)
 
@@ -76,7 +71,7 @@ AskAntigravity prompt="Review the resulting diff" model=opus mode=plan digest=tr
 
 # Claude produces, Gemini reviews
 AskAntigravity prompt="Fix the parser root cause" model=opus mode=accept-edits
-AskAntigravity prompt="Review the resulting diff" model=pro mode=plan digest=true
+AskAntigravity prompt="Review the resulting diff" model=gemini-helium mode=plan digest=true
 ```
 
 ## Compact output (`digest`)
@@ -96,8 +91,8 @@ Set `digest: true` to prefix the prompt with `(Use compact digests, not full fil
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `defaultModel` | `gemini-helium` | Alias or exact id used when the tool call omits `model`. A bare base id picks its tier from `defaultThinking`. |
-| `defaultThinking` | `medium` | Tier used when an alias doesn't name one. Applies only if the family offers it; otherwise the family default (Pro → High). |
+| `defaultModel` | `gemini-helium` | Model used when the tool call omits `model`: exact slug or bare base slug. A bare base slug picks its tier from `defaultThinking`. |
+| `defaultThinking` | `medium` | Tier used when the model doesn't name one. Applies only if the model lists it; otherwise the nearest listed tier. |
 | `skipPermissions` | `true` | Pass `--dangerously-skip-permissions` on accept-edits runs so commands don't hang on the unanswerable y/n prompt in `-p` mode; DANGEROUS: agy executes commands without per-action review. `false` prompts instead (hangs any `run_command` in `-p` mode). Accepts JSON booleans, the string aliases `on`/`off`/`1`/`0`, and the numbers `0`/`1` (issue #23); junk keeps the safe default and warns on startup. The `AGY_SKIP_PERMISSIONS` env var wins over the file and only `1`/`true` enable there. |
 
 ### `/agy` command
@@ -110,7 +105,7 @@ Interactive picker for the default model and default thinking. If the project co
 | --- | --- | --- |
 | `prompt` | yes | Self-contained task. agy cannot see the Pi conversation. |
 | `cwd` | no | Workspace agy runs in. Defaults to the project root. |
-| `model` | no | Alias or exact id. Omit for the configured default. |
+| `model` | no | Exact slug, bare base slug, or short alias (`sonnet`, `opus`). Omit for the configured default (`gemini-helium`, medium). Run `agy models` for the current slugs. |
 | `mode` | no | `plan` (review-shaped; not enforced, see the modes table) or `accept-edits` (agy applies edits, default). |
 | `digest` | no | Prefix the prompt with `(Use compact digests, not full file contents.)`. Defaults on for `plan`, off for `accept-edits`. |
 | `conversationId` | no | Omit for a one-shot (agy starts fresh). Pass the id from a prior call's result (`details.conversationId`) to resume that agy conversation with full context. See [Two modes](#two-modes-one-shot-vs-continued-conversation). |

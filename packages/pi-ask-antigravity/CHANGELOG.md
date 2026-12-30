@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- The `model` parameter description no longer names model lines; it points the caller at `agy models` and the configured default (`gemini-helium`, medium thinking). Google renamed the lines (the `flash`/`pro` lines are gone from `agy models`) and the old hint named models that no longer exist. The retired family aliases (`flash`, `pro`, `gemini`, `3.5 flash high`) now resolve to nothing and pass through to agy, whose error lists the live catalog; `pro` previously matched `gemini-pro-orchestrator*` by substring and silently picked the Orchestrator model. The `/agy` picker's model list is derived from the catalog discovered at load instead of a hardcoded four-name list. Requires `@estebanforge/pi-ask-shared` 0.1.11 (the new `AGY_MODEL_PARAM_DESCRIPTION` export); raise the dependency floor once shared publishes. [extensions/index.ts](extensions/index.ts), [README.md](README.md), [package.json](package.json).
+
 ## [1.3.10] - 2026-12-26
 
 ### Fixed

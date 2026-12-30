@@ -69,46 +69,44 @@ test("toolModelsFromRaw: splits the slug (col 1) off the display label", () => {
 	const flashHigh = entries.find((e) => e.full === "gemini-3.8-flash-high");
 	assert.deepEqual(flashHigh, {
 		full: "gemini-3.8-flash-high",
-		family: "flash",
-		version: "3.8",
 		tier: "high",
 	});
 
 	// Tiered Claude slugs parse like Gemini: the -low/-medium/-high suffix is
-	// the tier, family "other".
+	// the tier.
 	const sonnetLow = entries.find((e) => e.full === "claude-sonnet-5-5-low");
 	assert.deepEqual(sonnetLow, {
 		full: "claude-sonnet-5-5-low",
-		family: "other",
-		version: null,
 		tier: "low",
 	});
 	const opus = entries.find((e) => e.full === "claude-opus-5-5-high");
 	assert.equal(opus?.tier, "high");
-	assert.equal(opus?.family, "other");
 });
 
-test("resolveModel: friendly alias splits Gemini base + default effort", () => {
-	assert.deepEqual(resolveAgyModel("flash", entries, DEFAULT_THINKING), {
+test("resolveModel: bare base slug resolves to the tier nearest the request", () => {
+	assert.deepEqual(resolveAgyModel("gemini-3.8-flash", entries, DEFAULT_THINKING), {
 		model: "gemini-3.8-flash",
 		effort: "medium",
 	});
-	// Pro has no medium variant; its family default is high.
-	assert.deepEqual(resolveAgyModel("pro", entries, DEFAULT_THINKING), {
+	assert.deepEqual(resolveAgyModel("gemini-3.8-flash", entries, DEFAULT_THINKING, "high"), {
+		model: "gemini-3.8-flash",
+		effort: "high",
+	});
+	// The base without a medium variant clamps to the nearest listed tier.
+	assert.deepEqual(resolveAgyModel("gemini-3.1-pro", entries, DEFAULT_THINKING), {
 		model: "gemini-3.1-pro",
 		effort: "high",
 	});
 });
 
-test("resolveModel: explicit tier and pinned version", () => {
-	assert.deepEqual(resolveAgyModel("flash high", entries, DEFAULT_THINKING), {
-		model: "gemini-3.8-flash",
-		effort: "high",
-	});
-	assert.deepEqual(resolveAgyModel("3.6 flash low", entries, DEFAULT_THINKING), {
-		model: "gemini-3.6-flash",
-		effort: "low",
-	});
+test("resolveModel: retired family aliases do not guess a model", () => {
+	// Google renames its model lines (flash/pro -> helium/neon/carbon); the
+	// aliases are gone so an unknown name reaches agy, whose error lists the
+	// live catalog.
+	assert.equal(resolveAgyModel("flash", entries, DEFAULT_THINKING), null);
+	assert.equal(resolveAgyModel("pro", entries, DEFAULT_THINKING), null);
+	assert.equal(resolveAgyModel("gemini", entries, DEFAULT_THINKING), null);
+	assert.equal(resolveAgyModel("flash high", entries, DEFAULT_THINKING), null);
 });
 
 test("resolveModel: short aliases pick the tiered Claude entry and split base+effort", () => {
@@ -147,15 +145,15 @@ test("resolveModel: an exact tiered slug splits to base + effort (not passed who
 	});
 });
 
-test("resolveModel: explicit preferred tier beats alias tier, default, and clamps to the family", () => {
-	// thinking/effort param wins over the alias's own tier and the default.
-	assert.deepEqual(resolveAgyModel("flash high", entries, DEFAULT_THINKING, "low"), {
+test("resolveModel: explicit preferred tier beats the default and clamps to listed tiers", () => {
+	// thinking/effort param wins over the configured default.
+	assert.deepEqual(resolveAgyModel("gemini-3.8-flash", entries, DEFAULT_THINKING, "low"), {
 		model: "gemini-3.8-flash",
 		effort: "low",
 	});
-	// Pro has no medium variant; the explicit tier clamps to the nearest
-	// listed tier (distance tie low/high -> higher rank wins).
-	assert.deepEqual(resolveAgyModel("pro", entries, DEFAULT_THINKING, "medium"), {
+	// A base without a medium variant clamps to the nearest listed tier
+	// (distance tie low/high -> higher rank wins).
+	assert.deepEqual(resolveAgyModel("gemini-3.1-pro", entries, DEFAULT_THINKING, "medium"), {
 		model: "gemini-3.1-pro",
 		effort: "high",
 	});

@@ -156,9 +156,9 @@ export interface AgyConfig {
 	 *  without review. The ask tool withholds the flag on plan runs;
 	 *  accept-edits runs need it to avoid hanging on the unanswerable prompt. */
 	skipPermissions: boolean;
-	/** AskAntigravity tool: default model alias (flash/pro/gemini or exact). */
+	/** AskAntigravity tool: default model (exact slug or bare base slug). */
 	defaultModel: string;
-	/** AskAntigravity tool: default thinking tier when the alias names none. */
+	/** AskAntigravity tool: default thinking tier when the model names none. */
 	defaultThinking: ThinkingTier;
 	/** Register the AskAntigravity one-shot delegation tool. Default on.
 	 *  off removes the tool entirely for users who want only the provider

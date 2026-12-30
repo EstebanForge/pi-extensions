@@ -2,16 +2,16 @@
 // they appear in the /model picker as antigravity/<slug>.
 //
 // agy prints TWO columns per line: "<slug>  <display label>". --model takes
-// ONLY the slug (col 1); the label is display-only. Verified live 2026-10:
-//   gemini-3.8-flash-high     Gemini 3.8 Flash (High)
-//   gemini-3.8-flash-medium   Gemini 3.8 Flash (Medium)   (+ -low)
-//   gemini-3.1-pro-high       Gemini 3.1 Pro (High)        (Pro has NO medium)
-//   claude-sonnet-5-5-high    Claude Sonnet 5.5 (High)     (+ -medium, -low)
+// ONLY the slug (col 1); the label is display-only. Verified live 2026-12:
+//   gemini-4-neon-high        Gemini Neon (High)
+//   gemini-helium-medium      Gemini Helium (Medium)      (+ -low, -high, -xhigh)
+//   gemini-4-carbon-high      Gemini Carbon (High)        (Carbon has NO xhigh)
+//   claude-sonnet-5-5-high    Claude Sonnet 5.5 (High)    (+ -medium, -low)
 //
-// Gemini AND Claude models are collapsed to a BASE slug (gemini-3.8-flash,
+// Gemini AND Claude models are collapsed to a BASE slug (gemini-4-neon,
 // claude-sonnet-5-5) and exposed with a thinking-effort toggle whose levels
-// match exactly the tiers agy offers that base (verified: Pro rejects medium;
-// Claude 5.5 accepts low/medium/high). The picked level is sent as agy
+// match exactly the tiers agy offers that base (verified: a base rejects a
+// tier it does not list; Claude 5.5 accepts low/medium/high). The picked level is sent as agy
 // --effort; a bare base slug is INVALID on its own (agy: "requires --effort"),
 // so effort is always passed. Only unverified families keep agy's exact slug
 // with no toggle, so an unknown future family degrades safely; the retired

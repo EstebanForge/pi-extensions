@@ -7,12 +7,10 @@
  * output, returns the final response. agy runs its OWN tool loop (read,
  * write, edit, exec) inside the workspace.
  *
- * Model aliases: friendly names resolve to the exact `agy models` string.
- *   "flash"            -> latest Flash, default tier (config)
- *   "flash high"       -> latest Flash, high thinking
- *   "pro"              -> latest Pro, default tier (config)
- *   "3.5 flash low"    -> pinned version + tier
- *   "Gemini 3.5 Flash (Medium)" -> exact passthrough
+ * Model: an exact `agy models` slug ("gemini-4-neon-high"), a bare base slug
+ * ("gemini-4-neon", resolved to the tier nearest thinking), or a short alias
+ * ("sonnet", "opus"). Model lines get renamed without notice, so the tool
+ * description points callers at `agy models` instead of naming models.
  *
  * Config: ~/.pi/agent/ask-antigravity.json (global) merged over
  *         .pi/ask-antigravity.json (project). Editable via /agy.
@@ -44,6 +42,7 @@ import { DIALOG_OPTIONS, DialogMenu, dialogBlocked, type DialogRow } from "@este
 import { contentText } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import {
+	AGY_MODEL_PARAM_DESCRIPTION,
 	BackgroundRunRegistry,
 	backgroundFlagText,
 	buildAgyArgs,
@@ -95,13 +94,13 @@ const DEFAULT_THINKING = "medium";
 // non-interactive -p mode (accept-edits auto-approves edits, NOT commands).
 const DEFAULT_SKIP_PERMISSIONS = true;
 
-// Per-family fallback tier, the pi->agy tier clamp (levelToTier), the static
-// alias overlay, and the line grammar now live in the shared peer adapter
-// (pi-ask-shared peers/antigravity.ts) alongside the argv builder and the
-// conversation-discovery technique, so pi-antigravity-bridge and pi-peer-review
-// reuse the exact same resolution contract.
+// The tier clamp (levelToTier), the static sonnet/opus overlay, and the line
+// grammar live in the shared peer adapter (pi-ask-shared peers/antigravity.ts)
+// alongside the argv builder and the conversation-discovery technique, so
+// pi-antigravity-bridge and pi-peer-review reuse the exact same resolution
+// contract.
 
-// Mode = which agy tool-loop policy to apply. Distinct from the alias layer.
+// Mode = which agy tool-loop policy to apply. Distinct from the model layer.
 //   "plan"         → --mode plan     (review-shaped; NOT a security boundary:
 //                                      the CLI does not gate writes under
 //                                      plan, upstream #1181. The skip-
@@ -133,7 +132,6 @@ THINKING LEVEL (params: thinking, effort - SYNONYMS for one knob):
 
 // --- Types -----------------------------------------------------------------
 
-type Family = "flash" | "pro" | "other";
 
 // --- Config ----------------------------------------------------------------
 
@@ -307,8 +305,8 @@ function pidAlive(pid: number): boolean {
 	}
 }
 
-// --- Model parsing + alias resolution: shared peer adapter ---------------
-// parseModelLine, the tier ladder, and resolveModel (family/version/tier
+// --- Model parsing + resolution: shared peer adapter ---------------------
+// parseModelLine, the tier ladder, and resolveAgyModel (slug/base/short-alias
 // resolution incl. the static sonnet/opus overlay) live in pi-ask-shared
 // (peers/antigravity.ts); discoverModels below feeds them the live catalog.
 // --- agy process helpers ---------------------------------------------------
@@ -769,9 +767,6 @@ export default async function (
 
 	// --- /agy: view / change default model + thinking ---------------------
 
-	// Friendly model options offered in the picker. Exact strings also work
-	// if typed, but the menu presents the common aliases.
-	const MODEL_OPTIONS = ["flash", "pro", "gemini", "gemini-helium"];
 	const THINKING_OPTIONS: ThinkingTier[] = ["low", "medium", "high"];
 
 	pi.registerCommand("agy", {
@@ -779,6 +774,13 @@ export default async function (
 			"AskAntigravity config: show status, or open the model/thinking picker. Usage: /agy",
 		handler: async (_args, ctx) => {
 			const config = loadConfig();
+			// Model options offered in the picker, derived from the catalog
+			// discovered at load (base slugs: "gemini-helium", "gemini-4-neon",
+			// ...). Hardcoding names rots as soon as agy renames a model line.
+			const modelOptions = [
+				...new Set(discovered.map((e) => e.full.replace(/-(xhigh|high|medium|low)$/i, ""))),
+			];
+			if (!modelOptions.includes(config.defaultModel)) modelOptions.unshift(config.defaultModel);
 
 			// Headless / RPC fallback: print a status snapshot.
 			if (ctx.mode !== "tui") {
@@ -806,9 +808,9 @@ export default async function (
 					id: "defaultModel",
 					label: "Default model",
 					description:
-						"Friendly alias resolved to the latest matching agy model. 'flash' = latest Flash, 'pro' = latest Pro, 'gemini' = latest Flash, 'gemini-helium' = Helium at the chosen tier (previous Hydrogen line stays available by exact id).",
+						"Base slug resolved to the tier nearest the chosen thinking level. The list comes from `agy models` at load (run /reload after an agy update).",
 					currentValue: `${config.defaultModel} → ${currentResolved}`,
-					values: MODEL_OPTIONS.map((m) => {
+					values: modelOptions.map((m) => {
 						const r = resolveAgyModel(m, discovered, config.defaultThinking)?.model ?? m;
 						return `${m} → ${r}`;
 					}),
@@ -817,7 +819,7 @@ export default async function (
 					id: "defaultThinking",
 					label: "Default thinking",
 					description:
-						"Thinking tier used when the model alias doesn't name one. Pro has no Medium; it falls back to the nearest (Low or High).",
+						"Thinking tier used when the model doesn't name one. A model that lacks the tier falls back to the nearest one it lists.",
 					currentValue: config.defaultThinking,
 					values: THINKING_OPTIONS,
 				},
@@ -891,15 +893,14 @@ export default async function (
 
 	// --- Tool registration -------------------------------------------------
 
-	// Model param: free string (friendly alias OR exact). Previously this
-	// was a StringEnum built from the live catalog; that made tiered/pinned
-	// aliases ("flash high", "3.5 flash") fail AJV validation before
-	// resolveModel ever saw them. Type.String() lets the resolver handle
-	// every documented form and falls back to agy for unknown slugs.
+	// Model param: free string (slug, base slug, or short alias). Previously
+	// this was a StringEnum built from the live catalog; that made tiered
+	// names ("gemini-4-neon high") fail AJV validation before resolveAgyModel
+	// ever saw them. Type.String() lets the resolver handle every documented form and
+	// falls back to agy for unknown slugs.
 	const modelParam = Type.Optional(
 		Type.String({
-			description:
-				"Model alias or exact id. Omit for the configured default (gemini-helium, fast all-rounder). Gemini lines: 'gemini-helium' (default), 'gemini-4-hydrogen' (previous line), 'gemini-4-neon' (more capable), 'gemini-4-carbon' (most capable). Tier via suffix: 'gemini-helium-xhigh'. Legacy 'flash'/'pro' resolve to the deprecated 3.x era.",
+			description: AGY_MODEL_PARAM_DESCRIPTION,
 		}),
 	);
 
@@ -1087,7 +1088,7 @@ export default async function (
 					content: [
 						{
 							type: "text",
-							text: `model value "${params.model}" starts with "-" — not a valid model id. Use a friendly alias (e.g. "flash", "pro", "gemini") or a known exact id (e.g. "Gemini 3.5 Flash (Medium)").`,
+							text: `model value "${params.model}" starts with "-" — not a valid model id. Run \`agy models\` for the current slugs and pass an exact slug or a base slug.`,
 						},
 					],
 					details: emptyDetails(requestedModel, null),

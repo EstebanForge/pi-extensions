@@ -1,10 +1,11 @@
 /**
  * Antigravity (agy) CLI peer adapter: the agy-specific domain knowledge
  * shared by pi-ask-antigravity, pi-antigravity-bridge's ask-tool, and
- * (later) pi-peer-review consults. Extracted verbatim from pi-ask-antigravity's
- * extensions/index.ts (behavior-preserving).
+ * (later) pi-peer-review consults. Extracted from pi-ask-antigravity's
+ * extensions/index.ts; the retired flash/pro family aliases were removed when
+ * agy dropped those model lines.
  *
- * Scope: the `agy models` line grammar, tiered alias resolution, plan-mode
+ * Scope: the `agy models` line grammar, slug/base/alias resolution, plan-mode
  * prompt guards, argv construction for `agy -p`, and the SQLite
  * conversation-id discovery technique. Orchestration (registry, wake, UI,
  * config, reviewer-agent staging) stays in the extension.
@@ -17,17 +18,13 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { compareVersionsDesc } from "../versions.ts";
 
 // --- Types -----------------------------------------------------------------
 
 export type ThinkingTier = "low" | "medium" | "high" | "xhigh";
-export type Family = "flash" | "pro" | "other";
 
 export interface ModelEntry {
-	full: string; // exact agy slug, e.g. "gemini-3.6-flash-medium"
-	family: Family;
-	version: string | null; // "3.6"
+	full: string; // exact agy slug, e.g. "gemini-4-neon-high"
 	tier: ThinkingTier | null;
 }
 
@@ -42,14 +39,9 @@ export interface ResolvedModel {
 
 export type Mode = "plan" | "accept-edits";
 
-/** Per-family fallback tier when none is specified and no config default.
- *  Flash defaults to medium (per spec); Pro only ships Low/High, so "latest
- *  and greatest" = high. */
-export const FAMILY_DEFAULT_TIER: Record<Family, ThinkingTier> = {
-	flash: "medium",
-	pro: "high",
-	other: "medium",
-};
+/** Tier used when neither the call nor the config names one and the base
+ *  does not list it either. */
+const FALLBACK_TIER: ThinkingTier = "medium";
 
 export const TIER_RANK: Record<ThinkingTier, number> = { low: 0, medium: 1, high: 2, xhigh: 3 };
 
@@ -81,18 +73,17 @@ export function levelToTier(level: string): ThinkingTier {
 //   "sonnet"   -> claude-sonnet-5-5 (tiered low/medium/high like Gemini)
 //   "opus"     -> claude-opus-5-5 (tiered low/medium/high like Gemini)
 const STATIC_ALIAS_OVERLAY: ReadonlyArray<ModelEntry> = [
-	{ full: "claude-sonnet-5-5-low", family: "other", version: null, tier: "low" },
-	{ full: "claude-sonnet-5-5-medium", family: "other", version: null, tier: "medium" },
-	{ full: "claude-sonnet-5-5-high", family: "other", version: null, tier: "high" },
-	{ full: "claude-opus-5-5-low", family: "other", version: null, tier: "low" },
-	{ full: "claude-opus-5-5-medium", family: "other", version: null, tier: "medium" },
-	{ full: "claude-opus-5-5-high", family: "other", version: null, tier: "high" },
+	{ full: "claude-sonnet-5-5-low", tier: "low" },
+	{ full: "claude-sonnet-5-5-medium", tier: "medium" },
+	{ full: "claude-sonnet-5-5-high", tier: "high" },
+	{ full: "claude-opus-5-5-low", tier: "low" },
+	{ full: "claude-opus-5-5-medium", tier: "medium" },
+	{ full: "claude-opus-5-5-high", tier: "high" },
 ];
 
-// Short alias → overlay full string. Used by resolveModel to recognize
-// friendly short names ("sonnet") that the family-parser (flash/pro) does
-// not match. The overlay entries are also merged into the live catalog for
-// exact-string passthrough, so this map only needs to cover the short names.
+// Short alias → overlay full string. The overlay entries are also merged into
+// the live catalog for exact-string passthrough, so this map only needs to
+// cover the short names.
 const STATIC_SHORT_ALIAS: ReadonlyMap<string, string> = new Map([
 	["sonnet", "claude-sonnet-5-5"],
 	["opus", "claude-opus-5-5"],
@@ -129,20 +120,10 @@ export function parseModelLine(line: string): ModelEntry | null {
 	const full = line.trim().split(/\s+/)[0] ?? "";
 	if (!full) return null;
 
-	const lower = full.toLowerCase();
-	const family: Family = lower.includes("flash")
-		? "flash"
-		: lower.includes("pro")
-			? "pro"
-			: "other";
-
-	const versionMatch = lower.match(/(\d+\.\d+)/);
-	const version = versionMatch ? versionMatch[1] : null;
-
-	const tierMatch = lower.match(/-(xhigh|high|medium|low)$/);
+	const tierMatch = full.toLowerCase().match(/-(xhigh|high|medium|low)$/);
 	const tier = tierMatch ? (tierMatch[1] as ThinkingTier) : null;
 
-	return { full, family, version, tier };
+	return { full, tier };
 }
 
 /** Pick the available tier closest in rank to the preferred one. Distance
@@ -165,7 +146,7 @@ function nearestTier(available: ThinkingTier[], preferred: ThinkingTier): Thinki
  *  (agy rejects a bare base: "requires --effort"). Only unverified families
  *  keep agy's exact slug whole, so an unknown suffix can never trigger an
  *  unsupported --effort. */
-const TIER_SUFFIX_RE = /-(xhigh|high|medium|low)$/;
+const TIER_SUFFIX_RE = /-(xhigh|high|medium|low)$/i;
 
 function toResolved(full: string, tier: ThinkingTier | null): ResolvedModel {
 	if (tier && /^(gemini|claude)-/.test(full.toLowerCase())) {
@@ -191,8 +172,7 @@ function resolveTieredBase(
 	if (variants.length > 0) {
 		const tiers = variants.map((e) => e.tier).filter((t): t is ThinkingTier => t !== null);
 		const preferred =
-			preferredTier ??
-			(tiers.includes(defaultThinking) ? defaultThinking : FAMILY_DEFAULT_TIER.other);
+			preferredTier ?? (tiers.includes(defaultThinking) ? defaultThinking : FALLBACK_TIER);
 		const chosen = nearestTier(tiers, preferred);
 		const picked = variants.find((e) => e.tier === chosen) ?? variants[0];
 		return toResolved(picked.full, picked.tier);
@@ -201,35 +181,40 @@ function resolveTieredBase(
 	return toResolved(fromCatalog?.full ?? base, fromCatalog?.tier ?? null);
 }
 
+/** Tool-parameter description shared by the ask tools that delegate to agy.
+ *  Model lines are not named here: agy renames them every few weeks, so the
+ *  text points the caller at `agy models` instead of a stale list. */
+export const AGY_MODEL_PARAM_DESCRIPTION =
+	"Model to run. Omit for the configured default (gemini-helium at the configured thinking tier, medium). agy renames its model lines often: run `agy models` in the shell for the current list, then pass an exact slug (e.g. 'gemini-4-neon-high') or a base slug (e.g. 'gemini-4-neon'); a base slug resolves to the tier nearest `thinking`. Short aliases: 'sonnet', 'opus'. Anything else passes through to agy, whose error lists the available models.";
+
 /**
- * Resolve a friendly alias / partial name to an argv-facing {model, effort?}.
- * Returns null only when the family is unrecognized; the caller then passes
- * the raw input straight to agy.
+ * Resolve a model name to an argv-facing {model, effort?}.
+ *
+ * Accepts an exact agy slug ("gemini-4-neon-high"), a bare base slug the
+ * catalog advertises ("gemini-4-neon", "claude-sonnet-5-5"), or a short
+ * alias ("sonnet", "opus"). Anything else returns null so the caller passes
+ * the raw input to agy, which answers with the live catalog list in its
+ * error - Google renames its model lines too fast to alias them by hand.
  */
 export function resolveAgyModel(
 	input: string,
 	entries: ModelEntry[],
 	defaultThinking: ThinkingTier,
-	/** Explicit thinking param (thinking/effort). Beats a tier embedded in
-	 *  the alias ("flash high") and the configured default; clamped to the
-	 *  family's real tiers, ignored for fixed-thinking families. */
+	/** Explicit thinking param (thinking/effort). Beats the configured
+	 *  default; clamped to the tiers the base actually lists. */
 	preferredTier?: ThinkingTier,
 ): ResolvedModel | null {
 	const lower = input.toLowerCase().trim();
+	if (!lower) return null;
 
 	// 1. Exact full-string match (case-insensitive).
 	const exact = entries.find((e) => e.full.toLowerCase() === lower);
 	if (exact) return toResolved(exact.full, exact.tier);
 
-	// 1b. Static short alias ("sonnet" / "opus"). Checked
-	//     before the family parser because none of these names contain
-	//     "flash" or "pro" and would otherwise return null below. The
-	//     resolved full string is then re-validated against the catalog
-	//     in step 1's second pass on the next call, so renaming the
-	//     overlay entry in code still wins on exact-string match.
-	//     The case-insensitive lookup matches mergeCatalog's dedup logic
-	//     so the "live entries win" guarantee holds even when agy lists
-	//     the model under different casing than the overlay.
+	// 2. Short alias ("sonnet" / "opus") via the static overlay, so it still
+	//    resolves when agy omits the Claude models (plan gate). The
+	//    case-insensitive lookup matches mergeCatalog's dedup logic, so "live
+	//    entries win" holds even when agy lists the model under other casing.
 	if (STATIC_SHORT_ALIAS.has(lower)) {
 		return resolveTieredBase(
 			STATIC_SHORT_ALIAS.get(lower) as string,
@@ -239,98 +224,24 @@ export function resolveAgyModel(
 		);
 	}
 
-	// 2. Parse the alias.
-	let family: Family | null = lower.includes("flash")
-		? "flash"
-		: lower.includes("pro")
-			? "pro"
-			: null;
-	const versionMatch = lower.match(/(\d+\.\d+)/);
-	const version = versionMatch ? versionMatch[1] : null;
-	const tierMatch = lower.match(/\b(xhigh|high|medium|low)\b/);
-	const tier = tierMatch ? (tierMatch[1] as ThinkingTier) : null;
-
-	if (!family) {
-		// A bare base slug the provider itself advertises ("gemini-4-hydrogen",
-		// "claude-sonnet-5-5") is invalid upstream without an effort: resolve
-		// it to the nearest tier variant exactly like the short aliases. This
-		// must run BEFORE the bare-"gemini" Flash fallthrough below, or every
-		// future "gemini-<line>" base would silently resolve as Flash.
-		// One base = every variant differs only by a single tier-word suffix
-		// ("gemini-4-hydrogen-xhigh"). Mixed bases ("gemini-3.6" spans Flash
-		// and Pro lines) are version pins: keep the family semantics below
-		// instead of letting catalog order pick the base.
-		if (lower !== "gemini") {
-			const variants = entries.filter((e) => e.full.toLowerCase().startsWith(`${lower}-`));
-			const sameBase = variants.every(
-				(e) => !e.full.toLowerCase().slice(lower.length + 1).includes("-"),
-			);
-			if (variants.length > 0 && sameBase) {
-				return resolveTieredBase(lower, entries, defaultThinking, preferredTier);
-			}
-		}
-		// "gemini" alone, "default", or empty -> default family (flash).
-		if (/gemini/.test(lower) || lower === "" || lower === "default") {
-			family = "flash";
-		} else {
-			return null; // unknown family -> let agy handle it
-		}
+	// 3. A bare base slug the provider itself advertises ("gemini-4-hydrogen",
+	//    "claude-sonnet-5-5") is invalid upstream without an effort: resolve
+	//    it to the nearest tier variant like the short aliases. Only a base
+	//    whose variants all differ by a single tier-word suffix qualifies; a
+	//    partial name spanning several bases ("gemini-4") must not pick by
+	//    catalog order, so it falls through to agy.
+	const variants = entries.filter((e) => e.full.toLowerCase().startsWith(`${lower}-`));
+	const sameBase =
+		variants.length > 0 &&
+		variants.every(
+			(e) => e.tier !== null && !e.full.toLowerCase().slice(lower.length + 1).includes("-"),
+		);
+	if (sameBase) {
+		return resolveTieredBase(lower, entries, defaultThinking, preferredTier);
 	}
 
-	// 3. Filter by family.
-	let candidates = entries.filter((e) => e.family === family);
-	if (candidates.length === 0) return null;
-
-	// 4. Pin version if specified; otherwise pick the HIGHEST version
-	//    (numeric compare, not lexical — see compareVersionsDesc in
-	//    versions.ts).
-	if (version) {
-		const versioned = candidates.filter((e) => e.version === version);
-		if (versioned.length > 0) candidates = versioned;
-	} else {
-		// Prefer Google's official `gemini-*-latest` aliases (entries with no
-		// parseable version in their name, e.g. "Gemini Flash Latest") when
-		// the user did NOT pin a specific version. The alias is the
-		// versionless pointer Google intends for "the current release" and
-		// hot-swaps on every release, while versioned entries like
-		// "Gemini 3.6 Flash (Medium)" stay available via explicit pinning
-		// (e.g. "3.6 flash medium"). Falls back to the highest versioned
-		// entry if no alias is present in the catalog.
-		const aliases = candidates.filter((e) => e.version === null);
-		if (aliases.length > 0) {
-			candidates = aliases;
-		} else {
-			const versions = candidates
-				.map((e) => e.version)
-				.filter((v): v is string => v !== null)
-				.sort(compareVersionsDesc);
-			if (versions.length > 0) {
-				const top = versions[0];
-				const latest = candidates.filter((e) => e.version === top);
-				if (latest.length > 0) candidates = latest;
-			}
-		}
-	}
-
-	// 5. Pick tier: explicit > config default (if the family offers it) >
-	//    family default. Pro has no Medium, so "pro" + default medium falls
-	//    back to the Pro family default (High), not nearest-Medium.
-	const familyTiers = new Set(
-		candidates.map((e) => e.tier).filter((t): t is ThinkingTier => t !== null),
-	);
-	if (familyTiers.size === 0) return toResolved(candidates[0].full, null); // no tiers on any entry
-
-	const preferred =
-		preferredTier ??
-		tier ??
-		(familyTiers.has(defaultThinking) ? defaultThinking : FAMILY_DEFAULT_TIER[family]);
-	const chosenTier = nearestTier([...familyTiers], preferred);
-	const picked = candidates.find((e) => e.tier === chosenTier) ?? candidates[0];
-	return toResolved(picked.full, picked.tier);
+	return null;
 }
-
-/** Descending numeric version compare. "3.10" > "3.9" (lexical sort would
- *  wrongly rank "3.9" higher because '9' > '1'). Shared primitive (versions.ts). */
 
 // --- Prompt assembly -------------------------------------------------------
 

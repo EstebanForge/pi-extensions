@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	AGY_MODEL_PARAM_DESCRIPTION,
 	buildAgyArgs,
 	buildFinalPrompt,
 	CONV_ID_RE,
@@ -20,34 +21,21 @@ import {
 
 // Characterization suite for the Antigravity (agy) peer adapter, ported from
 // pi-ask-antigravity before its extension refactored onto this module. Pins:
-// the `agy models` line grammar, tiered alias resolution, the plan-mode
-// prompt guards, the argv contract (--print-timeout, plan-run flag filter),
-// and the SQLite conversation-id discovery technique.
+// the `agy models` line grammar, slug/base/short-alias resolution, the
+// plan-mode prompt guards, the argv contract (--print-timeout, plan-run flag
+// filter), and the SQLite conversation-id discovery technique.
 
-const entry = (full: string, tier: ModelEntry["tier"] = null): ModelEntry => {
-	const lower = full.toLowerCase();
-	const versionMatch = lower.match(/(\d+\.\d+)/);
-	return {
-		full,
-		family: lower.includes("flash") ? "flash" : lower.includes("pro") ? "pro" : "other",
-		version: versionMatch ? versionMatch[1] : null,
-		tier,
-	};
-};
+const entry = (full: string, tier: ModelEntry["tier"] = null): ModelEntry => ({ full, tier });
 
 describe("parseModelLine", () => {
 	it("parses the two-column `agy models` shape, keeping only the slug", () => {
-		expect(parseModelLine("gemini-3.6-flash-medium  Gemini 3.6 Flash (Medium)")).toEqual({
-			full: "gemini-3.6-flash-medium",
-			family: "flash",
-			version: "3.6",
+		expect(parseModelLine("gemini-4-neon-medium  Gemini Neon (Medium)")).toEqual({
+			full: "gemini-4-neon-medium",
 			tier: "medium",
 		});
 		// Bare-slug line (no label column) splits to itself.
 		expect(parseModelLine("claude-opus-5-5-high")).toEqual({
 			full: "claude-opus-5-5-high",
-			family: "other",
-			version: null,
 			tier: "high",
 		});
 		expect(parseModelLine("   ")).toBeNull();
@@ -86,117 +74,91 @@ describe("levelToTier", () => {
 
 describe("resolveModel", () => {
 	const catalog = [
-		entry("gemini-3.5-flash-low", "low"),
-		entry("gemini-3.5-flash-medium", "medium"),
-		entry("gemini-3.6-flash-low", "low"),
-		entry("gemini-3.6-flash-medium", "medium"),
-		entry("gemini-3.6-flash-high", "high"),
-		entry("gemini-3.6-pro-low", "low"),
-		entry("gemini-3.6-pro-high", "high"),
+		entry("gemini-4-neon-low", "low"),
+		entry("gemini-4-neon-medium", "medium"),
+		entry("gemini-4-neon-high", "high"),
+		entry("gemini-4-neon-xhigh", "xhigh"),
+		entry("gemini-helium-low", "low"),
+		entry("gemini-helium-medium", "medium"),
+		entry("gemini-helium-high", "high"),
+		entry("gemini-helium-xhigh", "xhigh"),
+		// Model lines get renamed without notice (flash/pro -> helium/neon/
+		// carbon); a retired family word inside a live slug must not be
+		// mistaken for an alias.
+		entry("gemini-pro-orchestrator"),
 	];
 
 	it("exact full-string match wins and splits the tier for gemini bases", () => {
-		expect(resolveAgyModel("gemini-3.6-flash-high", catalog, "medium")).toEqual({
-			model: "gemini-3.6-flash",
+		expect(resolveAgyModel("gemini-4-neon-high", catalog, "medium")).toEqual({
+			model: "gemini-4-neon",
 			effort: "high",
 		});
+		// A fixed-thinking slug (no tier suffix) passes through whole.
+		expect(resolveAgyModel("gemini-pro-orchestrator", catalog, "medium")).toEqual({
+			model: "gemini-pro-orchestrator",
+		});
 	});
 
-	it("family alias picks the highest version, then the tier ladder", () => {
-		expect(resolveAgyModel("flash", catalog, "medium")).toEqual({
-			model: "gemini-3.6-flash",
+	it("a bare base slug resolves to the variant nearest the tier", () => {
+		expect(resolveAgyModel("gemini-4-neon", catalog, "medium")).toEqual({
+			model: "gemini-4-neon",
 			effort: "medium",
 		});
-		// Pro has no medium: family default (high) applies, not nearest-medium.
-		expect(resolveAgyModel("pro", catalog, "medium")).toEqual({
-			model: "gemini-3.6-pro",
-			effort: "high",
-		});
-	});
-
-	it("explicit tier beats embedded tier and config default", () => {
-		expect(resolveAgyModel("flash", catalog, "medium", "low")).toEqual({
-			model: "gemini-3.6-flash",
-			effort: "low",
-		});
-		// An embedded tier the family lacks is CLAMPED to the nearest real
-		// tier (3.5 flash ships low/medium only; high clamps to medium).
-		expect(resolveAgyModel("3.5 flash high", catalog, "medium")).toEqual({
-			model: "gemini-3.5-flash",
-			effort: "medium",
-		});
-	});
-
-	it("gemini/default/empty fall to the flash family", () => {
-		expect(resolveAgyModel("gemini", catalog, "medium")?.model).toBe("gemini-3.6-flash");
-		expect(resolveAgyModel("default", catalog, "medium")?.model).toBe("gemini-3.6-flash");
-	});
-
-	it("a catalog tiered base (gemini-4-hydrogen) resolves by tier before the flash fallthrough", () => {
-		const withHydrogen = [
-			...catalog,
-			entry("gemini-4-hydrogen-low", "low"),
-			entry("gemini-4-hydrogen-medium", "medium"),
-			entry("gemini-4-hydrogen-high", "high"),
-			// The Gemini 4 line ships a native xhigh tier (agy 1.5.16); the
-			// tier grammar accepts it and the resolver can pick it.
-			entry("gemini-4-hydrogen-xhigh", "xhigh"),
-		];
-		expect(resolveAgyModel("gemini-4-hydrogen", withHydrogen, "medium")).toEqual({
-			model: "gemini-4-hydrogen",
-			effort: "medium",
-		});
-		expect(resolveAgyModel("gemini-4-hydrogen", withHydrogen, "medium", "high")).toEqual({
-			model: "gemini-4-hydrogen",
-			effort: "high",
-		});
-		expect(resolveAgyModel("gemini-4-hydrogen", withHydrogen, "medium", "xhigh")).toEqual({
-			model: "gemini-4-hydrogen",
+		expect(resolveAgyModel("gemini-4-neon", catalog, "medium", "xhigh")).toEqual({
+			model: "gemini-4-neon",
 			effort: "xhigh",
 		});
-		// A catalog without xhigh walks the xhigh request down to the best
-		// available tier (nearest rank, ties toward higher).
-		expect(
-			resolveAgyModel(
-				"gemini-4-hydrogen",
-				withHydrogen.filter((e) => e.tier !== "xhigh"),
-				"medium",
-				"xhigh",
-			)?.effort,
-		).toBe("high");
-		// Bare "gemini" must stay the Flash family alias, not a tiered base.
-		expect(resolveAgyModel("gemini", withHydrogen, "medium")?.model).toBe("gemini-3.6-flash");
-		// An unknown bare base (no catalog variants, no gemini substring)
-		// keeps the raw passthrough (null -> agy decides).
-		expect(resolveAgyModel("claude-9-phantom", withHydrogen, "medium")).toBeNull();
-		// Empty and "default" stay Flash aliases even with hydrogen in the
-		// catalog, and a gemini-containing unknown still resolves as Flash.
-		expect(resolveAgyModel("", withHydrogen, "medium")?.model).toBe("gemini-3.6-flash");
-		expect(resolveAgyModel("default", withHydrogen, "medium")?.model).toBe("gemini-3.6-flash");
-		expect(resolveAgyModel("gemini-9-phantom", withHydrogen, "medium")?.model).toBe("gemini-3.6-flash");
+		expect(resolveAgyModel("gemini-helium", catalog, "medium")).toEqual({
+			model: "gemini-helium",
+			effort: "medium",
+		});
+		// A base that lacks the requested tier clamps to the nearest listed
+		// tier (ties break toward the higher rank).
+		const noXhigh = catalog.filter((e) => e.tier !== "xhigh");
+		expect(resolveAgyModel("gemini-4-neon", noXhigh, "medium", "xhigh")?.effort).toBe("high");
 	});
 
-	it("a version pin across mixed bases keeps the Flash family, not catalog-order luck", () => {
-		// Pro listed first: without the single-base guard, nearestTier(high)
-		// over the mixed variant list would pick gemini-3.6-pro (first high
-		// variant in catalog order) instead of the Flash family pin.
-		const proFirst = [
-			entry("gemini-3.6-pro-low", "low"),
-			entry("gemini-3.6-pro-high", "high"),
-			entry("gemini-3.6-flash-low", "low"),
-			entry("gemini-3.6-flash-medium", "medium"),
-			entry("gemini-3.6-flash-high", "high"),
-		];
-		expect(resolveAgyModel("gemini-3.6", proFirst, "high")).toEqual({
-			model: "gemini-3.6-flash",
-			effort: "high",
-		});
+	it("retired family aliases return null so agy lists the live catalog", () => {
+		// "flash"/"pro"/"gemini" aliased model lines Google retired; they must
+		// not silently match an unrelated live slug ("pro" inside
+		// gemini-pro-orchestrator) or guess a model.
+		expect(resolveAgyModel("flash", catalog, "medium")).toBeNull();
+		expect(resolveAgyModel("pro", catalog, "medium")).toBeNull();
+		expect(resolveAgyModel("gemini", catalog, "medium")).toBeNull();
+		expect(resolveAgyModel("3.5 flash high", catalog, "medium")).toBeNull();
+		// A partial name spanning several bases falls through instead of
+		// picking by catalog order.
+		expect(resolveAgyModel("gemini-4", catalog, "medium")).toBeNull();
+		// An unknown bare base keeps the raw passthrough (null -> agy decides).
+		expect(resolveAgyModel("claude-9-phantom", catalog, "medium")).toBeNull();
 	});
 
 	it("short aliases resolve via the static overlay tiered base", () => {
 		const r = resolveAgyModel("sonnet", mergeCatalog([]), "medium");
 		expect(r?.model).toBe("claude-sonnet-5-5");
 		expect(r?.effort).toBe("medium");
+		const opus = resolveAgyModel("opus", mergeCatalog([]), "medium");
+		expect(opus?.model).toBe("claude-opus-5-5");
+		expect(opus?.effort).toBe("medium");
+	});
+
+	it("a base whose variants are not all tier variants is not resolved by guess", () => {
+		// A single-word non-tier suffix ("-neon", "-preview") is not a tier:
+		// the bare base must pass through instead of picking the first variant.
+		const orchestratorOnly = [entry("gemini-pro-orchestrator-neon")];
+		expect(resolveAgyModel("gemini-pro-orchestrator", orchestratorOnly, "medium")).toBeNull();
+		const mixed = [entry("foo-preview"), entry("foo-high", "high")];
+		expect(resolveAgyModel("foo", mixed, "medium")).toBeNull();
+	});
+
+	it("uppercase live slugs split their tier like lowercase ones", () => {
+		// mergeCatalog keeps the live casing, so the tier suffix must match
+		// case-insensitively or the slug would carry both suffix and --effort.
+		const upper = [entry("GEMINI-4-NEON-HIGH", "high")];
+		expect(resolveAgyModel("GEMINI-4-NEON-HIGH", upper, "medium")).toEqual({
+			model: "GEMINI-4-NEON",
+			effort: "high",
+		});
 	});
 
 	it("bare tiered bases the provider advertises resolve to the nearest variant", () => {
@@ -205,8 +167,17 @@ describe("resolveModel", () => {
 		expect(r?.effort).toBe("high");
 	});
 
-	it("unknown families return null (caller passes raw input to agy)", () => {
+	it("unknown input returns null (caller passes raw input to agy)", () => {
 		expect(resolveAgyModel("mystery-model", catalog, "medium")).toBeNull();
+		expect(resolveAgyModel("", catalog, "medium")).toBeNull();
+		expect(resolveAgyModel("   ", catalog, "medium")).toBeNull();
+		expect(resolveAgyModel("default", catalog, "medium")).toBeNull();
+	});
+
+	it("the tool-parameter description points at agy models, not retired aliases", () => {
+		expect(AGY_MODEL_PARAM_DESCRIPTION).toContain("agy models");
+		expect(AGY_MODEL_PARAM_DESCRIPTION).toContain("gemini-helium");
+		expect(AGY_MODEL_PARAM_DESCRIPTION).not.toMatch(/'flash'|'pro'/);
 	});
 });
 

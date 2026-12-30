@@ -99,44 +99,43 @@ describe("parseModelLine + resolveModel (two-column agy output)", () => {
 		// The label must never reach --model: full is the slug only.
 		assert.deepEqual(parseModelLine("gemini-3.6-flash-high     Gemini 3.6 Flash (High)"), {
 			full: "gemini-3.6-flash-high",
-			family: "flash",
-			version: "3.6",
 			tier: "high",
 		});
 		// "-thinking" is NOT a low/medium/high tier (unknown suffix).
 		assert.equal(parseModelLine("claude-opus-4-6-thinking  Claude Opus 4.6 (Thinking)")?.tier, null);
-		// Tiered Claude slugs parse like Gemini: suffix = tier, family "other".
+		// Tiered Claude slugs parse like Gemini: suffix = tier.
 		assert.deepEqual(parseModelLine("claude-sonnet-5-5-low     Claude Sonnet 5.5 (Low)"), {
 			full: "claude-sonnet-5-5-low",
-			family: "other",
-			version: null,
 			tier: "low",
 		});
 		// A bare-slug line (no label) still parses: col1 = the whole line.
 		assert.equal(parseModelLine("claude-sonnet-5-5-high")?.full, "claude-sonnet-5-5-high");
 	});
 
-	test("resolveModel: friendly alias splits Gemini base + default effort", () => {
-		assert.deepEqual(resolveAgyModel("flash", entries, DEFAULT_THINKING), {
+	test("resolveModel: bare base slug resolves to the tier nearest the request", () => {
+		assert.deepEqual(resolveAgyModel("gemini-3.8-flash", entries, DEFAULT_THINKING), {
 			model: "gemini-3.8-flash",
 			effort: "medium",
 		});
-		// Pro has no medium variant; its family default is high.
-		assert.deepEqual(resolveAgyModel("pro", entries, DEFAULT_THINKING), {
+		assert.deepEqual(resolveAgyModel("gemini-3.8-flash", entries, DEFAULT_THINKING, "high"), {
+			model: "gemini-3.8-flash",
+			effort: "high",
+		});
+		// The base without a medium variant clamps to the nearest listed tier.
+		assert.deepEqual(resolveAgyModel("gemini-3.1-pro", entries, DEFAULT_THINKING), {
 			model: "gemini-3.1-pro",
 			effort: "high",
 		});
 	});
 
-	test("resolveModel: explicit tier and pinned version", () => {
-		assert.deepEqual(resolveAgyModel("flash high", entries, DEFAULT_THINKING), {
-			model: "gemini-3.8-flash",
-			effort: "high",
-		});
-		assert.deepEqual(resolveAgyModel("3.6 flash low", entries, DEFAULT_THINKING), {
-			model: "gemini-3.6-flash",
-			effort: "low",
-		});
+	test("resolveModel: retired family aliases do not guess a model", () => {
+		// Google renames its model lines (flash/pro -> helium/neon/carbon);
+		// the aliases are gone so an unknown name reaches agy, whose error
+		// lists the live catalog.
+		assert.equal(resolveAgyModel("flash", entries, DEFAULT_THINKING), null);
+		assert.equal(resolveAgyModel("pro", entries, DEFAULT_THINKING), null);
+		assert.equal(resolveAgyModel("gemini", entries, DEFAULT_THINKING), null);
+		assert.equal(resolveAgyModel("flash high", entries, DEFAULT_THINKING), null);
 	});
 
 	test("resolveModel: short aliases pick the tiered Claude entry and split base+effort", () => {
@@ -172,15 +171,15 @@ describe("parseModelLine + resolveModel (two-column agy output)", () => {
 		assert.equal(resolveAgyModel("futuremodel-9-ultra", entries, DEFAULT_THINKING), null);
 	});
 
-	test("resolveModel: explicit preferred tier beats alias tier, default, and clamps to the family", () => {
-	// thinking/effort param wins over the alias's own tier and the default.
-	assert.deepEqual(resolveAgyModel("flash high", entries, DEFAULT_THINKING, "low"), {
+	test("resolveModel: explicit preferred tier beats the default and clamps to listed tiers", () => {
+	// thinking/effort param wins over the configured default.
+	assert.deepEqual(resolveAgyModel("gemini-3.8-flash", entries, DEFAULT_THINKING, "low"), {
 		model: "gemini-3.8-flash",
 		effort: "low",
 	});
-	// Pro has no medium variant; the explicit tier clamps to the nearest
-	// listed tier (distance tie low/high -> higher rank wins).
-	assert.deepEqual(resolveAgyModel("pro", entries, DEFAULT_THINKING, "medium"), {
+	// A base without a medium variant clamps to the nearest listed tier
+	// (distance tie low/high -> higher rank wins).
+	assert.deepEqual(resolveAgyModel("gemini-3.1-pro", entries, DEFAULT_THINKING, "medium"), {
 		model: "gemini-3.1-pro",
 		effort: "high",
 	});

@@ -124,10 +124,10 @@ Look for the models namespaced as: antigravity
 Or specify a model directly:
 
 ```
-/model antigravity/gemini-3-6-flash-medium
+/model antigravity/gemini-helium-medium
 ```
 
-Model ids are slugified from the `agy models` output (`Gemini 3.6 Flash (Medium)` becomes `gemini-3-6-flash-medium`). Discovery runs once at extension load. Run `/reload` after an `agy update` to refresh the list.
+Model ids are slugified from the `agy models` output (`Gemini Helium (Medium)` becomes `gemini-helium-medium`). Discovery runs once at extension load. Run `/reload` after an `agy update` to refresh the list.
 
 If `agy models` fails at load (binary missing, auth not done, network stall), a fallback catalog still populates the picker so you get a clear runtime error instead of an empty list.
 
@@ -176,7 +176,7 @@ The `activate_skill` catalog mirrors pi's directory-based skill discovery: the t
 /agy mode accept-edits    agy applies edits directly (default)
 /agy permissions on|off   auto-approve / prompt for tool calls (see warning)
 /agy ask on|off           register the AskAntigravity delegation tool (default on; off keeps only the provider and models, even with pi-ask-antigravity installed)
-/agy model flash|pro|gemini   fallback model for the AskAntigravity tool; callers may override per call
+/agy model <slug>         fallback model for the AskAntigravity tool (exact slug or base slug from `agy models`, e.g. gemini-helium); callers may override per call
 /agy thinking low|medium|high fallback thinking tier for the AskAntigravity tool; callers may override per call
 /agy digest on|off        ship pi-side context to agy when the delta is non-empty (default on; see table above)
 /agy system-prompt on|off send pi's system prompt + AGENTS.md + the Pi Bridge tool-priority note to new agy conversations, with mid-session prompt-change updates on ACP (default on)
@@ -228,7 +228,7 @@ For isolation when running any agent that executes commands without a confirmati
 | `AGY_ACP_LEAN_AGENT_OPT_IN` | `1`/`true`/`on` spawns the ACP engine with the staged lean agent: bridge MCP tools plus agy's native `read_file` (for large images agy offloads to a file, issue #89), no other native agy tools (default off; restart applies). Wins over `config.acp.leanAgentOptIn`. The retired `AGY_ACP_LEAN_AGENT` is ignored with a warning. |
 | `AGY_ACP_SESSION_RETRY` | `1`/`true`/`on` to retry ACP `session/new` once on silent timeout while `agy acp` is alive (default off). Warning: doubles wait time on dead networks and may not clear a wedged socket. Wins over `config.acp.sessionRetryOnTimeout`. |
 | `AGY_ACP_ELICITATION` | `1`/`true`/`on` advertises ACP form elicitation and answers agy's structured questions through Pi dialogs (default off). New connections apply the capability; an idle connection recycles on next use. Wins over `config.acp.elicitation`. |
-| `AGY_DEFAULT_MODEL` | Default model for the `AskAntigravity` tool: `flash`/`pro`/`gemini`, or an exact id such as `gemini-helium`. Default `gemini-helium`; the tier suffix rides `AGY_DEFAULT_THINKING`. Wins over the config file. |
+| `AGY_DEFAULT_MODEL` | Default model for the `AskAntigravity` tool: an exact slug or a bare base slug from `agy models` (e.g. `gemini-helium`, `gemini-4-neon`), or a short alias (`sonnet`, `opus`). Default `gemini-helium`; the tier rides `AGY_DEFAULT_THINKING`. Wins over the config file. |
 | `AGY_DEFAULT_THINKING` | Default thinking tier for the `AskAntigravity` tool: `low`/`medium`/`high`. Anything else falls back to `medium`. Wins over the config file. |
 | `AGY_DEBUG` | `1`/`true`/`on` writes the full trail to the daily log (driver lifecycle, raw bridge traffic). Default off: **only `error` records land on disk** - routine disk writes are zero for regular users, and warnings surface as UI toasts instead. |
 | `AGY_APPROVALS` | Approval gate mode: `auto` (default; resolves to `shadow` only when a pi permission extension is detected), `shadow` (force the shadow-tool gate on; refuses to stage on non-builtin `bash`/`write`/`edit` collisions), `dedicated` (hidden `agy_bash`/`agy_write`/`agy_edit` tools that never replace builtins; third-party extensions matching `bash`/`write`/`edit` do not gate them, so `approvals.mode` is the sole policy), `off`. Unknown values fall back to `auto`, so a typo can never force the gate on. Wins over `config.approvals.gateMode`. Works on both engines: stream-json via `--add-dir`, ACP via the staged home's `config/hooks.json` (issue #18). |

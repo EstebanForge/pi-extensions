@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- `resolveAgyModel` accepts an exact agy slug, a bare base slug (resolved to the variant nearest the tier), or the short aliases `sonnet`/`opus`; the `flash`/`pro`/`gemini` family aliases, version pins and `FAMILY_DEFAULT_TIER` are removed. agy retired those model lines (`agy models` now lists helium/hydrogen/neon/carbon/orchestrator), and the substring family match made `pro` resolve to `gemini-pro-orchestrator-neon` while `flash`/`gemini` passed an unknown name to agy. `ModelEntry` drops `family` and `version`. New `AGY_MODEL_PARAM_DESCRIPTION` constant for the ask tools' `model` parameter text, which now points callers at `agy models` instead of naming models. [src/peers/antigravity.ts](src/peers/antigravity.ts), [tests/peers-antigravity.test.ts](tests/peers-antigravity.test.ts).
+
 ## [0.1.10] - 2026-12-26
 
 ### Added
