@@ -55,6 +55,17 @@ export interface AcpDriverOptions {
 	binArgs?: string[] | (() => string[]);
 	/** Native agy only: isolate inherited global MCP from other pi sessions. */
 	isolateHome?: boolean;
+	/** Sealed isolated completion (issue #92): no MCP servers, no gate hooks,
+	 *  sealed home with a no-tools agent and deny-all hook. The factory that
+	 *  creates this driver must set `binArgs` to include
+	 *  `--agent pi-bridge-isolated`. Every run() is forced onto `sealedCwd`,
+	 *  `mode: "default"`, `skipPermissions: false`, no conversation id and no
+	 *  agent slot; permissions always deny. */
+	sealed?: boolean;
+	/** Scratch working directory for a sealed driver. */
+	sealedCwd?: string;
+	/** Test override for the isolated home's geminiHome. */
+	geminiHome?: string;
 	/** Lean agent mode, resolved once per spawn. When defined, the connection
 	 *  stages the agent file into the isolated home and `--agent <name>` is
 	 *  appended to the spawned argv. Undefined = off. Resolving HERE (not in
@@ -183,6 +194,8 @@ export class AcpDriver implements TurnDriver {
 	#generation = 0;
 	#active: ActiveTurn | undefined;
 	#queueTail: Promise<void> = Promise.resolve();
+	/** run() calls whose FIFO slot has not released (see turn-queued logging). */
+	#queued = 0;
 	#lifecycle: string[] = [];
 	#onTurnEnd: ((outcome: TurnOutcome) => void) | undefined;
 	#stats = {
@@ -299,17 +312,42 @@ export class AcpDriver implements TurnDriver {
 	/** Turns are serialized; a parked turn stays open and the continuation
 	 *  path uses reentry() (same contract as the stream-json driver). */
 	run(request: DriverTurnRequest): Promise<TurnHandle> {
+		// Sealed (issue #92): the nested completion owns none of the caller's
+		// workspace, mode, permissions or conversation state.
+		if (this.#opts.sealed) {
+			request = {
+				...request,
+				cwd: this.#opts.sealedCwd ?? request.cwd,
+				mode: "default",
+				skipPermissions: false,
+				conversationId: null,
+				agent: undefined,
+			};
+		}
 		let release!: () => void;
 		const prev = this.#queueTail;
 		this.#queueTail = new Promise<void>((r) => (release = r));
+		// Queue-wait diagnostic (issue #92): a turn queued behind a parked turn
+		// is indistinguishable from a silent model otherwise.
+		const queuedAt = this.#nowMs();
+		const behind = this.#queued > 0;
+		this.#queued += 1;
+		if (behind) this.#log("turn-queued", { queued: this.#queued });
+		const done = (): void => {
+			this.#queued -= 1;
+			release();
+		};
 		const pending = prev
-			.then(() => this.#runExclusive(request))
+			.then(() => {
+				if (behind) this.#log("turn-queue-wait", { waitedMs: this.#nowMs() - queuedAt });
+				return this.#runExclusive(request);
+			})
 			.then((handle) => {
-				void handle.outcome.catch(() => {}).then(() => release());
+				void handle.outcome.catch(() => {}).then(done);
 				return handle;
 			})
 			.catch((err) => {
-				release();
+				done();
 				throw err;
 			});
 		return raceQueuedRun(pending, request.signal);
@@ -826,7 +864,11 @@ export class AcpDriver implements TurnDriver {
 	}
 
 	#ensureConnection(cwd: string): Promise<AcpConnection> {
-		const elicitationOn = this.#opts.onElicitationRequest !== undefined && (this.#opts.elicitationEnabled?.() ?? true);
+		// Sealed (issue #92) ignores every optional surface: no elicitation
+		// capability, no lean agent, no MCP servers, no extra hooks, no
+		// permission handler.
+		const elicitationOn =
+			!this.#opts.sealed && this.#opts.onElicitationRequest !== undefined && (this.#opts.elicitationEnabled?.() ?? true);
 		if (this.#conn?.alive) {
 			if (this.#connElicitation === undefined || this.#connElicitation === elicitationOn) return Promise.resolve(this.#conn);
 			// The capability is fixed at initialize. A config change recycles the
@@ -836,35 +878,41 @@ export class AcpDriver implements TurnDriver {
 		this.#generation += 1;
 		this.#state = "starting";
 		this.#stats.spawns += 1;
-		const lean = this.#opts.leanAgent?.();
+		const lean = this.#opts.sealed ? undefined : this.#opts.leanAgent?.();
 		const binArgs = typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs;
 		const conn: AcpConnection = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
 			binArgs: lean ? [...(binArgs ?? []), "--agent", lean.name] : binArgs,
 			isolateHome: this.#opts.isolateHome
 				? {
+					...(this.#opts.geminiHome ? { geminiHome: this.#opts.geminiHome } : {}),
 					stableTag: this.#homeTag,
 					keepOnExit: true,
 					shouldKeepHome: (): boolean => this.#conn !== undefined && this.#conn !== conn,
 				}
 				: false,
+			sealed: this.#opts.sealed,
 			leanAgent: lean,
 			extraEnv: this.#opts.extraEnv,
 			cwd,
-			mcpServers: this.#opts.mcpServers,
-			extraStagedHooks: this.#opts.extraStagedHooks,
+			mcpServers: this.#opts.sealed ? undefined : this.#opts.mcpServers,
+			extraStagedHooks: this.#opts.sealed ? undefined : this.#opts.extraStagedHooks,
 			log: (msg, data) => this.#log(msg, data),
 			// Fail-closed permissions: skipPermissions answers allow unless the
 			// approval gate is active; then (and for non-skip turns) a standing
 			// policy decides (approvals.mode allow widens to auto), everything
 			// else goes to the human handler or denies.
 			permissions: () =>
-				this.#active?.request.skipPermissions && !this.#opts.gateActive?.()
-					? "auto"
-					: (this.#opts.permissionPolicy?.() ?? "deny"),
-			onPermissionRequest: this.#opts.onPermissionRequest
-				? (req) => this.#parkForPermission(req)
-				: undefined,
+				this.#opts.sealed
+					? "deny"
+					: this.#active?.request.skipPermissions && !this.#opts.gateActive?.()
+						? "auto"
+						: (this.#opts.permissionPolicy?.() ?? "deny"),
+			onPermissionRequest: this.#opts.sealed
+				? undefined
+				: this.#opts.onPermissionRequest
+					? (req) => this.#parkForPermission(req)
+					: undefined,
 			permissionParkMs: this.#opts.permissionParkMs,
 			onElicitationRequest: elicitationOn
 				? (req, signal) => this.#parkForElicitation(req, signal)

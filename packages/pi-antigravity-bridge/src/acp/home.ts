@@ -71,6 +71,10 @@ export interface StageAgyHomeOptions {
 	 *  agy never reads global - a marker-disabled own entry would break G9
 	 *  silently inside our own home. Omit when the bridge is off. */
 	ownBridge?: { pid: number; port: number; token: string; tokenHeader: string };
+	/** Sealed home for an isolated nested completion (issue #92): no inherited
+	 *  global MCP servers, no global hooks/agents/GEMINI.md - only credentials
+	 *  (antigravity-cli link) and an empty mcp_config.json. */
+	sealed?: boolean;
 }
 
 /** Isolate a spawned agy from per-pid bridge entries in the global MCP
@@ -85,26 +89,29 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 	const globalConfigDir = path.join(geminiHome, "config");
 	const globalMcpPath = path.join(globalConfigDir, "mcp_config.json");
 	let config: Record<string, unknown> = { mcpServers: {} };
-	try {
-		// Tolerant of the CLI's 0-byte fresh-install file and a UTF-8 BOM;
-		// only a missing file means "no config at all" (issue #11).
-		config = record(readGlobalMcpConfig(globalMcpPath), globalMcpPath);
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-			throw new Error(`Cannot isolate inherited MCP config ${globalMcpPath}: ${err instanceof Error ? err.message : String(err)}`);
+	let filtered: Record<string, unknown> = {};
+	if (!opts.sealed) {
+		try {
+			// Tolerant of the CLI's 0-byte fresh-install file and a UTF-8 BOM;
+			// only a missing file means "no config at all" (issue #11).
+			config = record(readGlobalMcpConfig(globalMcpPath), globalMcpPath);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+				throw new Error(`Cannot isolate inherited MCP config ${globalMcpPath}: ${err instanceof Error ? err.message : String(err)}`);
+			}
 		}
-	}
-	const servers = record(config.mcpServers ?? {}, `${globalMcpPath} mcpServers`);
-	const filtered: Record<string, unknown> = Object.fromEntries(
-		Object.entries(servers).filter(([name, entry]) => {
-			if (/^pi-bridge(?:-\d+)?$/.test(name)) return false;
-			// Strict: a non-true spelling may still read as enabled to agy, and a
-			// wrong drop removes a live server.
-			return !(entry && typeof entry === "object" && (entry as { disabled?: unknown }).disabled === true);
-		}),
-	);
-	if (opts.ownBridge) {
-		filtered[bridgeServerName(opts.ownBridge.pid)] = bridgeServerEntry({ ...opts.ownBridge, disabled: false });
+		const servers = record(config.mcpServers ?? {}, `${globalMcpPath} mcpServers`);
+		filtered = Object.fromEntries(
+			Object.entries(servers).filter(([name, entry]) => {
+				if (/^pi-bridge(?:-\d+)?$/.test(name)) return false;
+				// Strict: a non-true spelling may still read as enabled to agy, and a
+				// wrong drop removes a live server.
+				return !(entry && typeof entry === "object" && (entry as { disabled?: unknown }).disabled === true);
+			}),
+		);
+		if (opts.ownBridge) {
+			filtered[bridgeServerName(opts.ownBridge.pid)] = bridgeServerEntry({ ...opts.ownBridge, disabled: false });
+		}
 	}
 
 	const parentDir = opts.parentDir ?? agyHomeStagingDir();
@@ -124,7 +131,12 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 	try {
 		const stagedConfigDir = path.join(staged, "config");
 		fs.mkdirSync(stagedConfigDir, { recursive: true, mode: 0o700 });
-		writeFileAtomic(path.join(stagedConfigDir, "mcp_config.json"), JSON.stringify({ ...config, mcpServers: filtered }), 0o600);
+		if (opts.sealed) {
+			// Sealed: no inherited MCP servers, no global hooks/agents/instructions.
+			writeFileAtomic(path.join(stagedConfigDir, "mcp_config.json"), JSON.stringify({ mcpServers: {} }), 0o600);
+		} else {
+			writeFileAtomic(path.join(stagedConfigDir, "mcp_config.json"), JSON.stringify({ ...config, mcpServers: filtered }), 0o600);
+		}
 
 		const appData = path.join(geminiHome, "antigravity-cli");
 		const stagedAppData = path.join(staged, "antigravity-cli");
@@ -133,11 +145,11 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 
 		const instructions = path.join(geminiHome, "GEMINI.md");
 		const stagedInstructions = path.join(staged, "GEMINI.md");
-		if (fs.existsSync(instructions)) copyFileAtomic(instructions, stagedInstructions);
+		if (!opts.sealed && fs.existsSync(instructions)) copyFileAtomic(instructions, stagedInstructions);
 		else if (existed) fs.rmSync(stagedInstructions, { force: true });
 
 		const stagedConfigNames = new Set<string>(["mcp_config.json"]);
-		if (fs.existsSync(globalConfigDir)) {
+		if (!opts.sealed && fs.existsSync(globalConfigDir)) {
 			for (const entry of fs.readdirSync(globalConfigDir, { withFileTypes: true })) {
 				if (entry.name === "mcp_config.json") continue;
 				const source = path.join(globalConfigDir, entry.name);

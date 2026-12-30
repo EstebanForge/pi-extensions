@@ -63,10 +63,19 @@ export function liveSessionId(sessionManager: unknown): string | undefined {
 	}
 }
 
+/** Internal routing marker passed by the realm to the matched member's
+ *  streamSimple. `foreign` means the call carried a session id that belongs
+ *  to no member (a nested in-process completion, issue #92), so the member
+ *  must not treat it as its own session's turn. Never set by external callers. */
+export interface BridgeRoute {
+	foreign?: boolean;
+}
+
 export type BridgeStreamSimple = (
 	model: Model<Api>,
 	context: TranscriptContext,
 	options?: SimpleStreamOptions,
+	route?: BridgeRoute,
 ) => AssistantMessageEventStream;
 
 export interface SessionPort {
@@ -167,10 +176,10 @@ class Realm implements BridgeRealm {
 		return this.#store;
 	}
 
-	readonly streamSimple: BridgeStreamSimple = (model, context, options) => {
-		const member = this.#memberFor(options?.sessionId, options?.signal);
-		if (!member) return refusedStream(model, "Antigravity bridge: no live session in this process");
-		return member.port.streamSimple(model, context, options);
+	readonly streamSimple: BridgeStreamSimple = (model, context, options, route) => {
+		const resolved = this.#memberFor(options?.sessionId, options?.signal);
+		if (!resolved) return refusedStream(model, "Antigravity bridge: no live session in this process");
+		return resolved.member.port.streamSimple(model, context, options, route ?? { foreign: resolved.foreign });
 	};
 
 	join(port: SessionPort): RealmSession {
@@ -222,25 +231,34 @@ class Realm implements BridgeRealm {
 		await this.#teardown();
 	}
 
-	#memberFor(sessionId: string | undefined, signal?: AbortSignal): Member | undefined {
+	#memberFor(sessionId: string | undefined, signal?: AbortSignal): { member: Member; foreign: boolean } | undefined {
 		const members = [...this.#members];
 		if (sessionId) {
 			// Prefer newest member when a reload temporarily overlaps two sessions with the same id.
 			for (let i = members.length - 1; i >= 0; i--) {
-				if (members[i].port.sessionId() === sessionId) return members[i];
+				if (members[i].port.sessionId() === sessionId) return { member: members[i], foreign: false };
 			}
 			for (let i = members.length - 1; i >= 0; i--) {
 				const id = members[i].port.sessionId();
-				if (id !== undefined && sessionId.startsWith(`${id}:`)) return members[i];
+				if (id !== undefined && sessionId.startsWith(`${id}:`)) return { member: members[i], foreign: false };
 			}
 		}
 		// pi's summarizers mint a synthetic routing id that matches no member; the
 		// claimed AbortSignal is the only identity that survives into those calls.
 		if (signal) {
 			const claimed = this.#claims.get(signal);
-			if (claimed && this.#members.has(claimed)) return claimed;
+			if (claimed && this.#members.has(claimed)) return { member: claimed, foreign: false };
 		}
-		return members.length === 1 ? members[0] : undefined;
+		if (members.length !== 1) return undefined;
+		// A foreign session id means a nested completion minted its own id (issue
+		// #92). pi's agent loop always stamps the live session id on its turns
+		// (pi-agent-core agent.js), so an unclaimed call with NO session id is a
+		// nested in-process call too. The sole member still answers it, but
+		// flagged so the provider can keep it off the shared turn queue instead
+		// of deadlocking behind a park.
+		const own = members[0].port.sessionId();
+		const foreign = own !== undefined && (sessionId === undefined || (sessionId !== own && !sessionId.startsWith(`${own}:`)));
+		return { member: members[0], foreign };
 	}
 
 	async #attach(

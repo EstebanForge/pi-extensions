@@ -292,8 +292,12 @@ export interface AgyConfig {
 	codemodeNativeTools: CodemodeNativeTools;
 	/** Extra native tools the codemode routing policy denies (issue #88), as
 	 *  native tool name -> Pi tool name (denied only while that Pi tool is
-	 *  active) or true (always denied while the policy is active). Only used
-	 *  while codemodeNativeTools is "deny"; default {} (no change). */
+	 *  active) or true (always denied while the policy is active). A rule
+	 *  object adds an argument-aware exemption (issue #93): `read_file` with
+	 *  `allowExtensions` passes files with those extensions, `invoke_subagent`
+	 *  with `allowTypes` passes only those TypeName values (plus optional
+	 *  `piTool` on extra tools). Only used while codemodeNativeTools is
+	 *  "deny"; default {} (no change). */
 	codemodeNativeRules: CodemodeNativeRules;
 }
 

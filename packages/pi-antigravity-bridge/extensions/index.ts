@@ -87,6 +87,7 @@ import { buildRoutingGroup, hookScriptSource, mergeHookGroupIntoAcpHome, removeG
 import { activeCodemodePolicy, routingHookScriptSource, routingMatcher, type CodemodePolicyState } from "../src/codemode-policy.ts";
 import { StreamDriver } from "../src/driver.ts";
 import { AcpDriver } from "../src/acp/driver.ts";
+import { IsolatedCompletionFactory } from "../src/isolated-completion.ts";
 import { removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes, writeOwnBridgeEntry } from "../src/acp/home.ts";
 import { cleanupManagedAcpInstall } from "../src/acp/setup.ts";
 import { agyAuthenticationMessage } from "../src/agy-install.ts";
@@ -525,6 +526,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 	// The active engine is resolved from the latched load-time value.
 	const activeDriver = (): TurnDriver => (engine === "acp" ? acpDriver : streamDriver);
+	// Sealed drivers for nested completions (issue #92): one per call, closed
+	// on settle and on session_shutdown.
+	const isolatedCompletions = new IsolatedCompletionFactory({
+		bin: binary,
+		binArgs: ["acp"],
+		usageEstimate: () => loadConfig().acp.usageEstimate,
+		sessionOpTimeoutMs: () => loadConfig().acp.sessionTimeoutMs,
+		sessionRetryOnTimeout: () => loadConfig().acp.sessionRetryOnTimeout,
+		log: acpLog,
+	});
 	// The provider's stream-json slot gets the STREAM driver explicitly - never
 	// activeDriver(), or a load-time acp engine would make deps.driver and
 	// deps.acpDriver the same object and break the engine identity check.
@@ -1105,6 +1116,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		driver,
 		acpDriver,
 		roundTrips,
+		// Nested completions behind a parked turn (issue #92) get their own
+		// sealed, tool-less ACP driver instead of queueing behind the parent.
+		createIsolatedDriver: () => isolatedCompletions.create(),
 		replay,
 		nativeActive,
 		onNativeEvent,
@@ -1837,6 +1851,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// re-stage at the exact same path via their fixed #homeTag.
 			await streamDriver.close("recycle", "session shutdown");
 			await acpDriver.close("recycle", "session shutdown");
+			await isolatedCompletions.closeAll("session shutdown");
 			acpDriver.releaseHome();
 			roundTrips.failAll(FAIL_REASON_SHUTDOWN);
 			await h?.close();
@@ -2273,9 +2288,10 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 					);
 					for (const rule of policyState.rules ?? []) {
 						const target = rule.pi ?? "always";
-						lines.push(
-							`  codemode native rule: ${rule.native} -> ${target} (${rule.denied ? "denied" : `skipped: ${rule.skipped ?? "inactive"}`})`,
-						);
+						const verdict = rule.denied
+							? `denied${rule.allow ? `, except ${rule.allow}` : ""}`
+							: `skipped: ${rule.skipped ?? "inactive"}`;
+						lines.push(`  codemode native rule: ${rule.native} -> ${target} (${verdict})`);
 					}
 				} else if (ctx.getCodemodeStagingFailed()) {
 					lines.push("  codemode native tools: policy inactive (staging failed; see the bridge log)");

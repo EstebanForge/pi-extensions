@@ -12,6 +12,7 @@ import {
 	CODEMODE_NATIVE_POLICY_MAP,
 	RESERVED_NATIVE_RULE_NAMES,
 	activeCodemodePolicy,
+	codemodeAllowanceNote,
 	parseCodemodeNativeRules,
 	routingDenyReason,
 	routingHookScriptSource,
@@ -380,3 +381,287 @@ test("routing hook scripts are named per spawn and teardown removes all of this 
 	}
 });
 
+
+// --- issue #93: argument-aware exemptions -----------------------------------
+
+const EXEMPT_RULES = {
+	read_file: { allowExtensions: [".pdf", ".docx", ".xlsx", ".mp3", ".mp4"] },
+	invoke_subagent: { piTool: "subagent", allowTypes: ["image-generator"] },
+} as const;
+
+function exemptState() {
+	return activeCodemodePolicy(["codemode", "read", "subagent"], { rules: EXEMPT_RULES, elicitation: false })!;
+}
+
+test("parseCodemodeNativeRules: exemption objects parse, normalize and warn", () => {
+	const warnings: string[] = [];
+	const rules = parseCodemodeNativeRules(
+		{
+			read_file: { allowExtensions: [".PDF", " .docx ", ".pdf", "docx", 42] },
+			invoke_subagent: { piTool: "subagent", allowTypes: ["image-generator", " image-generator ", ""] },
+		},
+		(w) => warnings.push(w),
+	);
+	assert.deepEqual(rules, {
+		read_file: { allowExtensions: [".pdf", ".docx"] },
+		invoke_subagent: { piTool: "subagent", allowTypes: ["image-generator"] },
+	});
+	assert.ok(warnings.some((w) => w.includes('allowExtensions: "docx"')), "bad extension warned");
+	assert.ok(warnings.some((w) => w.includes("allowExtensions: entries must be strings")), "non-string extension warned");
+	assert.ok(warnings.some((w) => w.includes("allowTypes: entries must be non-empty strings")), "empty type warned");
+	// Unknown keys warn (a typo like allowType must not silently drop the exemption).
+	const typo: string[] = [];
+	assert.deepEqual(parseCodemodeNativeRules({ invoke_subagent: { piTool: "subagent", allowType: ["image-generator"] } }, (w) => typo.push(w)), {
+		invoke_subagent: { piTool: "subagent" },
+	});
+	assert.ok(typo.some((w) => w.includes('invoke_subagent: unknown key "allowType"')));
+});
+
+test("parseCodemodeNativeRules: invalid exemption shapes never remove the deny", () => {
+	const warnings: string[] = [];
+	const rules = parseCodemodeNativeRules(
+		{
+			// piTool is fixed by the base map.
+			read_file: { piTool: "read", allowExtensions: [".pdf"] },
+			// exemptions only on read_file / invoke_subagent
+			write_file: { allowExtensions: [".pdf"] },
+			// malformed allowTypes on a valid extra rule: deny stays, allowance drops
+			invoke_subagent: { piTool: "subagent", allowTypes: [] },
+			// allowTypes on a non-invoke_subagent extra rule: unconditional deny stays
+			search_web: { piTool: "web_search", allowTypes: ["image-generator"] },
+			// invalid piTool: unconditional deny stays
+			schedule: { piTool: 7, allowTypes: [] },
+			// empty object: unconditional deny
+			empty_rule: {},
+			// allowExtensions on an extra rule is dropped, the rule stays
+			run_something: { piTool: "bash", allowExtensions: [".pdf"] },
+		},
+		(w) => warnings.push(w),
+	);
+	assert.deepEqual(rules, {
+		invoke_subagent: { piTool: "subagent" },
+		search_web: { piTool: "web_search" },
+		schedule: {},
+		empty_rule: {},
+		run_something: { piTool: "bash" },
+	});
+	for (const needle of [
+		"read_file: piTool is not allowed on a base-policy tool",
+		"write_file: exemptions are only supported",
+		"invoke_subagent.allowTypes: no valid types",
+		"search_web: allowTypes is only supported on invoke_subagent",
+		"schedule.piTool: expected a Pi tool name",
+		"run_something: allowExtensions is only supported on read_file",
+	]) {
+		assert.ok(warnings.some((w) => w.includes(needle)), `warned: ${needle}`);
+	}
+	// Reserved names stay rejected even as objects.
+	const reserved: string[] = [];
+	assert.deepEqual(parseCodemodeNativeRules({ call_mcp_tool: { allowExtensions: [".pdf"] } }, (w) => reserved.push(w)), {});
+	assert.ok(reserved.some((w) => w.includes("call_mcp_tool cannot be denied")));
+});
+
+test("activeCodemodePolicy: exemptions resolve alongside their deny (read_file, invoke_subagent)", () => {
+	const state = exemptState();
+	assert.deepEqual(state.allow, {
+		read_file: { extensions: [".pdf", ".docx", ".xlsx", ".mp3", ".mp4"] },
+		invoke_subagent: { types: ["image-generator"] },
+	});
+	assert.deepEqual(state.rules?.find((r) => r.native === "read_file"), {
+		native: "read_file",
+		pi: "read",
+		denied: true,
+		allow: ".pdf, .docx, .xlsx, .mp3, .mp4",
+	});
+	assert.deepEqual(state.rules?.find((r) => r.native === "invoke_subagent"), {
+		native: "invoke_subagent",
+		pi: "subagent",
+		denied: true,
+		allow: "TypeName image-generator",
+	});
+	assert.match(state.extra?.invoke_subagent ?? "", /still allowed for TypeName: image-generator/);
+	assert.match(
+		routingDenyReason("read_file", { Path: "/w/a.ts" }, { cwd: "/w" }, state) ?? "",
+		/still allowed for these file types: \.pdf/,
+	);
+	// Inactive pi gate: no deny, no exemption.
+	const noSubagent = activeCodemodePolicy(["codemode", "read"], { rules: EXEMPT_RULES });
+	assert.equal(noSubagent?.extra?.invoke_subagent, undefined);
+	assert.equal(noSubagent?.allow?.invoke_subagent, undefined);
+	assert.deepEqual(noSubagent?.rules?.find((r) => r.native === "invoke_subagent"), {
+		native: "invoke_subagent",
+		pi: "subagent",
+		denied: false,
+		skipped: "subagent is not active",
+	});
+	// Inactive read: read_file is not denied at all, no exemption needed.
+	const noRead = activeCodemodePolicy(["codemode", "subagent"], { rules: EXEMPT_RULES });
+	assert.equal(noRead?.allow?.read_file, undefined);
+	assert.deepEqual(noRead?.rules?.find((r) => r.native === "read_file"), {
+		native: "read_file",
+		pi: "read",
+		denied: false,
+		skipped: "read is not active",
+	});
+	// Unconditional extra deny with allowTypes keeps the deny and the allowance.
+	const unconditional = activeCodemodePolicy(["codemode", "read"], {
+		rules: { invoke_subagent: { allowTypes: ["image-generator"] } },
+	})!;
+	assert.match(unconditional.extra?.invoke_subagent ?? "", /Continue without it\. Native invoke_subagent is still allowed for TypeName: image-generator/);
+	assert.deepEqual(unconditional.allow?.invoke_subagent, { types: ["image-generator"] });
+	assert.deepEqual(unconditional.rules?.find((r) => r.native === "invoke_subagent"), {
+		native: "invoke_subagent",
+		denied: true,
+		allow: "TypeName image-generator",
+	});
+});
+
+test("routingDenyReason: allowExtensions exempts read_file only for listed extensions", () => {
+	const state = exemptState();
+	const payload = { cwd: "/w", artifactDirectoryPath: "/w/brain/c1" };
+	assert.equal(routingDenyReason("read_file", { Path: "/w/doc.pdf" }, payload, state), null);
+	assert.equal(routingDenyReason("read_file", { Path: "/w/DOC.PDF" }, payload, state), null, "case-insensitive extension");
+	assert.equal(routingDenyReason("read_file", { Path: "/w/sheet.xlsx" }, payload, state), null);
+	assert.equal(routingDenyReason("read_file", { file_path: "/w/clip.mp4" }, payload, state), null, "file_path path key");
+	assert.equal(routingDenyReason("read_file", { absolute_path: "/w/audio.mp3" }, payload, state), null, "absolute_path path key");
+	assert.match(routingDenyReason("read_file", { Path: "/w/src/app.ts" }, payload, state) ?? "", /Native read_file is off/);
+	assert.match(routingDenyReason("read_file", {}, payload, state) ?? "", /Native read_file is off/, "missing path stays denied");
+	assert.match(routingDenyReason("read_file", { Path: "/w/noext" }, payload, state) ?? "", /Native read_file is off/);
+	// Other base tools never get an allowance.
+	const writable = activeCodemodePolicy(["codemode", "read", "write", "subagent"], { rules: EXEMPT_RULES })!;
+	assert.match(routingDenyReason("write_file", { Path: "/w/doc.pdf" }, payload, writable) ?? "", /Native write_file is off/);
+	// Artifact path still allowed for any extension (unchanged).
+	assert.equal(routingDenyReason("read_file", { Path: "/w/brain/c1/plan.md" }, payload, state), null);
+});
+
+test("routingDenyReason: allowTypes exempts invoke_subagent only for listed TypeName values", () => {
+	const state = exemptState();
+	const payload = { cwd: "/w" };
+	assert.equal(routingDenyReason("invoke_subagent", { TypeName: "image-generator", Role: "Image Generator", Prompt: "x" }, payload, state), null);
+	assert.match(routingDenyReason("invoke_subagent", { TypeName: "research" }, payload, state) ?? "", /still allowed for TypeName: image-generator/);
+	assert.match(routingDenyReason("invoke_subagent", { TypeName: "self" }, payload, state) ?? "", /Native invoke_subagent is off/);
+	assert.match(routingDenyReason("invoke_subagent", {}, payload, state) ?? "", /Native invoke_subagent is off/);
+	assert.match(routingDenyReason("invoke_subagent", { Role: "image-generator" }, payload, state) ?? "", /Native invoke_subagent is off/, "Role is not a TypeName");
+	assert.match(routingDenyReason("invoke_subagent", { TypeName: "Image-Generator" }, payload, state) ?? "", /Native invoke_subagent is off/, "exact case match");
+	// Subagents[] array: every item must match; empty / malformed denies.
+	assert.equal(
+		routingDenyReason("invoke_subagent", { Subagents: [{ Role: "Image Generator", TypeName: "image-generator" }] }, payload, state),
+		null,
+	);
+	assert.match(
+		routingDenyReason("invoke_subagent", { Subagents: [{ TypeName: "image-generator" }, { TypeName: "research" }] }, payload, state) ?? "",
+		/Native invoke_subagent is off/,
+		"mixed batch denies",
+	);
+	assert.match(routingDenyReason("invoke_subagent", { Subagents: [] }, payload, state) ?? "", /Native invoke_subagent is off/, "empty list denies");
+	assert.match(
+		routingDenyReason("invoke_subagent", { Subagents: [null] }, payload, state) ?? "",
+		/Native invoke_subagent is off/,
+		"malformed item denies",
+	);
+	assert.match(
+		routingDenyReason("invoke_subagent", { Subagents: [{ TypeName: "research" }], TypeName: "image-generator" }, payload, state) ?? "",
+		/Native invoke_subagent is off/,
+		"Subagents[] wins over top-level TypeName",
+	);
+	// Malformed args never throw and never allow.
+	assert.match(routingDenyReason("invoke_subagent", { Subagents: "x" }, payload, state) ?? "", /Native invoke_subagent is off/);
+	assert.match(routingDenyReason("read_file", { Path: 42 } as never, payload, state) ?? "", /Native read_file is off/);
+});
+
+test("generated hook script: exemption parity with routingDenyReason", () => {
+	const state = exemptState();
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-route-exempt-hook-"));
+	const script = path.join(dir, "hook.mjs");
+	fs.writeFileSync(script, routingHookScriptSource(state));
+	const run = (stdin: string) => spawnSync(process.execPath, [script], { input: stdin, encoding: "utf8" });
+	const cases: Array<{ name: string; args: unknown; payload?: Record<string, unknown> }> = [
+		{ name: "read_file", args: { Path: "/w/doc.pdf" } },
+		{ name: "read_file", args: { Path: "/w/DOC.PDF" } },
+		{ name: "read_file", args: { file_path: "/w/clip.mp4" } },
+		{ name: "read_file", args: { absolute_path: "/w/audio.mp3" } },
+		{ name: "read_file", args: { Path: "/w/src/app.ts" } },
+		{ name: "read_file", args: {} },
+		{ name: "read_file", args: { Path: "/w/brain/c1/plan.md" }, payload: { artifactDirectoryPath: "/w/brain/c1", cwd: "/w" } },
+		{ name: "read_file", args: null },
+		{ name: "invoke_subagent", args: { TypeName: "image-generator", Role: "Image Generator" } },
+		{ name: "invoke_subagent", args: { TypeName: "research" } },
+		{ name: "invoke_subagent", args: { Role: "image-generator" } },
+		{ name: "invoke_subagent", args: { Subagents: [{ TypeName: "image-generator" }] } },
+		{ name: "invoke_subagent", args: { Subagents: [{ TypeName: "image-generator" }, { TypeName: "research" }] } },
+		{ name: "invoke_subagent", args: { Subagents: [] } },
+		{ name: "invoke_subagent", args: { Subagents: [null] } },
+		{ name: "write_file", args: { Path: "/w/doc.pdf" } },
+		{ name: "search_web", args: {} },
+	];
+	try {
+		for (const c of cases) {
+			const stdin = JSON.stringify({ toolCall: { name: c.name, args: c.args }, ...(c.payload ?? { cwd: "/w" }) });
+			const out = JSON.parse(run(stdin).stdout) as { decision?: string };
+			const expected = routingDenyReason(
+				c.name,
+				(c.args ?? {}) as Record<string, unknown>,
+				{ artifactDirectoryPath: c.payload?.artifactDirectoryPath, cwd: c.payload?.cwd ?? "/w" },
+				state,
+			);
+			assert.equal(out.decision === "deny", expected !== null, `parity for ${JSON.stringify(c)}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("codemodeAllowanceNote: states active exemptions, respects scope and active tools", () => {
+	const note = codemodeAllowanceNote(EXEMPT_RULES, () => true);
+	assert.ok(note);
+	assert.match(note!, /Native read_file is allowed only for these file types: \.pdf, \.docx/);
+	assert.match(note!, /Native invoke_subagent is allowed only for TypeName: image-generator/);
+	assert.equal(codemodeAllowanceNote(EXEMPT_RULES, (n) => n !== "codemode"), undefined, "no codemode -> no note");
+	assert.equal(codemodeAllowanceNote(undefined, () => true), undefined);
+	assert.equal(codemodeAllowanceNote({ schedule: true }, () => true), undefined, "plain denies produce no note");
+	const readOnly = codemodeAllowanceNote(EXEMPT_RULES, (n) => n !== "subagent");
+	assert.ok(readOnly && !readOnly.includes("invoke_subagent"), "inactive pi gate drops its note");
+	// Unconditional invoke_subagent rule (no piTool): no redirect to a missing Pi tool.
+	const unconditional = codemodeAllowanceNote({ invoke_subagent: { allowTypes: ["image-generator"] } }, () => true);
+	assert.ok(unconditional);
+	assert.match(unconditional!, /it is off for all other subagent types\./);
+	assert.equal(unconditional!.includes("tools.subagent"), false);
+});
+
+test("approval server short-circuit: an exempted call is not policy-denied", async () => {
+	let parked = 0;
+	const policy = exemptState();
+	const handle = await startMcpServer(
+		{
+			listTools: () => [],
+			onToolCall: async () => ({ content: [{ type: "text", text: "ok" }], isError: false }),
+			onApproval: () => {
+				parked += 1;
+			},
+		},
+		{ approvalGateTools: () => "all", codemodeNativePolicy: () => policy },
+	);
+	try {
+		const post = (body: unknown) =>
+			fetch(`http://127.0.0.1:${handle.handle!.port}/approval`, {
+				method: "POST",
+				headers: { "content-type": "application/json", [TOKEN_HEADER]: handle.handle!.token },
+				body: JSON.stringify(body),
+			});
+		const denied = await post({ toolCall: { name: "read_file", args: { Path: "/w/src/app.ts" } }, cwd: "/w" });
+		assert.equal(((await denied.json()) as { decision?: string }).decision, "deny");
+		assert.equal(parked, 0);
+		// Exempted PDF falls through the policy to the gate (parks under all).
+		const exempt = await post({ toolCall: { name: "read_file", args: { Path: "/w/doc.pdf" } }, cwd: "/w" });
+		assert.ok(((await exempt.json()) as { ticket?: string }).ticket, "exempted call parks under gateTools all");
+		assert.equal(parked, 1);
+		const image = await post({ toolCall: { name: "invoke_subagent", args: { TypeName: "image-generator" } }, cwd: "/w" });
+		assert.ok(((await image.json()) as { ticket?: string }).ticket);
+		assert.equal(parked, 2);
+		const research = await post({ toolCall: { name: "invoke_subagent", args: { TypeName: "research" } }, cwd: "/w" });
+		assert.equal(((await research.json()) as { decision?: string }).decision, "deny");
+		assert.equal(parked, 2);
+	} finally {
+		await handle.handle?.close();
+	}
+});

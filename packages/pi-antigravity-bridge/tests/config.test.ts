@@ -808,6 +808,36 @@ test("config: codemodeNativeRules parse, warn on bad entries and while switch is
 });
 
 
+test("config: codemodeNativeRules exemption objects parse and round-trip (issue #93)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(
+				p,
+				JSON.stringify({
+					codemodeNativeTools: "deny",
+					codemodeNativeRules: {
+						read_file: { allowExtensions: [".pdf", ".docx"] },
+						invoke_subagent: { piTool: "subagent", allowTypes: ["image-generator"] },
+					},
+				}),
+			);
+			assert.deepEqual(loadConfig(p).codemodeNativeRules, {
+				read_file: { allowExtensions: [".pdf", ".docx"] },
+				invoke_subagent: { piTool: "subagent", allowTypes: ["image-generator"] },
+			});
+			saveConfig({ askTool: false }, p);
+			const raw = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, unknown>;
+			assert.deepEqual(raw.codemodeNativeRules, {
+				read_file: { allowExtensions: [".pdf", ".docx"] },
+				invoke_subagent: { piTool: "subagent", allowTypes: ["image-generator"] },
+			}, "unrelated save keeps the exemption objects");
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
 test("config: codemodeNativeRules env override and per-entry warnings (issue #88)", () => {
 	const p = tmpConfig();
 	try {

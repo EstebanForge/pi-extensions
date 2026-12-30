@@ -224,6 +224,8 @@ export class StreamDriver implements TurnDriver {
 	#boundConversation: string | undefined;
 	#active: ActiveTurn | undefined;
 	#queueTail: Promise<void> = Promise.resolve();
+	/** run() calls whose FIFO slot has not released (see turn-queued logging). */
+	#queued = 0;
 	#stderrTail = "";
 	// Frames can split across pipe chunks; the trailing partial line lives here
 	// until its newline arrives (same scheme as JsonRpcSession.feed). Dropping
@@ -301,14 +303,27 @@ export class StreamDriver implements TurnDriver {
 		let release!: () => void;
 		const prev = this.#queueTail;
 		this.#queueTail = new Promise<void>((r) => (release = r));
+		// Queue-wait diagnostic (issue #92): a turn queued behind a parked turn
+		// is indistinguishable from a silent model otherwise.
+		const queuedAt = Date.now();
+		const behind = this.#queued > 0;
+		this.#queued += 1;
+		if (behind) this.#log("turn-queued", { queued: this.#queued });
+		const done = (): void => {
+			this.#queued -= 1;
+			release();
+		};
 		const pending = prev
-			.then(() => this.#runExclusive(request))
+			.then(() => {
+				if (behind) this.#log("turn-queue-wait", { waitedMs: Date.now() - queuedAt });
+				return this.#runExclusive(request);
+			})
 			.then((handle) => {
-				void handle.outcome.catch(() => {}).then(() => release());
+				void handle.outcome.catch(() => {}).then(done);
 				return handle;
 			})
 			.catch((err) => {
-				release();
+				done();
 				throw err;
 			});
 		return raceQueuedRun(pending, request.signal);

@@ -61,6 +61,7 @@ import { TurnDiffContext, createExecGitOps, formatInlineDiff, parseEditToolInput
 import { carrierScrubInfo, stageSyspromptAgent } from "./sysprompt-agent.ts";
 import { buildImageNote, stagePromptImages } from "./prompt-images.ts";
 import { FAIL_REASON_AGENT_END, preemptParkedTurnForEphemeral } from "./compaction-preempt.ts";
+import { codemodeAllowanceNote } from "./codemode-policy.ts";
 
 const DEFAULT_TIMEOUT_MIN = 10;
 
@@ -382,7 +383,7 @@ export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpNote?: string; lean?: boolean; sysPromptUpdate?: boolean; userAppend?: string; elicitation?: boolean },
+	options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpNote?: string; lean?: boolean; sysPromptUpdate?: boolean; userAppend?: string; elicitation?: boolean; codemodeAllow?: string },
 ): string {
 	const parts: string[] = [];
 	if (systemPrompt) {
@@ -406,13 +407,14 @@ export function buildFullPrompt(
  *  staged agent file (which concatenates the notes without buildFullPrompt).
  *  Lean sessions ship NO notes: every note asserts a typed per-tool surface
  *  a lean agent never has; the staged lean agent body is the protocol. */
-function toolNotes(options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpNote?: string; lean?: boolean; elicitation?: boolean }): string {
+function toolNotes(options?: { codemodeOnly?: boolean; codemodeMixed?: boolean; acpNote?: string; lean?: boolean; elicitation?: boolean; codemodeAllow?: string }): string {
 	if (options?.lean) return "";
 	const parts = [TOOL_PRIORITY_NOTE];
 	if (options?.elicitation) parts.push(ELICITATION_NOTE);
 	if (options?.acpNote) parts.push(options.acpNote);
 	if (options?.codemodeMixed) parts.push(CODEMODE_MIXED_NOTE);
 	if (options?.codemodeOnly) parts.push(CODEMODE_NOTE);
+	if (options?.codemodeAllow) parts.push(options.codemodeAllow);
 	return parts.join("\n\n");
 }
 
@@ -868,6 +870,10 @@ export interface StreamSimpleDeps {
 	/** Daily file log sink (src/daily-log.ts). Records pre-dispatch turn
 	 *  errors that never create a driver turn (and so never reach onTurnEnd). */
 	log?: (event: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
+	/** Factory for a sealed, tool-less ACP driver used by a nested completion
+	 *  (issue #92) so it never queues behind the parent's parked turn.
+	 *  Absent: nested calls behind a park are refused with a diagnostic. */
+	createIsolatedDriver?: () => TurnDriver;
 }
 
 // --- G9: no-patch pi-tool round-trips -----------------------------------------
@@ -1843,6 +1849,11 @@ export interface DriverDeps {
 	};
 	/** Daily file log sink for pre-dispatch errors (see StreamSimpleDeps). */
 	log?: (event: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
+	/** Isolated nested completion (issue #92): force ephemeral (no store
+	 *  reads/writes, no continuation, no preemption), always ship the caller's
+	 *  system prompt, suppress the prompt appendix and notes, and treat the
+	 *  engine as tool-less. */
+	isolated?: boolean;
 }
 
 /** Map one DriverActivity onto the open pi stream. Returns "parked" when the
@@ -2105,8 +2116,9 @@ async function runTurnDriver(
 	// conversation: never reuse or mutate the live session's SessionStore
 	// binding, never claim dead/stranded tool results, and never arm
 	// background watchers for throwaway turns.
-	const ephemeral = options?.cacheRetention === "none" || options?.disableContinuation === true;
-	if (options?.cacheRetention === "none" && !options.signal?.aborted) {
+	const ephemeral =
+		deps.isolated === true || options?.cacheRetention === "none" || options?.disableContinuation === true;
+	if (!deps.isolated && options?.cacheRetention === "none" && !options.signal?.aborted) {
 		await preemptParkedTurnForEphemeral(deps.driver, deps.roundTrips, { log: deps.log });
 	}
 	const existing = ephemeral ? null : store.get(key);
@@ -2302,7 +2314,7 @@ async function runTurnDriver(
 	};
 	// An oversized ACP frame offloads images to disk and points the model at
 	// them; with no bridged tools nobody can read a staged path (issue #56).
-	const canReadFiles = config.bridgeTools !== "none";
+	const canReadFiles = deps.isolated !== true && config.bridgeTools !== "none";
 
 	const entry = entries.find((e) => e.id === model.id) ?? null;
 	const agyModel = entry?.full ?? model.id;
@@ -2361,11 +2373,36 @@ async function runTurnDriver(
 	// Lean agent mode: notes suppressed (see toolNotes); latched at factory
 	// time because the spawned process only saw the flag at spawn.
 	const lean = deps.leanAgent === true;
+	// Issue #93: when the codemode routing policy carries argument-aware
+	// exemptions, the prompt must state them (the base tool-priority note tells
+	// the model to never use native invoke_subagent when pi has a delegation
+	// tool). Scope mirrors the policy itself: ACP + codemode bridgeTools + deny
+	// + lean off.
+	// The policy gates on pi's ACTIVE tools (activeCodemodePolicy(pi.getActiveTools())),
+	// not on bridged-catalog membership: under bridgeTools "codemode" the
+	// catalog excludes core builtins like `read`, so catalogHasTool("read")
+	// is false while the base read_file deny is active. codemode itself is
+	// gated on the live catalog probe (codemodeBridged).
+	const codemodeAllowNote =
+		deps.engine === "acp" && config.bridgeTools === "codemode" && config.codemodeNativeTools === "deny" && !lean
+			? codemodeAllowanceNote(config.codemodeNativeRules, (name) => {
+					if (name === "codemode") return codemodeBridged;
+					try {
+						return deps.hasActiveTool?.(name) ?? true;
+					} catch {
+						return true;
+					}
+				})
+			: undefined;
 	// User prompt appendix (issue #59): rides the system prompt block after
 	// the bridge notes; lean skips it (the lean body is the protocol). Read
 	// per dispatch: an edit applies on the next shipped block, gated by the
 	// systemPrompt hash like any other prompt change.
-	const userAppend = lean ? { text: "", truncated: false } : readPromptAppendix();
+	// Isolated nested completions (issue #92) always ship the caller's system
+	// prompt (they have no bound conversation to inherit it from) and never
+	// read the pi prompt appendix.
+	const includeSystemPrompt = deps.isolated === true || Boolean(config.systemPrompt);
+	const userAppend = lean || deps.isolated ? { text: "", truncated: false } : readPromptAppendix();
 	if (userAppend.truncated && !promptAppendCapWarned) {
 		promptAppendCapWarned = true;
 		deps.log?.("prompt-append-capped", { cap: PROMPT_APPEND_CAP }, "warn");
@@ -2563,11 +2600,12 @@ async function runTurnDriver(
 		// steer into its prompt even with strands, so it owns a window too:
 		// the sweep that would normally claim the steer stays off.
 		if ((!resume && !compactionResume && late.length === 0) || steerLedFresh) {
-			steerCursors.set(key, { dispatchedAt: messageCount, deliveredThrough: 0 });
+			// Ephemeral passes key a synthetic id; a cursor for it would leak.
+			if (!ephemeral) steerCursors.set(key, { dispatchedAt: messageCount, deliveredThrough: 0 });
 		}
 		const wantDigest = (config.digest || compactionHandoff || compactionResume) && !runTruncated;
 		const buildFreshDigestSwap = (imgs: Array<{ data: string; mimeType: string }>) => {
-			const fbSys = config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
+			const fbSys = includeSystemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
 			const freshDigest = wantDigest
 				? buildContextDigestResult(context.messages, 0, {
 						bound: false,
@@ -2578,7 +2616,7 @@ async function runTurnDriver(
 				: null;
 			if (!fbSys && !freshDigest?.text) return undefined;
 			return {
-				prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpNote, lean, userAppend: userAppend.text, elicitation: config.acp.elicitation }) + stageImageNote(imgs),
+				prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpNote, codemodeAllow: codemodeAllowNote, lean, userAppend: userAppend.text, elicitation: config.acp.elicitation }) + stageImageNote(imgs),
 				contextBlock: freshDigest?.text
 					? {
 							uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
@@ -2627,9 +2665,9 @@ async function runTurnDriver(
 			}
 			// Sync dispatches are plain except a clean-stall resume retry, which
 			// defers a pending prompt update to the next plain turn.
-			const syncSys = config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
+			const syncSys = includeSystemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
 			sysPlan = planSystemPrompt({
-				enabled: Boolean(config.systemPrompt),
+				enabled: includeSystemPrompt,
 				engineIsAcp: true,
 				current: sysWithAppend(syncSys),
 				bound: !turn.freshConversation,
@@ -2646,7 +2684,7 @@ async function runTurnDriver(
 			let syncInput: ReturnType<AcpHistorySync["inputFor"]> | undefined;
 			try {
 				syncInput = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpNote, lean, userAppend: userAppend.text, sysPromptUpdate: sysPlan.ship === "update", elicitation: config.acp.elicitation }) + stageImageNote(syncImages),
+					prompt: buildFullPrompt(sys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpNote, codemodeAllow: codemodeAllowNote, lean, userAppend: userAppend.text, sysPromptUpdate: sysPlan.ship === "update", elicitation: config.acp.elicitation }) + stageImageNote(syncImages),
 					images: syncImages,
 				});
 			} catch (err) {
@@ -2696,7 +2734,7 @@ async function runTurnDriver(
 							// the new conversation (inflated update count, or a capped
 							// plan pinning the new conversation to the old hash).
 							sysPlan = planSystemPrompt({
-								enabled: Boolean(config.systemPrompt),
+								enabled: includeSystemPrompt,
 								engineIsAcp: true,
 								current: sysWithAppend(syncSys),
 								bound: false,
@@ -2707,7 +2745,7 @@ async function runTurnDriver(
 							try {
 								const fresh = turn.loadFailed({
 									prompt:
-										buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpNote, lean, userAppend: userAppend.text, elicitation: config.acp.elicitation }) +
+										buildFullPrompt(includeSystemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeMixed: codemodeMixedNote, acpNote, codemodeAllow: codemodeAllowNote, lean, userAppend: userAppend.text, elicitation: config.acp.elicitation }) +
 										stageImageNote(syncImages),
 									images: syncImages,
 								});
@@ -2837,10 +2875,10 @@ async function runTurnDriver(
 		// that leaves a conversation permanently unresponsive (issue #2, probed
 		// 2026-09-30). ACP keeps the inline block (JSON-RPC transport; --agent
 		// is a CLI feature). A user-configured agent always wins: never clobber.
-		const rawSysPrompt = config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
+		const rawSysPrompt = includeSystemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
 		if (!syncTurn) {
 			sysPlan = planSystemPrompt({
-				enabled: Boolean(config.systemPrompt),
+				enabled: includeSystemPrompt,
 				engineIsAcp: deps.engine === "acp",
 				current: sysWithAppend(rawSysPrompt),
 				bound: digestBound,
@@ -2918,6 +2956,7 @@ async function runTurnDriver(
 						codemodeOnly: codemodeNote,
 						codemodeMixed: codemodeMixedNote,
 						acpNote,
+						codemodeAllow: codemodeAllowNote,
 						lean,
 						userAppend: userAppend.text,
 						elicitation: config.acp.elicitation,
@@ -3454,7 +3493,12 @@ async function runTurnDriver(
  *  fallback). */
 export function createStreamSimple(
 	deps: StreamSimpleDeps,
-): (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => AssistantMessageEventStream {
+): (
+	model: Model<Api>,
+	context: TranscriptContext,
+	options?: SimpleStreamOptions,
+	route?: { foreign?: boolean },
+) => AssistantMessageEventStream {
 	const { entries, store, roundTrips } = deps;
 	// Per-provider handoff runtime: the park-time mode latch (continuations
 	// must settle under the same contract as the parked turn) and the churn
@@ -3464,8 +3508,21 @@ export function createStreamSimple(
 		rebuildStreak: new Map<string, number>(),
 	};
 
-	return function streamSimple(model, context, options) {
+	return function streamSimple(model, context, options, route) {
 		const stream = createAssistantMessageEventStream();
+		// Nested completion behind a parked turn (issue #92): a foreign session
+		// id (or an unclaimed call with no session id - pi always stamps the
+		// live session id on its turns) while this session holds a pending
+		// bridge park would queue behind the very turn waiting on the caller.
+		// Isolate it on its own sealed driver instead. A call that carries a
+		// toolResult for a pending park is a continuation (legacy hosts without
+		// session ids) and keeps the normal path, as does any call without a
+		// park.
+		const pendingIds = roundTrips?.pendingIds ?? [];
+		const isolate =
+			route?.foreign === true &&
+			pendingIds.length > 0 &&
+			collectToolResults(context.messages, pendingIds).length === 0;
 
 		// Short-circuit pi-observational-memory background workers.
 		// Observational memory workers declare caller-scoped tools (record_observations,
@@ -3494,12 +3551,45 @@ export function createStreamSimple(
 			return stream;
 		}
 
+		// Nested completion refusal checks: a tool-less isolated run cannot
+		// honour caller-supplied tools (the answer would silently miss them),
+		// and without an isolated-driver factory there is no safe lane.
+		if (isolate) {
+			const callerTools = getCurrentTools(context.messages);
+			if (callerTools.length > 0) {
+				const names = callerTools.map((t) => t.name).join(", ");
+				deps.log?.("turn-error", { reason: "nested-completion-tools-unsupported", count: callerTools.length }, "warn");
+				const partial = newAssistant(model);
+				const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
+				finalize(
+					stream,
+					blocks,
+					"error",
+					`Nested Antigravity completion cannot run with tools (${names}): it runs in an isolated, tool-less context while the parent turn is parked. Call it with a user prompt and no tools.`,
+				);
+				return stream;
+			}
+			if (!deps.createIsolatedDriver) {
+				deps.log?.("turn-error", { reason: "nested-completion-unsupported" }, "warn");
+				const partial = newAssistant(model);
+				const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
+				finalize(
+					stream,
+					blocks,
+					"error",
+					"Nested Antigravity completion is unsupported here: no isolated driver is configured, so the request would deadlock behind the parent's parked turn.",
+				);
+				return stream;
+			}
+		}
+
 		// Issue #61: a live quota-reset memo fails the attempt before any agy
 		// spawn, with the identical retryable wording so pi's retry
 		// classification and provider failover are unchanged. Pending parks
 		// bypass the memo: their toolResult continuations must reach agy to
-		// resolve, or the park strands until its timeout.
-		const memoReset = (deps.roundTrips?.pendingIds.length ?? 0) === 0 ? quotaMemoRemaining(model.id) : undefined;
+		// resolve, or the park strands until its timeout. Isolated nested calls
+		// are fresh conversations with no park to resolve: they honour it.
+		const memoReset = isolate || (deps.roundTrips?.pendingIds.length ?? 0) === 0 ? quotaMemoRemaining(model.id) : undefined;
 		if (memoReset) {
 			deps.log?.("turn-error", { reason: "quota-exhausted", resetsIn: memoReset }, "error");
 			const partial = newAssistant(model);
@@ -3559,28 +3649,66 @@ export function createStreamSimple(
 			return stream;
 		}
 		if (selected && roundTrips) {
-			void runTurnDriver(stream, model, context, options, entries, store, {
-				driver: selected,
-				roundTrips,
-				replay: deps.replay,
-				nativeActive: deps.nativeActive,
-				onNativeEvent: deps.onNativeEvent,
-				onNativeBackground: deps.onNativeBackground,
-				roster: deps.roster,
-				pendingCompactionHandoff: deps.pendingCompactionHandoff,
-				handoffRuntime,
-				hasActiveTool: deps.hasActiveTool,
-				catalogHasTool: deps.catalogHasTool,
-				// Record the engine of the driver that will ACTUALLY run: if the
-				// ACP driver is absent, the config switch falls back to stream,
-				// and keying the session as @acp would store a stream
-				// conversationId under the wrong engine scope.
-				engine: selected === deps.acpDriver ? "acp" : "stream-json",
-				// Lean rides the ACP driver only: on the stream fallback the
-				// default-agent carrier surface is the contract.
-				leanAgent: selected === deps.acpDriver ? deps.leanAgent : undefined,
-				log: deps.log,
-			});
+			if (isolate) {
+				// One sealed driver per nested call: no queue share with the
+				// parent, fresh ToolRoundTrips, no parent callbacks, no store
+				// reads/writes. Closed when the turn settles.
+				let isoDriver: TurnDriver;
+				try {
+					isoDriver = deps.createIsolatedDriver!();
+				} catch (err) {
+					const msg = err instanceof Error ? err.message : String(err);
+					deps.log?.("turn-error", { reason: "isolated-driver-failed", error: msg }, "error");
+					const partial = newAssistant(model);
+					const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
+					finalize(stream, blocks, "error", `Isolated Antigravity driver failed to start: ${msg}`);
+					return stream;
+				}
+				const isoRoundTrips = new ToolRoundTrips(() => isoDriver, deps.log);
+				void runTurnDriver(stream, model, context, options, entries, store, {
+					driver: isoDriver,
+					roundTrips: isoRoundTrips,
+					engine: "acp",
+					leanAgent: true,
+					isolated: true,
+					log: deps.log,
+				})
+					.catch((err) => {
+						const msg = err instanceof Error ? err.message : String(err);
+						deps.log?.("turn-error", { reason: "isolated-run-failed", error: msg }, "error");
+						// An unexpected rejection must still settle the caller's
+						// stream; an already-ended stream ignores the extra events.
+						const partial = newAssistant(model);
+						const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false, model };
+						finalize(stream, blocks, "error", `Isolated Antigravity turn failed: ${msg}`);
+					})
+					.finally(() => {
+						void isoDriver.close("shutdown", "isolated completion").catch(() => {});
+					});
+			} else {
+				void runTurnDriver(stream, model, context, options, entries, store, {
+					driver: selected,
+					roundTrips,
+					replay: deps.replay,
+					nativeActive: deps.nativeActive,
+					onNativeEvent: deps.onNativeEvent,
+					onNativeBackground: deps.onNativeBackground,
+					roster: deps.roster,
+					pendingCompactionHandoff: deps.pendingCompactionHandoff,
+					handoffRuntime,
+					hasActiveTool: deps.hasActiveTool,
+					catalogHasTool: deps.catalogHasTool,
+					// Record the engine of the driver that will ACTUALLY run: if the
+					// ACP driver is absent, the config switch falls back to stream,
+					// and keying the session as @acp would store a stream
+					// conversationId under the wrong engine scope.
+					engine: selected === deps.acpDriver ? "acp" : "stream-json",
+					// Lean rides the ACP driver only: on the stream fallback the
+					// default-agent carrier surface is the contract.
+					leanAgent: selected === deps.acpDriver ? deps.leanAgent : undefined,
+					log: deps.log,
+				});
+			}
 		} else {
 			// Miswired extension: no driver means no engine. Fail the turn visibly
 			// instead of silently producing an empty assistant message.

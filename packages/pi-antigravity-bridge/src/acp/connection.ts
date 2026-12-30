@@ -25,6 +25,7 @@ import { JsonRpcResponseError, JsonRpcSession, JsonRpcTimeoutError } from "./jso
 import { mergeGateGroupIntoAcpHome } from "../approval-hook.ts";
 import { stageLeanAgentInHome } from "../lean-agent.ts";
 import { removeStagedAgyHome, stageAgyHome } from "./home.ts";
+import { stageSealedHome } from "./sealed.ts";
 import { withLoopbackNoProxy } from "../proxy-env.ts";
 import { normalizeElicitationResponse, parseElicitationRequest, type AcpElicitationHandler, type AcpElicitationResponse } from "./elicitation.ts";
 
@@ -73,6 +74,11 @@ export interface AcpConnectionOptions {
 	binArgs?: string[];
 	/** Native agy only: filter per-pid bridges out of inherited global MCP. */
 	isolateHome?: boolean | { geminiHome?: string; parentDir?: string; stableTag?: string; keepOnExit?: boolean; shouldKeepHome?: () => boolean };
+	/** Sealed isolated completion (issue #92): sealed home (no global MCP,
+	 *  no global hooks/agents/instructions), no gate hooks, no extra hooks,
+	 *  a no-tools agent file and a deny-all PreToolUse hook. Requires
+	 *  isolateHome. */
+	sealed?: boolean;
 	/** Lean agent mode: stage this agent file into the isolated home and run
 	 *  agy with `--agent <name>`. Undefined = off (the default agent). The
 	 *  file must exist before spawn (an unknown --agent makes session/new
@@ -267,28 +273,41 @@ export class AcpConnection {
 		if (this.#opts.leanAgent && !this.#opts.isolateHome) {
 			throw new Error("lean agent mode requires an isolated home (isolateHome)");
 		}
+		if (this.#opts.sealed && this.#opts.leanAgent) {
+			throw new Error("sealed mode cannot stage a lean agent");
+		}
 		let keepOnExit = false;
 		if (this.#opts.isolateHome) {
 			const isoOpts = typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {};
 			keepOnExit = isoOpts.keepOnExit === true;
 			this.#shouldKeepHome = isoOpts.shouldKeepHome;
-			this.#stagedHome = stageAgyHome(isoOpts);
-			// Deliver this session's approval gate group into the staged home:
-			// the ACP server honors hooks from config/hooks.json there (issue
-			// #18). No-op when the gate is off. A merge failure must not leak
-			// the staged home: release it and rethrow so the turn fails closed
-			// the same way a spawn failure does.
-			try {
-				mergeGateGroupIntoAcpHome(this.#stagedHome);
-			} catch (err) {
-				this.#releaseHome();
-				throw err;
-			}
-			if (this.#opts.extraStagedHooks) {
+			const sealed = this.#opts.sealed === true;
+			this.#stagedHome = stageAgyHome({ ...isoOpts, sealed });
+			if (sealed) {
 				try {
-					this.#opts.extraStagedHooks(this.#stagedHome);
+					stageSealedHome(this.#stagedHome);
 				} catch (err) {
-					this.#opts.log("extra-staged-hooks-failed", { error: err instanceof Error ? err.message : String(err) });
+					this.#releaseHome();
+					throw err;
+				}
+			} else {
+				// Deliver this session's approval gate group into the staged home:
+				// the ACP server honors hooks from config/hooks.json there (issue
+				// #18). No-op when the gate is off. A merge failure must not leak
+				// the staged home: release it and rethrow so the turn fails closed
+				// the same way a spawn failure does.
+				try {
+					mergeGateGroupIntoAcpHome(this.#stagedHome);
+				} catch (err) {
+					this.#releaseHome();
+					throw err;
+				}
+				if (this.#opts.extraStagedHooks) {
+					try {
+						this.#opts.extraStagedHooks(this.#stagedHome);
+					} catch (err) {
+						this.#opts.log("extra-staged-hooks-failed", { error: err instanceof Error ? err.message : String(err) });
+					}
 				}
 			}
 			if (this.#opts.leanAgent) {
@@ -305,6 +324,8 @@ export class AcpConnection {
 				}
 			}
 			args.push("--gemini-dir", this.#stagedHome);
+		} else if (this.#opts.sealed) {
+			throw new Error("sealed mode requires an isolated home (isolateHome)");
 		}
 		let child: ChildProcess;
 		try {
