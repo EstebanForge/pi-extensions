@@ -2311,8 +2311,13 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 			}
 				if (engine === "stream-json" && ctx.streamIsolated) lines.push("  stream transport: agy stream-json (shared CLI authentication, isolated MCP home)");
 				if (engine === "stream-json" && !ctx.streamIsolated) lines.push("  stream transport: agy stream-json (shared CLI authentication, GLOBAL MCP registration: isolation unavailable)");
-				const retiredAuth = path.join(os.homedir(), ".gemini", "antigravity-acp");
-				if (fs.existsSync(retiredAuth)) lines.push(`  retired auth:  ${retiredAuth} is unused; remove it manually when no longer needed`);
+				// The bridge never uses ~/.gemini/antigravity-acp (its agy runs with the
+				// default app-data-dir antigravity-cli), but another ACP client may use it
+				// via --app-data-dir. Never call it unused or advise removing it (issue #77).
+				const otherAgyDir = path.join(os.homedir(), ".gemini", "antigravity-acp");
+				if (fs.existsSync(otherAgyDir)) {
+					lines.push(`  other agy dir: ${otherAgyDir} is not used by this bridge. Another ACP client may use it (--app-data-dir). Do not remove it unless you are sure that no client does.`);
+				}
 				// The config surface lives here too, so doctor is the ONE status
 				// surface (former /agy status is gone).
 				lines.push("", "settings:", ...settingsRows(ctx));

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `/agy doctor` no longer calls `~/.gemini/antigravity-acp` "unused" or advises removing it (issue #77, thanks @And0Null): the bridge never uses that directory (its agy runs with the default `--app-data-dir antigravity-cli`), but another ACP client can use it via `--app-data-dir`, so the line now reports it as another agy dir and warns not to delete it. The startup credential hint keeps relying on the marker files plus the `agy login --status` fallback (issue #81, shipped in 1.24.2); a token under `antigravity-acp` is deliberately not counted as a bridge credential because the bridge's own agy cannot authenticate from it.
+
 ## [1.24.8] - 2026-12-30
 
 ### Fixed
