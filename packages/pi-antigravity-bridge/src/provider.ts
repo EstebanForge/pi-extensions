@@ -3307,7 +3307,7 @@ async function runTurnDriver(
 	// A late/steered redelivery run owns the settle outcome when it starts; its
 	// stall must not be read as a clean stall of the original turn (issue #91).
 	let lateDispatched = false;
-	if (!ephemeral && isContinuation && outcome.status === "OK" && !outcome.aborted) {
+	if (!ephemeral && isContinuation && outcome.status === "OK" && !outcome.aborted && !outcome.steered) {
 		const more = steerLedFresh ? [] : collectStranded();
 		// Steered messages join the same late run: pi delivered them into the
 		// context while the turn was parked and the reentry pass sent nothing

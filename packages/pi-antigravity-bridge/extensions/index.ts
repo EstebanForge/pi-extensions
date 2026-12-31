@@ -878,6 +878,20 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			closePollRun();
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
 		});
+		pi.on("input", (event, ctx) => {
+			if (event.streamingBehavior !== "steer") return { action: "continue" };
+			const drv = activeDriver();
+			const targetTurnId = drv?.activeHandle?.id;
+			if (!drv || typeof drv.steerInterrupt !== "function" || !targetTurnId) {
+				return { action: "continue" };
+			}
+			const armed = drv.steerInterrupt({
+				expectedTurnId: targetTurnId,
+				hasPending: () => ctx.hasPendingMessages(),
+			});
+			if (armed) fileLog.log("steer-armed", { turnId: targetTurnId }, "info");
+			return { action: "continue" };
+		});
 		pi.on("session_shutdown", (event, ctx) => {
 			clearUsageStatus(event, ctx);
 			activeNativeTools.clear();

@@ -125,6 +125,9 @@ export interface TurnOutcome {
 	usage?: AgyUsage;
 	finished: boolean;
 	aborted: boolean;
+	/** True when the turn was cancelled cleanly at a safe tool boundary for
+	 *  mid-turn user steering so Pi drains the queued steer on the next turn. */
+	steered?: boolean;
 	/** The model demonstrably produced output this turn: an agent_response
 	 *  or tool step was observed, or the settled response/usage is non-empty.
 	 *  Stream-json sets it on every outcome; ACP leaves it undefined.
@@ -213,6 +216,10 @@ export interface TurnDriver {
 	 *  Drivers without protocol cancellation omit this; callers fall back to
 	 *  `close("recycle", cause)`. */
 	preempt?(cause: string, opts?: { cancelTimeoutMs?: number }): Promise<void>;
+	/** Arm a mid-turn steer cancel on the active turn. Cancels via
+	 *  `session/cancel` at the next `tool_done`/`tool_error` boundary once
+	 *  all pending tools finish, `parks === 0`, and `hasPending()` is true. */
+	steerInterrupt?(opts?: { expectedTurnId?: string; cancelTimeoutMs?: number; hasPending?: () => boolean }): boolean;
 	close(reason: "recycle" | "shutdown", cause?: string): Promise<void>;
 }
 

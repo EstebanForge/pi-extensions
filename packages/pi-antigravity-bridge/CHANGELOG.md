@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - Live command, file path, and search query in the running ACP native tool footer status (issue #94, thanks @GLGDLY): `NativeDisplayEvent` now carries an optional `toolCallId` (stripped before persisting `agy-native-event` entries), `acpDisplayMeta()` extracts display metadata consistently across `tool_start`, `tool_done`, and `tool_error` (preserving the `ACP_READ_TOOLS` allowlist), `mapUpdate()` falls back to `u.args` when `u.rawInput` is absent on `tool_call`, and `extensions/index.ts` tracks active tools in a `toolCallId`-keyed `Map` so concurrent completions restore the remaining active tool's status.
+- Mid-turn user steering on ACP at safe tool boundaries (issue #95, thanks @GLGDLY): `pi.on("input")` arms `AcpDriver.steerInterrupt()` with `hasPending: () => ctx.hasPendingMessages()` (no timer race, no `WaitMsBeforeAsync` heuristic). At `tool_done`/`tool_error`, the driver sends `session/cancel` only when no tool is pending, `parks === 0`, and a message is still queued. Steered turns settle `{ status: "OK", aborted: false, steered: true }` only for `stopReason: "cancelled"` or RPC `-32800` (crashes stay `ERROR`), suppress false Issue #18 F4 notices, skip the stranded-result sweep so Pi drains the steer first, share cancel-grace cleanup with idle-stall handling, and clean up the abort signal listener on settle.
 
 ## [1.24.9] - 2026-12-30
 
