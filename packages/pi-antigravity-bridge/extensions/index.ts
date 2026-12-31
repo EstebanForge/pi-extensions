@@ -46,6 +46,7 @@ import {
 	POLL_TOOL_NAME,
 	ToolRoundTrips,
 	WrapperReplay,
+	formatActiveNativeToolStatus,
 	createStreamSimple,
 	defaultEscalateAfterMs,
 	formatEscalatedAck,
@@ -648,7 +649,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			return new Text(lines.join("\n"), 0, 0);
 		});
 	}
-	let pendingNativeTools = 0;
+	const activeNativeTools = new Map<string, NativeDisplayEvent>();
+	let nativeToolSeq = 0;
 	const pollRuns = new PollRunFolder();
 	const closePollRun = (): void => {
 		const settled = pollRuns.flush();
@@ -678,36 +680,58 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// MCP calls through our own pi-bridge already have genuine Pi tool cards;
 		// only native Antigravity / other MCP events need display-only entries.
 		if (event.status === "started") {
-			pendingNativeTools++;
-			setDimStatus("agy-native", `agy ${event.name}… (${pendingNativeTools})`);
+			const key = event.toolCallId ?? `${event.name}#${++nativeToolSeq}`;
+			activeNativeTools.delete(key);
+			activeNativeTools.set(key, event);
+			setDimStatus("agy-native", formatActiveNativeToolStatus(activeNativeTools));
 			return;
 		}
-		pendingNativeTools = Math.max(0, pendingNativeTools - 1);
-		if (pendingNativeTools === 0) activeUi?.setStatus("agy-native", undefined);
+		if (event.toolCallId && activeNativeTools.has(event.toolCallId)) {
+			activeNativeTools.delete(event.toolCallId);
+		} else if (activeNativeTools.size === 1) {
+			activeNativeTools.clear();
+		} else if (activeNativeTools.size > 1) {
+			let removed = false;
+			for (const [k, ev] of activeNativeTools) {
+				if (ev.name === event.name) {
+					activeNativeTools.delete(k);
+					removed = true;
+					break;
+				}
+			}
+			if (!removed) {
+				const firstKey = activeNativeTools.keys().next().value;
+				if (firstKey !== undefined) activeNativeTools.delete(firstKey);
+			}
+		}
+		const nextStatus = formatActiveNativeToolStatus(activeNativeTools);
+		if (nextStatus === undefined) activeUi?.setStatus("agy-native", undefined);
+		else setDimStatus("agy-native", nextStatus);
 		// Bound persisted session size; the ACP result and diff may be megabytes.
 		// path stays whole: the compaction fileOps (#32) fold it verbatim.
-		const shellEvent = Boolean(event.command && !event.path && !event.diff);
+		const { toolCallId: _toolCallId, ...persistedBase } = event;
+		const shellEvent = Boolean(persistedBase.command && !persistedBase.path && !persistedBase.diff);
 		const persisted: NativeDisplayEvent = shellEvent
 			? (() => {
-					const parsed = parseShellOutput(event.output);
+					const parsed = parseShellOutput(persistedBase.output);
 					const tail = tailShellOutput(parsed.body);
 					return {
-						...event,
+						...persistedBase,
 						shellBody: true,
 						output: tail.text,
-						exitCode: event.exitCode ?? parsed.exitCode,
+						exitCode: persistedBase.exitCode ?? parsed.exitCode,
 						outputOmittedLines: tail.omittedLines > 0 ? tail.omittedLines : undefined,
 						outputTruncated: tail.truncated || undefined,
-						command: event.command?.slice(0, 2000),
-						query: event.query?.slice(0, 500),
+						command: persistedBase.command?.slice(0, 2000),
+						query: persistedBase.query?.slice(0, 500),
 					};
 				})()
 			: {
-					...event,
-					output: event.output?.slice(0, 4000),
-					diff: event.diff?.slice(0, 12000),
-					command: event.command?.slice(0, 500),
-					query: event.query?.slice(0, 500),
+					...persistedBase,
+					output: persistedBase.output?.slice(0, 4000),
+					diff: persistedBase.diff?.slice(0, 12000),
+					command: persistedBase.command?.slice(0, 500),
+					query: persistedBase.query?.slice(0, 500),
 				};
 		pi.appendEntry<NativeDisplayEvent>("agy-native-event", persisted);
 	};
@@ -732,7 +756,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			{ status: outcome.status, error: outcome.error?.slice(0, 500), aborted: outcome.aborted },
 			outcome.status === "OK" || isRoutinePreemptError(outcome.error) ? "info" : "warn",
 		);
-		pendingNativeTools = 0;
+		activeNativeTools.clear();
 		activeUi?.setStatus("agy-native", undefined);
 		roundTrips.failAll(FAIL_REASON_TURN_END);
 		// Closes a poll run that no display event flushed.
@@ -850,13 +874,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			clearUsageStatus(event, ctx);
 			usageByMessage.clear();
 			pendingMidTurnTimestamps.clear();
-			pendingNativeTools = 0;
+			activeNativeTools.clear();
 			closePollRun();
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
 		});
 		pi.on("session_shutdown", (event, ctx) => {
 			clearUsageStatus(event, ctx);
-			pendingNativeTools = 0;
+			activeNativeTools.clear();
 			if (ctx.hasUI) ctx.ui.setStatus("agy-native", undefined);
 		});
 	}
@@ -1833,6 +1857,18 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			if (gateUnavailable) gateUnavailable = `MCP listener failed: ${r.reason}`;
 			console.error(`[antigravity-bridge] MCP tool bridge disabled: ${r.reason}`);
 		}
+	});
+	// Separate handler so early returns above never skip ACP prewarm (issue #97).
+	// Queued listSessions() boots agy's backend ahead of turn 1 while keeping
+	// turn 1 serialized behind it. Skip modes whose spawn-time hooks or lean
+	// agent body can still change after session_start.
+	pi.on("session_start", (_event, ctx) => {
+		if (engine !== "acp") return;
+		if (ctx.model && ctx.model.provider !== "antigravity") return;
+		const cfg = loadConfig();
+		if (cfg.acp.leanAgentOptIn) return;
+		if (cfg.bridgeTools === "codemode" && cfg.codemodeNativeTools === "deny") return;
+		void acpDriver.listSessions(ctx.cwd).catch(() => {});
 	});
 	pi.on("session_shutdown", async () => {
 		// The UI is going away; a later auth-url must fall back to stderr

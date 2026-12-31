@@ -65,6 +65,7 @@ let cancellationIgnored = false;
 let promptCount = 0;
 let newSessionCount = 0;
 let configCalls = 0;
+const configState = new Map();
 const timers = [];
 
 // Mimic a slow signal handler: intercept SIGTERM and linger before dying, so
@@ -352,6 +353,7 @@ async function handle(msg) {
         error(id, -32000, "unknown session");
         return;
       }
+      configState.clear();
       result(id, { configOptions: [] });
       return;
 
@@ -379,10 +381,19 @@ async function handle(msg) {
         error(id, -32000, "config unavailable offline");
         return;
       }
+      configState.set(params.configId, params.value);
+      if (scenario === "model-resets-effort" && params?.configId === "model") {
+        configState.set("thought_level", "medium");
+      }
       result(id, {
-        configOptions: [
-          { id: params.configId, currentValue: params.value, options: [], type: "select", name: params.configId, category: params.configId },
-        ],
+        configOptions: [...configState.entries()].map(([cid, currentValue]) => ({
+          id: cid,
+          currentValue,
+          options: [],
+          type: "select",
+          name: cid,
+          category: cid,
+        })),
       });
       return;
 

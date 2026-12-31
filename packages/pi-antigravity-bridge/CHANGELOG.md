@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Live command, file path, and search query in the running ACP native tool footer status (issue #94, thanks @GLGDLY): `NativeDisplayEvent` now carries an optional `toolCallId` (stripped before persisting `agy-native-event` entries), `acpDisplayMeta()` extracts display metadata consistently across `tool_start`, `tool_done`, and `tool_error` (preserving the `ACP_READ_TOOLS` allowlist), `mapUpdate()` falls back to `u.args` when `u.rawInput` is absent on `tool_call`, and `extensions/index.ts` tracks active tools in a `toolCallId`-keyed `Map` so concurrent completions restore the remaining active tool's status.
+
 ## [1.24.9] - 2026-12-30
 
 ### Changed

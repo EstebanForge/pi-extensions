@@ -209,6 +209,8 @@ export class AcpConnection {
 	#replayUpdates: ((update: unknown) => void) | undefined;
 	/** Sessions this server process created or loaded and may reuse without session/load (issue #21). */
 	#heldSessions = new Set<string>();
+	/** Server-reported config values per session for cacheable options (model, thought_level). */
+	#configValues = new Map<string, Map<string, string>>();
 	agentInfo: Record<string, unknown> | undefined;
 	/** Last known mode/model config echo from set_config_option results. */
 	lastConfigOptions: unknown = undefined;
@@ -463,6 +465,7 @@ export class AcpConnection {
 	/** Forget a held session after a failure; the next touch reloads it. */
 	dropSession(sessionId: string): void {
 		this.#heldSessions.delete(sessionId);
+		this.#configValues.delete(sessionId);
 	}
 
 	/** True when this process already created or loaded `sessionId`. */
@@ -490,6 +493,7 @@ export class AcpConnection {
 	}
 
 	async loadSession(sessionId: string, cwd: string): Promise<void> {
+		this.#configValues.delete(sessionId);
 		this.#updateSessionId = sessionId;
 		this.updateSuppression = true;
 		try {
@@ -560,6 +564,7 @@ export class AcpConnection {
 	/** Load a session to collect its history replay. The caller forks and
 	 *  drops it; the next normal turn loads the fork with bridge MCP servers. */
 	async replaySession(sessionId: string, cwd: string, onUpdate: (update: unknown) => void): Promise<void> {
+		this.#configValues.delete(sessionId);
 		const prevSessionId = this.#updateSessionId;
 		const prevSuppression = this.#suppressUpdates;
 		this.#updateSessionId = sessionId;
@@ -573,19 +578,41 @@ export class AcpConnection {
 			);
 			this.#heldSessions.add(sessionId);
 		} finally {
+			this.#configValues.delete(sessionId);
 			this.#replayUpdates = undefined;
 			this.#updateSessionId = prevSessionId;
 			this.updateSuppression = prevSuppression;
 		}
 	}
 
+	#recordConfigOptions(sessionId: string, configOptions: unknown): void {
+		if (!Array.isArray(configOptions)) return;
+		const next = new Map<string, string>();
+		for (const item of configOptions) {
+			if (typeof item !== "object" || item === null) continue;
+			const entry = item as { id?: unknown; currentValue?: unknown };
+			if (typeof entry.id === "string" && typeof entry.currentValue === "string") {
+				next.set(entry.id, entry.currentValue);
+			}
+		}
+		this.#configValues.set(sessionId, next);
+	}
+
 	async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
+		// mode stays uncached because current_mode_update is ignored and could drift silently.
+		if (
+			(configId === "model" || configId === "thought_level") &&
+			this.#configValues.get(sessionId)?.get(configId) === value
+		) {
+			return;
+		}
 		const result = (await this.guarded(
 			"session/set_config_option",
 			{ sessionId, configId, value },
 			this.#sessionOpTimeoutMs(),
 		)) as Record<string, unknown> | undefined;
 		this.lastConfigOptions = result?.configOptions;
+		this.#recordConfigOptions(sessionId, result?.configOptions);
 	}
 
 	/** No request timeout on purpose: the driver's overall/idle timers govern

@@ -300,7 +300,31 @@ export interface SysPromptPlan {
 	claimUpdates: number | undefined;
 }
 
-export const hashSysPrompt = (sys: string): string => createHash("sha256").update(sys).digest("hex");
+const CODEMODE_NS_HEADER = "Namespaces of tools scripts can call;";
+
+/** Normalize transient MCP status/description lines inside the codemode
+ *  namespace list so connecting->connected transitions do not reship the whole
+ *  system prompt (issue #97). Leaves AGENTS.md and other sections untouched. */
+export function normalizeSysPromptForHash(sys: string): string {
+	const lines = sys.split("\n");
+	let inNamespaces = false;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (!inNamespaces) {
+			if (line.startsWith(CODEMODE_NS_HEADER)) inNamespaces = true;
+			continue;
+		}
+		if (!line.startsWith("- ")) {
+			inNamespaces = false;
+			continue;
+		}
+		lines[i] = line.replace(/^- (mcp__[A-Za-z0-9_-]+)(?=\s*\(connecting:|\s*:).*$/, "- $1");
+	}
+	return lines.join("\n");
+}
+
+export const hashSysPrompt = (sys: string): string =>
+	createHash("sha256").update(normalizeSysPromptForHash(sys)).digest("hex");
 
 /** Pure mid-session system-prompt decision table (issue #45). The digest and
  *  sync paths both call this per turn; the claims land only on delivery
@@ -791,6 +815,8 @@ export interface NativeDisplayEvent {
 	name: string;
 	mcpServer?: string;
 	status: "started" | "completed" | "failed";
+	/** ACP toolCallId for pairing started/completed/failed live statuses. */
+	toolCallId?: string;
 	/** Bridge callId from the tool args (poll calls carry one); lets the
 	 *  extension resolve the polled pi tool via the escalation registry. */
 	callId?: string;
@@ -808,6 +834,78 @@ export interface NativeDisplayEvent {
 	outputTruncated?: boolean;
 	/** Wall time from the native call's start to its completion (ACP). */
 	durationMs?: number;
+}
+
+/** File-path argument of an ACP tool call (observed: `file_path` on edits,
+ *  `AbsolutePath` on view_file). Returns undefined when no path-like arg
+ *  exists. */
+function acpFileArg(args: Record<string, unknown>): string | undefined {
+	for (const [k, v] of Object.entries(args)) {
+		if (typeof v === "string" && v.trim() && /file|path/i.test(k)) return v;
+	}
+	return undefined;
+}
+
+/** Search-target argument of an ACP search call (observed: grep_search's
+ *  `pattern`, search-family `query`). Returns undefined for other calls. */
+function acpQueryArg(args: Record<string, unknown>): string | undefined {
+	for (const [k, v] of Object.entries(args)) {
+		if (typeof v === "string" && v.trim() && /query|pattern/i.test(k)) return v;
+	}
+	return undefined;
+}
+
+function acpCommandArg(args: Record<string, unknown>): string | undefined {
+	return ["CommandLine", "command_line", "command", "cmd"]
+		.map((k) => args[k])
+		.find((v): v is string => typeof v === "string" && v.trim().length > 0);
+}
+
+/** Extract display metadata (path/query/command) for an ACP native tool call. */
+export function acpDisplayMeta(
+	name: string,
+	args: Record<string, unknown>,
+	cwd: string,
+	diffPath?: string,
+): { file?: string; path?: string; query?: string; command?: string } {
+	const editFile = ACP_EDIT_TOOLS.has(name) ? acpFileArg(args) : undefined;
+	const file = diffPath ?? (editFile ? (path.isAbsolute(editFile) ? editFile : path.resolve(cwd, editFile)) : undefined);
+	const command = acpCommandArg(args);
+	// Read/search calls carry no diff; capture their target so the entry keeps
+	// the path/query and the compaction fileOps (#32) can list what agy read.
+	// Allowlist beats arg shape: a rename degrades to no capture, while
+	// shape-matching would list directories and command working dirs as read files.
+	const query = !diffPath && !editFile && !command ? acpQueryArg(args) : undefined;
+	const readArg = !diffPath && !editFile && !command && !query && ACP_READ_TOOLS.has(name) ? acpFileArg(args) : undefined;
+	const readPath = readArg ? (path.isAbsolute(readArg) ? readArg : path.resolve(cwd, readArg)) : undefined;
+	return { file, path: file ?? readPath, query, command };
+}
+
+/** Render the live footer status string for currently running ACP native tools. */
+export function formatActiveNativeToolStatus(
+	activeTools: ReadonlyMap<string, NativeDisplayEvent>,
+): string | undefined {
+	if (activeTools.size === 0) return undefined;
+	let cur: NativeDisplayEvent | undefined;
+	for (const ev of activeTools.values()) cur = ev;
+	if (!cur) return undefined;
+	const firstLine = (value: string | undefined): string | undefined =>
+		value?.split(/\r?\n/, 1)[0]?.trim() || undefined;
+	const cmdOneLine = cur.command ? cur.command.replace(/\s+/g, " ").trim() : undefined;
+	let detail: string | undefined;
+	if (cmdOneLine) {
+		detail = cmdOneLine.length > 240 ? `${cmdOneLine.slice(0, 240)}…` : cmdOneLine;
+	} else if (cur.path) {
+		detail = path.basename(cur.path);
+	} else {
+		const q = firstLine(cur.query);
+		if (q) detail = q.length > 160 ? `${q.slice(0, 160)}…` : q;
+	}
+	if (detail) {
+		const countTag = activeTools.size > 1 ? ` (${activeTools.size})` : "";
+		return `agy ${cur.name}${countTag}: ${detail}`;
+	}
+	return `agy ${cur.name}… (${activeTools.size})`;
 }
 
 export interface StreamSimpleDeps {
@@ -1942,7 +2040,17 @@ export function consumeActivity(
 			// model-facing result is produced. Persist a card only on completion.
 			if (feats.engine === "acp" && feats.onNativeEvent) {
 				try {
-					feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "started", callId: callIdArg(activity.args) });
+					const meta = acpDisplayMeta(activity.name, activity.args, cwd);
+					feats.onNativeEvent({
+						name: activity.name,
+						mcpServer: activity.mcpServer,
+						status: "started",
+						toolCallId: activity.toolCallId,
+						callId: callIdArg(activity.args),
+						path: meta.path,
+						query: meta.query,
+						command: meta.command,
+					});
 				} catch { /* UI failure must not fail the generation. */ }
 			}
 			if (looksBackgroundNativeCall(activity.args)) feats.onBackgroundArg?.(activity.args);
@@ -1951,29 +2059,6 @@ export function consumeActivity(
 function callIdArg(args: Record<string, unknown>): string | undefined {
 	const v = args.callId;
 	return typeof v === "string" && v.length > 0 ? v : undefined;
-}
-
-/** File-path argument of an ACP tool call (observed: `file_path` on edits,
- *  `AbsolutePath` on view_file). Returns undefined when no path-like arg
- *  exists. */
-function acpFileArg(args: Record<string, unknown>): string | undefined {
-	for (const [k, v] of Object.entries(args)) {
-		if (typeof v === "string" && v.trim() && /file|path/i.test(k)) return v;
-	}
-	return undefined;
-}
-
-/** Search-target argument of an ACP search call (observed: grep_search's
- *  `pattern`, search-family `query`). Returns undefined for other calls. */
-function acpQueryArg(args: Record<string, unknown>): string | undefined {
-	for (const [k, v] of Object.entries(args)) {
-		if (typeof v === "string" && v.trim() && /query|pattern/i.test(k)) return v;
-	}
-	return undefined;
-}
-
-function acpCommandArg(args: Record<string, unknown>): string | undefined {
-	return ["CommandLine", "command_line", "command"].map((k) => args[k]).find((v): v is string => typeof v === "string" && v.length > 0);
 }
 
 		case "tool_done": {
@@ -1986,8 +2071,7 @@ function acpCommandArg(args: Record<string, unknown>): string | undefined {
 			//      output the stream-json engine produces, one readFileSync.
 			if (feats.engine === "acp") {
 				const d = activity.diff;
-				const editFile = ACP_EDIT_TOOLS.has(activity.name) ? acpFileArg(activity.args) : undefined;
-				const file = d?.path ?? (editFile ? (path.isAbsolute(editFile) ? editFile : path.resolve(cwd, editFile)) : undefined);
+				const { file, path: displayPath, query, command } = acpDisplayMeta(activity.name, activity.args, cwd, d?.path);
 				let diffText = d ? formatInlineDiff(d.oldText ?? "", d.newText) : undefined;
 				if (!d && file) {
 					let disk = "";
@@ -1998,19 +2082,10 @@ function acpCommandArg(args: Record<string, unknown>): string | undefined {
 					}
 					diffText = diffCtx.diffEdit(file, disk).text;
 				}
-				const command = acpCommandArg(activity.args);
-				// Read/search calls carry no diff; capture their target so the
-				// entry keeps the path/query and the compaction fileOps (#32)
-				// can list what agy read. Allowlist beats arg shape: a rename
-				// degrades to no capture, while shape-matching would list
-				// directories and command working dirs as read files.
-				const query = !d && !editFile && !command ? acpQueryArg(activity.args) : undefined;
-				const readArg = !d && !editFile && !command && !query && ACP_READ_TOOLS.has(activity.name) ? acpFileArg(activity.args) : undefined;
-				const readPath = readArg ? (path.isAbsolute(readArg) ? readArg : path.resolve(cwd, readArg)) : undefined;
 				let displayed = false;
 				try {
 					if (feats.onNativeEvent) {
-						feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "completed", path: file ?? readPath, query, command, output: activity.output, exitCode: activity.exitCode, diff: diffText, callId: callIdArg(activity.args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
+						feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "completed", toolCallId: activity.toolCallId, path: displayPath, query, command, output: activity.output, exitCode: activity.exitCode, diff: diffText, callId: callIdArg(activity.args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
 						displayed = true;
 					}
 				} catch { /* A stale renderer must never fail the model turn. */ }
@@ -2078,7 +2153,8 @@ function acpCommandArg(args: Record<string, unknown>): string | undefined {
 			if (feats.engine === "acp" && feats.onNativeEvent) {
 				try {
 					const args = activity.args ?? {};
-					feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "failed", command: acpCommandArg(args), output: activity.message, exitCode: activity.exitCode, callId: callIdArg(args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
+					const meta = acpDisplayMeta(activity.name, args, cwd);
+					feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "failed", toolCallId: activity.toolCallId, path: meta.path, query: meta.query, command: meta.command, output: activity.message, exitCode: activity.exitCode, callId: callIdArg(args), durationMs: activity.durationSeconds === undefined ? undefined : Math.round(activity.durationSeconds * 1000) });
 					return "continue";
 				} catch { /* Fall back to a thinking label. */ }
 			}

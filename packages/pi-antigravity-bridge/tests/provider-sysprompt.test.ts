@@ -24,6 +24,8 @@ import {
 	ToolRoundTrips,
 	buildFullPrompt,
 	createStreamSimple,
+	hashSysPrompt,
+	normalizeSysPromptForHash,
 	planSystemPrompt,
 	rotateSessionOnCompaction,
 	sessionKey,
@@ -1418,4 +1420,52 @@ test("elicitation note rides the tool notes only when enabled", () => {
 	assert.ok(on.includes(ELICITATION_NOTE));
 	assert.ok(on.includes("never reach the user unless ACP elicitation is enabled"));
 	assert.ok(on.indexOf(ELICITATION_NOTE) > on.indexOf(TOOL_PRIORITY_NOTE));
+});
+
+test("hashSysPrompt normalizes transient MCP status lines only inside codemode namespaces (issue #97)", () => {
+	const connecting = [
+		"<codemode>",
+		"Namespaces of tools scripts can call; a namespace is not a tool:",
+		"- mcp__example (connecting: its tools are not listed yet; a call to one by name waits for it)",
+		"- mcp__with_desc (connecting: still booting): Configured description",
+		"- pi__coding__project: Projects folder",
+		"</codemode>",
+		"",
+		"AGENTS.md:",
+		"- mcp__example: never call this directly",
+	].join("\n");
+	const connected = connecting
+		.replace(
+			"- mcp__example (connecting: its tools are not listed yet; a call to one by name waits for it)",
+			"- mcp__example: Example MCP server description",
+		)
+		.replace(
+			"- mcp__with_desc (connecting: still booting): Configured description",
+			"- mcp__with_desc: Loaded description",
+		);
+	assert.equal(hashSysPrompt(connected), hashSysPrompt(connecting));
+	assert.equal(
+		planSystemPrompt({
+			enabled: true,
+			engineIsAcp: true,
+			current: connected,
+			bound: true,
+			storedHash: hashSysPrompt(connecting),
+			storedUpdates: 0,
+			plain: true,
+		}).ship,
+		null,
+	);
+
+	// Outside the namespace section, edits to - mcp__ lines still reship.
+	const agentsEdit = connected.replace("- mcp__example: never call this directly", "- mcp__example: updated rule");
+	assert.notEqual(hashSysPrompt(agentsEdit), hashSysPrompt(connecting));
+
+	// Non-mcp__ namespace edits and added/removed servers still reship.
+	const piEdit = connected.replace("- pi__coding__project: Projects folder", "- pi__coding__project: Updated");
+	assert.notEqual(hashSysPrompt(piEdit), hashSysPrompt(connecting));
+	const added = connected.replace("</codemode>", "- mcp__extra: Extra server\n</codemode>");
+	assert.notEqual(hashSysPrompt(added), hashSysPrompt(connecting));
+
+	assert.ok(normalizeSysPromptForHash(connecting).includes("- mcp__example: never call this directly"));
 });

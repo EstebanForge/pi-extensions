@@ -333,11 +333,11 @@ describe("acp/driver session reuse", () => {
 });
 
 describe("acp/driver offline-poison recovery (issue #87)", () => {
-	const secondTurn = async (run: DriverRun, conversationId?: string | null) => {
+	const secondTurn = async (run: DriverRun, conversationId?: string | null, model = "gemini-3.8-flash", effort = "low") => {
 		const handle = await run.driver.run({
 			cwd: path.dirname(run._logPath),
-			model: "gemini-3.8-flash",
-			effort: "low",
+			model,
+			effort,
 			mode: "accept-edits",
 			skipPermissions: true,
 			...(conversationId ? { conversationId } : {}),
@@ -391,13 +391,40 @@ describe("acp/driver offline-poison recovery (issue #87)", () => {
 		const first = await run.handle.outcome;
 		assert.equal(first.status, "OK");
 		const pid1 = run.driver.snapshot().pid;
-		const second = await secondTurn(run, SESSION_ID);
+		const second = await secondTurn(run, SESSION_ID, "gemini-3.8-pro");
 		assert.equal(second.status, "ERROR");
 		assert.match(second.error ?? "", /ACP model selection failed/);
 		assert.ok(logs.includes("setup-failed-recycle"));
-		const third = await secondTurn(run, SESSION_ID);
+		const third = await secondTurn(run, SESSION_ID, "gemini-3.8-pro");
 		assert.equal(third.status, "OK");
 		assert.notEqual(run.driver.snapshot().pid, pid1);
+	});
+
+	test("reused session skips unchanged model and thought_level, keeps sending mode (issue #97)", async () => {
+		const run = await tracked("happy", { prompt: "first" });
+		assert.equal((await run.handle.outcome).status, "OK");
+		assert.equal((await secondTurn(run, SESSION_ID)).status, "OK");
+		const configs = sentRequests(run._logPath)
+			.filter((r) => r.method === "session/set_config_option")
+			.map((r) => (r.params as { configId: string }).configId);
+		assert.deepEqual(configs, ["model", "thought_level", "mode", "mode"]);
+	});
+
+	test("model change that resets server thought_level triggers re-apply (issue #97)", async () => {
+		const run = await tracked("model-resets-effort", { prompt: "first" });
+		assert.equal((await run.handle.outcome).status, "OK");
+		assert.equal((await secondTurn(run, SESSION_ID, "gemini-3.8-pro", "low")).status, "OK");
+		const configs = sentRequests(run._logPath)
+			.filter((r) => r.method === "session/set_config_option")
+			.map((r) => `${(r.params as { configId: string }).configId}=${(r.params as { value: string }).value}`);
+		assert.deepEqual(configs, [
+			"model=gemini-3.8-flash",
+			"thought_level=low",
+			"mode=accept-edits",
+			"model=gemini-3.8-pro",
+			"thought_level=low",
+			"mode=accept-edits",
+		]);
 	});
 
 	test("missing MCP handshake recycles once; a tools/list hit keeps the connection", async () => {

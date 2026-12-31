@@ -70,7 +70,7 @@ export function mapUpdate(update: unknown): MappedUpdate {
 				kind: "tool_start",
 				toolCallId: id,
 				name: metaToolName(u._meta) ?? lean?.name ?? nativeMcp?.name ?? stringField(u.name) ?? toolName(u.title, u.kind),
-				args: lean?.args ?? rawArguments(u.rawInput),
+				args: lean?.args ?? rawArguments(u.rawInput ?? u.args),
 				mcpServer: stringField(recordField(recordField(u._meta).mcp).server) ?? lean?.server ?? nativeMcp?.server,
 				// Edits carry their native diff HERE, on the pending tool_call
 				// frame (run 6:10) — the completed update carries only display
