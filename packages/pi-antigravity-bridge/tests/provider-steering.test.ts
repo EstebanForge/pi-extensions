@@ -63,12 +63,21 @@ function tmpWorkspace(): { cwd: string; key: string } {
 	return { cwd, key: `cwd:${cwd}` };
 }
 
-function stream(rtx: ToolRoundTrips, driver: StreamDriver, store: SessionStore, cwd: string, engine?: "stream-json" | "acp") {
+function stream(
+	rtx: ToolRoundTrips,
+	driver: StreamDriver,
+	store: SessionStore,
+	cwd: string,
+	engine?: "stream-json" | "acp",
+	extra?: { leanAgent?: boolean; canFoldLean?: () => boolean },
+) {
 	return createStreamSimple({
 		entries: ENTRIES,
 		store,
 		driver,
 		roundTrips: rtx,
+		leanAgent: extra?.leanAgent,
+		canFoldLean: extra?.canFoldLean,
 		// The runtime engine label comes from selected === acpDriver, so an
 		// "acp" test must mount the fake AS the acpDriver or deps.engine reads
 		// stream-json and the carrier gate stays off.
@@ -415,6 +424,53 @@ test("steering: an oversized steered redelivery packs under the frame budget on 
 		if (prevTmpdir === undefined) delete process.env.TMPDIR;
 		else process.env.TMPDIR = prevTmpdir;
 		fs.rmSync(stageRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+	}
+});
+
+test("steering: late redelivery preserves leanSystemPrompt on lean ACP (issue #96 item 2)", async () => {
+	const prevOptIn = process.env.AGY_ACP_LEAN_AGENT_OPT_IN;
+	const prevFold = process.env.AGY_ACP_LEAN_SYSTEM_PROMPT;
+	const prevSys = process.env.AGY_SYSTEM_PROMPT;
+	process.env.AGY_ACP_LEAN_AGENT_OPT_IN = "on";
+	process.env.AGY_ACP_LEAN_SYSTEM_PROMPT = "on";
+	process.env.AGY_SYSTEM_PROMPT = "on";
+	const d = new RecordingDriver();
+	d.outcomeConv = "conv-steer-fold";
+	try {
+		const { cwd } = tmpWorkspace();
+		const store = new SessionStore(path.join(cwd, "sessions.json"));
+		const rt = rtFor(d);
+		const s = stream(rt, d as unknown as StreamDriver, store, cwd, "acp", { leanAgent: true, canFoldLean: () => true });
+		const SYS = "Keep this folded system prompt across steered redelivery.";
+
+		// Turn 1: fresh turn pins SYS in foldedSysPromptByConversation for conv-steer-fold.
+		await drain(s, normalizeContext({ systemPrompt: SYS, messages: [userMessage("start")] }), cwd);
+		assert.equal(d.seen.opts?.leanSystemPrompt, SYS);
+
+		// Turn 2: parked live turn with a steer arriving mid-turn -> post-outcome redelivery.
+		d.runCalls = 0;
+		d.liveReentry = true;
+		rt.onToolCall("c1", "bash", {}, new AbortController().signal);
+		rt.onToolCall("c2", "bash", {}, new AbortController().signal);
+		rt.stampConversation("conv-steer-fold");
+		const errors = await drain(
+			s,
+			normalizeContext({
+				systemPrompt: SYS,
+				messages: [toolResultMessage("c1", "first"), userMessage(STEER), toolResultMessage("c2", "second")],
+			}),
+			cwd,
+		);
+		assert.equal(errors.length, 0);
+		assert.equal(d.runCalls, 1, "the redelivery is the only run");
+		assert.equal(d.seen.opts?.leanSystemPrompt, SYS, "redelivery must pass the pinned leanSystemPrompt");
+	} finally {
+		if (prevOptIn === undefined) delete process.env.AGY_ACP_LEAN_AGENT_OPT_IN;
+		else process.env.AGY_ACP_LEAN_AGENT_OPT_IN = prevOptIn;
+		if (prevFold === undefined) delete process.env.AGY_ACP_LEAN_SYSTEM_PROMPT;
+		else process.env.AGY_ACP_LEAN_SYSTEM_PROMPT = prevFold;
+		if (prevSys === undefined) delete process.env.AGY_SYSTEM_PROMPT;
+		else process.env.AGY_SYSTEM_PROMPT = prevSys;
 	}
 });
 

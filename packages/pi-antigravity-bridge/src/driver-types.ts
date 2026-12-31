@@ -29,6 +29,10 @@ export interface DriverTurnRequest extends DriverProfile {
 	 *  `--conversation`. ACP: sessionId via `session/load` (falls back to
 	 *  `session/new` when the server no longer knows it). */
 	conversationId?: string | null;
+	/** ACP lean native-prompt fold (config.acp.leanSystemPrompt): scrubbed pi
+	 *  system prompt folded into the staged lean agent body for a fresh
+	 *  conversation. Ignored for bound conversations and on stream-json. */
+	leanSystemPrompt?: string;
 	prompt: string;
 	/** Image blocks riding with the prompt. ACP forwards them as typed
 	 *  content blocks (probe 2026-09-03: 64x64 two-tone PNG answered

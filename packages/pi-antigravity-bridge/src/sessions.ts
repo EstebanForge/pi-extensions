@@ -44,6 +44,10 @@ export interface AgySession {
 	/** How many system prompt update blocks this conversation has accepted.
 	 *  Gates the per-conversation update cap (prompt churn guard). */
 	systemPromptUpdates?: number;
+	/** True when the conversation's system prompt was folded into a lean
+	 *  agent body instead of sent inline (issue #96). Lets the provider
+	 *  re-send the prompt inline if folding turns off mid-conversation. */
+	systemPromptFolded?: boolean;
 	/** History-sync protocol journal (handoff = "sync"). Absent on digest
 	 *  records and on records predating the sync mode. Zeroed digest
 	 *  watermark fields accompany it (the sync persist contract), so a
@@ -100,6 +104,7 @@ function narrowStoreMap(parsed: unknown): StoreMap {
 		const dci = (value as { digestSummaryId?: unknown }).digestSummaryId;
 		const sph = (value as { systemPromptHash?: unknown }).systemPromptHash;
 		const spu = (value as { systemPromptUpdates?: unknown }).systemPromptUpdates;
+		const spf = (value as { systemPromptFolded?: unknown }).systemPromptFolded;
 		// Malformed sync journals narrow to an invalid-sync-state marker
 		// (never throws; self-heals via a named rebuild), so the field is
 		// kept but flagged.
@@ -112,6 +117,7 @@ function narrowStoreMap(parsed: unknown): StoreMap {
 			...(typeof dci === "string" ? { digestSummaryId: dci } : {}),
 			...(typeof sph === "string" ? { systemPromptHash: sph } : {}),
 			...(typeof spu === "number" && Number.isFinite(spu) ? { systemPromptUpdates: spu } : {}),
+			...(typeof spf === "boolean" ? { systemPromptFolded: spf } : {}),
 			...(sync ? { sync } : {}),
 		};
 	}
@@ -158,6 +164,7 @@ export class SessionStore {
 			...(s.digestSummaryId !== undefined ? { digestSummaryId: s.digestSummaryId } : {}),
 			...(s.systemPromptHash !== undefined ? { systemPromptHash: s.systemPromptHash } : {}),
 			...(s.systemPromptUpdates !== undefined ? { systemPromptUpdates: s.systemPromptUpdates } : {}),
+			...(s.systemPromptFolded !== undefined ? { systemPromptFolded: s.systemPromptFolded } : {}),
 			...(s.sync !== undefined ? { sync: structuredClone(s.sync) } : {}),
 		};
 	}

@@ -24,12 +24,34 @@
 // agy auto-updates, so there is no version gate for the pre-1.6.4 behavior
 // where any tools key resurrected the default component set.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PI_DEFAULT_TOOL_NAMES } from "./builtin-tools.ts";
+import { carrierScrubInfo } from "./sysprompt-agent.ts";
 
 export const LEAN_AGENT_NAME = "pi-bridge-lean";
+
+/** Separator between the lean protocol body and a folded pi system prompt. */
+export const LEAN_SYSTEM_PROMPT_SEPARATOR = "\n\n---\n\n";
+
+/** Content-addressed agent name for a lean body so distinct folded prompts
+ *  never collide in the staged agents dir. */
+export function leanAgentNameForBody(body: string): string {
+	const hash = createHash("sha256").update(body).digest("hex").slice(0, 12);
+	return `${LEAN_AGENT_NAME}-${hash}`;
+}
+
+/** Fold a pi system prompt into the lean agent body, scrubbing only the body
+ *  (never YAML frontmatter) against the carrier 429 trigger (issue #30). */
+export function leanAgentWithSystemPrompt(
+	baseBody: string,
+	systemPrompt: string,
+): { name: string; body: string } {
+	const body = carrierScrubInfo(`${baseBody}${LEAN_SYSTEM_PROMPT_SEPARATOR}${systemPrompt}`).text;
+	return { name: leanAgentNameForBody(body), body };
+}
 
 
 

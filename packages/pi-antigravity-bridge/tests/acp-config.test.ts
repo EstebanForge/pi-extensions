@@ -33,7 +33,7 @@ test("engine defaults to acp (stream-json is the fallback)", () => {
 	try {
 		const c = loadConfig(p);
 		assert.equal(c.engine, "acp");
-		assert.deepEqual(Object.keys(c.acp), ["usageEstimate", "sessionTimeoutMs", "sessionRetryOnTimeout", "digestMaxChars", "leanAgentOptIn", "elicitation"]);
+		assert.deepEqual(Object.keys(c.acp), ["usageEstimate", "sessionTimeoutMs", "sessionRetryOnTimeout", "digestMaxChars", "leanAgentOptIn", "leanSystemPrompt", "elicitation"]);
 		assert.equal(c.acp.sessionTimeoutMs, 20_000);
 		assert.equal(c.acp.sessionRetryOnTimeout, false);
 		assert.equal(c.acp.digestMaxChars, 24_000);
@@ -543,6 +543,35 @@ test("acp.leanAgentOptIn defaults to false; file and AGY_ACP_LEAN_AGENT_OPT_IN o
 	} finally {
 		if (prev === undefined) delete process.env.AGY_ACP_LEAN_AGENT_OPT_IN;
 		else process.env.AGY_ACP_LEAN_AGENT_OPT_IN = prev;
+		rm(p);
+	}
+});
+
+test("acp.leanSystemPrompt defaults to false, warns without leanAgentOptIn, and honors env override", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_ACP_LEAN_SYSTEM_PROMPT;
+	delete process.env.AGY_ACP_LEAN_SYSTEM_PROMPT;
+	try {
+		assert.equal(loadConfig(p).acp.leanSystemPrompt, false);
+		saveConfig({ acp: { usageEstimate: "estimate", sessionTimeoutMs: 20_000, sessionRetryOnTimeout: false, leanSystemPrompt: true } }, p);
+		const withoutParent = loadConfig(p);
+		assert.equal(withoutParent.acp.leanSystemPrompt, true);
+		assert.ok((withoutParent.parseWarnings ?? []).some((w) => w.includes("acp.leanSystemPrompt") && w.includes("acp.leanAgentOptIn")));
+
+		saveConfig({ acp: { usageEstimate: "estimate", sessionTimeoutMs: 20_000, sessionRetryOnTimeout: false, leanAgentOptIn: true } }, p);
+		const withParent = loadConfig(p);
+		assert.equal(withParent.acp.leanSystemPrompt, true);
+		assert.equal((withParent.parseWarnings ?? []).some((w) => w.includes("acp.leanSystemPrompt")), false);
+
+		process.env.AGY_ACP_LEAN_SYSTEM_PROMPT = "0";
+		assert.equal(loadConfig(p).acp.leanSystemPrompt, false);
+		process.env.AGY_ACP_LEAN_SYSTEM_PROMPT = "bogus";
+		const bad = loadConfig(p);
+		assert.equal(bad.acp.leanSystemPrompt, false);
+		assert.ok((bad.parseWarnings ?? []).some((w) => w.includes("AGY_ACP_LEAN_SYSTEM_PROMPT")));
+	} finally {
+		if (prev === undefined) delete process.env.AGY_ACP_LEAN_SYSTEM_PROMPT;
+		else process.env.AGY_ACP_LEAN_SYSTEM_PROMPT = prev;
 		rm(p);
 	}
 });

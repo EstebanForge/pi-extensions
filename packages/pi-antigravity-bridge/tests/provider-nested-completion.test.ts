@@ -416,3 +416,30 @@ test("nested completion: a foreign call carrying a pending toolResult stays a co
 	assert.equal(parent.runCalls.length, 0);
 	controller.abort();
 });
+
+test("isolated nested completion never folds systemPrompt even when lean fold is enabled (issue #96 bug 1)", async () => {
+	const prevOptIn = process.env.AGY_ACP_LEAN_AGENT_OPT_IN;
+	const prevFold = process.env.AGY_ACP_LEAN_SYSTEM_PROMPT;
+	const prevSys = process.env.AGY_SYSTEM_PROMPT;
+	process.env.AGY_ACP_LEAN_AGENT_OPT_IN = "on";
+	process.env.AGY_ACP_LEAN_SYSTEM_PROMPT = "on";
+	process.env.AGY_SYSTEM_PROMPT = "on";
+	const h = harness("acp");
+	try {
+		const sys = "Isolated nested system prompt rule.";
+		const msg = await drain(foreignCall(h, [userMessage("review")], { systemPrompt: sys }));
+		assert.equal(msg.stopReason, "stop");
+		assert.equal(h.isolatedCreated.length, 1);
+		const req = h.isolatedCreated[0]!.runCalls[0]!;
+		assert.equal(req.leanSystemPrompt, undefined, "isolated lane must never fold systemPrompt");
+		assert.ok(req.prompt.includes(sys), "isolated lane must keep systemPrompt inline");
+	} finally {
+		h.abortPark();
+		if (prevOptIn === undefined) delete process.env.AGY_ACP_LEAN_AGENT_OPT_IN;
+		else process.env.AGY_ACP_LEAN_AGENT_OPT_IN = prevOptIn;
+		if (prevFold === undefined) delete process.env.AGY_ACP_LEAN_SYSTEM_PROMPT;
+		else process.env.AGY_ACP_LEAN_SYSTEM_PROMPT = prevFold;
+		if (prevSys === undefined) delete process.env.AGY_SYSTEM_PROMPT;
+		else process.env.AGY_SYSTEM_PROMPT = prevSys;
+	}
+});

@@ -18,10 +18,12 @@ import {
 	SYS_PROMPT_UPDATE_CAP,
 	SYSTEM_PROMPT_END,
 	ELICITATION_NOTE,
+	SYSTEM_PROMPT_DELTA_PREAMBLE,
 	SYSTEM_PROMPT_PREAMBLE,
 	SYSTEM_PROMPT_UPDATE_PREAMBLE,
 	TOOL_PRIORITY_NOTE,
 	ToolRoundTrips,
+	_resetDeliveredSysPromptsForTests,
 	buildFullPrompt,
 	createStreamSimple,
 	hashSysPrompt,
@@ -29,7 +31,9 @@ import {
 	planSystemPrompt,
 	rotateSessionOnCompaction,
 	sessionKey,
+	sysPromptSuffixDelta,
 } from "../src/provider.ts";
+import { stripBridgeScaffolding } from "../src/session-import.ts";
 import { COMPACT_RETURN_SENTENCE, leanAgentBody } from "../src/lean-agent.ts";
 import { PI_DEFAULT_TOOL_NAMES } from "../src/builtin-tools.ts";
 import { PROMPT_APPEND_FILE, readPromptAppendix } from "../src/prompt-append.ts";
@@ -855,7 +859,7 @@ interface SysHarness {
 	key: string;
 }
 
-function sysHarness(scripts: TurnScript[]): SysHarness {
+function sysHarness(scripts: TurnScript[], opts?: { leanAgent?: boolean; canFoldLean?: () => boolean; createIsolatedDriver?: () => StreamDriver }): SysHarness {
 	const requests: DriverTurnRequest[] = [];
 	const logs: SysHarness["logs"] = [];
 	let idx = 0;
@@ -919,6 +923,9 @@ function sysHarness(scripts: TurnScript[]): SysHarness {
 		driver,
 		acpDriver: driver,
 		engine: "acp",
+		leanAgent: opts?.leanAgent,
+		canFoldLean: opts?.canFoldLean,
+		createIsolatedDriver: opts?.createIsolatedDriver,
 		roundTrips,
 		pendingCompactionHandoff: handoff,
 		log: (event, data, level) => logs.push({ event, data, level }),
@@ -931,7 +938,7 @@ function sysHarness(scripts: TurnScript[]): SysHarness {
 		rt: roundTrips,
 		parks,
 		handoff,
-		key: sessionKey({ cwd: dir, sessionId: "s-1" } as unknown as Parameters<typeof sessionKey>[0], dir, "acp"),
+		key: sessionKey({ cwd: dir, sessionId: "s-1" } as unknown as Parameters<typeof sessionKey>[0], dir, "acp", opts?.leanAgent === true),
 	};
 	(h as SysHarness & { stream: unknown }).stream = streamSimple;
 	return h;
@@ -955,7 +962,10 @@ async function sysRecord(h: SysHarness): Promise<Record<string, unknown>> {
 	return all[Object.keys(all)[0]!]!;
 }
 
-const sysCleanup = (h: SysHarness): void => fs.rmSync(h.dir, { recursive: true, force: true });
+const sysCleanup = (h: SysHarness): void => {
+	_resetDeliveredSysPromptsForTests();
+	fs.rmSync(h.dir, { recursive: true, force: true });
+};
 
 test("ACP: fresh ships the inline block, same-prompt turn ships nothing, changed turn ships one update", async () => {
 	const h = sysHarness([{ conversationId: "conv-1" }, { conversationId: "conv-1" }, { conversationId: "conv-1" }, { conversationId: "conv-1" }]);
@@ -1380,7 +1390,7 @@ test("an appendix edit re-ships the block on a bound ACP conversation; removing 
 		await h.store.set(h.key, { ...rec1, conversationId: "conv-1", systemPromptHash: sha(SYS), systemPromptUpdates: 0 } as Parameters<SessionStore["set"]>[1]);
 		// Phase 2: the file appears. A plain turn on the bound conversation
 		// must ship the block again as an update, carrying the append, and
-		// claim the composed hash.
+		// claim the composed hash (non-lean ACP keeps full update blocks).
 		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, PI_CODING_AGENT_DIR: with_.agentDir }, async () => {
 			resetSyspromptAgentForTests();
 			await sysRunTurn(h, "again", SYS);
@@ -1468,4 +1478,180 @@ test("hashSysPrompt normalizes transient MCP status lines only inside codemode n
 	assert.notEqual(hashSysPrompt(added), hashSysPrompt(connecting));
 
 	assert.ok(normalizeSysPromptForHash(connecting).includes("- mcp__example: never call this directly"));
+});
+
+test("sysPromptSuffixDelta returns only line-bounded appended tails", () => {
+	assert.equal(sysPromptSuffixDelta(undefined, "base\n"), undefined);
+	assert.equal(sysPromptSuffixDelta("", "base"), undefined);
+	assert.equal(sysPromptSuffixDelta("base", "base"), undefined);
+	assert.equal(sysPromptSuffixDelta("base", "base\n   \n"), undefined);
+	// Mid-line append is not a clean boundary.
+	assert.equal(sysPromptSuffixDelta("base", "basex"), undefined);
+	// Prefix edit forces full update.
+	assert.equal(sysPromptSuffixDelta("base\none", "BASE\none\ntwo"), undefined);
+
+	assert.equal(sysPromptSuffixDelta("base", "base\n\nextra rule"), "extra rule");
+	assert.equal(sysPromptSuffixDelta("base\n", "base\nextra rule\nmore"), "extra rule\nmore");
+});
+
+test("buildFullPrompt delta mode ships only the appended tail and stripBridgeScaffolding removes it", () => {
+	const out = buildFullPrompt("extra rule", "", "hello", {
+		sysPromptDelta: true,
+		userAppend: "USER APPENDIX MUST NOT REPEAT",
+		acpNote: "ACP NOTE MUST NOT REPEAT",
+	});
+	assert.ok(out.startsWith(`${SYSTEM_PROMPT_DELTA_PREAMBLE}\n\nextra rule\n\n${SYSTEM_PROMPT_END}`));
+	assert.equal(out.includes("USER APPENDIX MUST NOT REPEAT"), false);
+	assert.equal(out.includes("ACP NOTE MUST NOT REPEAT"), false);
+	assert.equal(out.includes(TOOL_PRIORITY_NOTE), false);
+	assert.equal(stripBridgeScaffolding(out), "hello");
+	_resetDeliveredSysPromptsForTests();
+});
+
+test("lean fold lifecycle: fresh folds, continuation re-sends pin, suffix append sends delta, non-additive edit and revert supersede inline (issue #96)", async () => {
+	const BASE = "You are a helpful coding assistant.\nFollow repo conventions.";
+	const APPENDED = `${BASE}\n\nExtra rule added mid-session.`;
+	const REPLACED = "Completely replaced prompt.\nNew rule only.";
+	const h = sysHarness(
+		[
+			{ conversationId: "conv-fold" },
+			{ conversationId: "conv-fold" },
+			{ conversationId: "conv-fold" },
+			{ conversationId: "conv-fold" },
+			{ conversationId: "conv-fold" },
+		],
+		{ leanAgent: true, canFoldLean: () => true },
+	);
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_ACP_LEAN_AGENT_OPT_IN: "on", AGY_ACP_LEAN_SYSTEM_PROMPT: "on" }, async () => {
+			// Turn 1 (fresh): folds scrubbed prompt into leanSystemPrompt, no inline block.
+			await sysRunTurn(h, "t1", BASE);
+			assert.equal(h.requests[0]!.leanSystemPrompt, BASE);
+			assert.equal(h.requests[0]!.prompt.includes(SYSTEM_PROMPT_PREAMBLE), false);
+			assert.equal(h.requests[0]!.prompt.includes(BASE), false);
+			assert.equal((await sysRecord(h)).systemPromptFolded, true);
+
+			// Turn 2 (continuation, ship=null): re-sends pinned prompt so any respawn restores it.
+			await sysRunTurn(h, "t2", BASE);
+			assert.equal(h.requests[1]!.leanSystemPrompt, BASE);
+			assert.equal(h.requests[1]!.prompt.includes(SYSTEM_PROMPT_PREAMBLE), false);
+			assert.equal(h.requests[1]!.prompt.includes(SYSTEM_PROMPT_DELTA_PREAMBLE), false);
+
+			// Turn 3 (additive suffix append): keeps pinned native prompt and sends delta inline.
+			await sysRunTurn(h, "t3", APPENDED);
+			assert.equal(h.requests[2]!.leanSystemPrompt, BASE, "additive append must keep the pinned carrier hash");
+			assert.ok(h.requests[2]!.prompt.includes(SYSTEM_PROMPT_DELTA_PREAMBLE));
+			assert.ok(h.requests[2]!.prompt.includes("Extra rule added mid-session."));
+			assert.equal(h.requests[2]!.prompt.includes(BASE), false, "delta must not repeat base");
+
+			// Turn 4 (revert delta back to BASE): must send full update inline so the removed delta is superseded.
+			await sysRunTurn(h, "t4", BASE);
+			assert.equal(h.requests[3]!.leanSystemPrompt, BASE);
+			assert.ok(h.requests[3]!.prompt.includes(SYSTEM_PROMPT_UPDATE_PREAMBLE), "revert after delta must supersede inline");
+			assert.ok(h.requests[3]!.prompt.includes(BASE));
+
+			// Turn 5 (non-additive edit): replaces pin AND sends full update inline so old rules are superseded.
+			await sysRunTurn(h, "t5", REPLACED);
+			assert.equal(h.requests[4]!.leanSystemPrompt, REPLACED, "non-additive edit must replace the pin");
+			assert.ok(h.requests[4]!.prompt.includes(SYSTEM_PROMPT_UPDATE_PREAMBLE), "non-additive edit must supersede inline");
+			assert.ok(h.requests[4]!.prompt.includes(REPLACED));
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
+
+test("lean fold falls back to inline when canFoldLean turns false before or during a conversation (issue #96 item 3)", async () => {
+	const BASE = "Keep this rule inline when resolver skips.";
+	let canFold = false;
+	const h = sysHarness([{ conversationId: "conv-nofold" }], { leanAgent: true, canFoldLean: () => canFold });
+	const hMid = sysHarness([{ conversationId: "conv-mid" }, { conversationId: "conv-mid" }, { conversationId: "conv-mid" }], {
+		leanAgent: true,
+		canFoldLean: () => canFold,
+	});
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_ACP_LEAN_AGENT_OPT_IN: "on", AGY_ACP_LEAN_SYSTEM_PROMPT: "on" }, async () => {
+			// Fresh conversation with folding unavailable: inline immediately.
+			await sysRunTurn(h, "t1", BASE);
+			assert.equal(h.requests[0]!.leanSystemPrompt, undefined);
+			assert.ok(h.requests[0]!.prompt.includes(SYSTEM_PROMPT_PREAMBLE));
+			assert.ok(h.requests[0]!.prompt.includes(BASE));
+			assert.equal((await sysRecord(h)).systemPromptFolded, false);
+
+			// Mid-conversation: fold on turn 1, disable folding on turn 2 -> ships inline once, clears systemPromptFolded.
+			canFold = true;
+			await sysRunTurn(hMid, "t1", BASE);
+			assert.equal(hMid.requests[0]!.leanSystemPrompt, BASE);
+			assert.equal(hMid.requests[0]!.prompt.includes(SYSTEM_PROMPT_PREAMBLE), false);
+			assert.equal((await sysRecord(hMid)).systemPromptFolded, true);
+
+			canFold = false;
+			await sysRunTurn(hMid, "t2", BASE);
+			assert.equal(hMid.requests[1]!.leanSystemPrompt, undefined);
+			assert.ok(hMid.requests[1]!.prompt.includes(SYSTEM_PROMPT_PREAMBLE), "losing fold mid-conversation must re-send inline");
+			assert.ok(hMid.requests[1]!.prompt.includes(BASE));
+			assert.equal((await sysRecord(hMid)).systemPromptFolded, false);
+
+			// Turn 3 with same hash and systemPromptFolded=false: no duplicate inline resend.
+			await sysRunTurn(hMid, "t3", BASE);
+			assert.equal(hMid.requests[2]!.prompt.includes(SYSTEM_PROMPT_PREAMBLE), false);
+		});
+	} finally {
+		sysCleanup(h);
+		sysCleanup(hMid);
+	}
+});
+
+test("lean fold re-pins on continuation after LRU eviction or restart (issue #96 item 4)", async () => {
+	const BASE = "Original folded rule.";
+	const APPENDED = `${BASE}\n\nAppended after restart.`;
+	const h = sysHarness([{ conversationId: "conv-evict" }, { conversationId: "conv-evict" }, { conversationId: "conv-evict" }], {
+		leanAgent: true,
+		canFoldLean: () => true,
+	});
+	try {
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_ACP_LEAN_AGENT_OPT_IN: "on", AGY_ACP_LEAN_SYSTEM_PROMPT: "on" }, async () => {
+			await sysRunTurn(h, "t1", BASE);
+			assert.equal(h.requests[0]!.leanSystemPrompt, BASE);
+
+			// Simulate process restart / LRU eviction.
+			_resetDeliveredSysPromptsForTests();
+
+			// Continuation re-pins BASE instead of leaving the cache empty.
+			await sysRunTurn(h, "t2", BASE);
+			assert.equal(h.requests[1]!.leanSystemPrompt, BASE);
+
+			// Next change: even with deliveredSysPromptByConversation cold (full update),
+			// the re-pinned prompt is preserved in the session lifecycle.
+			await sysRunTurn(h, "t3", APPENDED);
+			assert.equal(h.requests[2]!.leanSystemPrompt, APPENDED);
+			assert.ok(h.requests[2]!.prompt.includes(SYSTEM_PROMPT_UPDATE_PREAMBLE));
+		});
+	} finally {
+		sysCleanup(h);
+	}
+});
+
+test("lean fold continuation on a pre-hash bound record adopts baseline while folding (issue #96)", async () => {
+	const BASE = "Adopted baseline on existing conversation.";
+	const h = sysHarness([{ conversationId: "conv-existing" }], { leanAgent: true, canFoldLean: () => true });
+	try {
+		// Bound record predating systemPromptHash: planSystemPrompt returns ship=null
+		// (adopts hash baseline) rather than ship="fresh".
+		await h.store.set(h.key, {
+			conversationId: "conv-existing",
+			lastStepIdx: -1,
+			lastMessageCount: 0,
+		});
+		await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_ACP_LEAN_AGENT_OPT_IN: "on", AGY_ACP_LEAN_SYSTEM_PROMPT: "on" }, async () => {
+			await sysRunTurn(h, "t1", BASE);
+			assert.equal(h.requests[0]!.conversationId, "conv-existing");
+			assert.equal(h.requests[0]!.leanSystemPrompt, BASE);
+			assert.equal(h.requests[0]!.prompt.includes(SYSTEM_PROMPT_PREAMBLE), false);
+			assert.equal((await sysRecord(h)).systemPromptHash, sha(BASE));
+			assert.equal((await sysRecord(h)).systemPromptFolded, true);
+		});
+	} finally {
+		sysCleanup(h);
+	}
 });

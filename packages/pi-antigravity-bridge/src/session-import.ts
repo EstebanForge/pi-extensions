@@ -14,6 +14,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import {
 	DIGEST_PREAMBLE,
+	SYSTEM_PROMPT_DELTA_PREAMBLE,
 	SYSTEM_PROMPT_END,
 	SYSTEM_PROMPT_PREAMBLE,
 	SYSTEM_PROMPT_UPDATE_PREAMBLE,
@@ -96,7 +97,11 @@ function rawOutputText(value: unknown): string | undefined {
 export function stripBridgeScaffolding(text: string): string {
 	let out = text;
 	for (let i = 0; i < 4; i++) {
-		if (out.startsWith(SYSTEM_PROMPT_PREAMBLE) || out.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE)) {
+		if (
+			out.startsWith(SYSTEM_PROMPT_PREAMBLE) ||
+			out.startsWith(SYSTEM_PROMPT_UPDATE_PREAMBLE) ||
+			out.startsWith(SYSTEM_PROMPT_DELTA_PREAMBLE)
+		) {
 			const end = out.indexOf(SYSTEM_PROMPT_END);
 			if (end < 0) break;
 			out = out.slice(end + SYSTEM_PROMPT_END.length);

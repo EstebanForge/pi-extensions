@@ -69,8 +69,10 @@ export interface AcpDriverOptions {
 	/** Lean agent mode, resolved once per spawn. When defined, the connection
 	 *  stages the agent file into the isolated home and `--agent <name>` is
 	 *  appended to the spawned argv. Undefined = off. Resolving HERE (not in
-	 *  binArgs) keeps the agent name and body from one config read. */
-	leanAgent?: () => { name: string; body: string } | undefined;
+	 *  binArgs) keeps the agent name and body from one config read. The
+	 *  optional systemPrompt folds into the lean body for fresh conversations
+	 *  (config.acp.leanSystemPrompt). */
+	leanAgent?: (systemPrompt?: string) => { name: string; body: string } | undefined;
 	extraEnv?: Record<string, string>;
 	/** Bridge registration for session/new AND session/load. */
 	mcpServers?: () => AcpMcpServer[];
@@ -201,6 +203,10 @@ export class AcpDriver implements TurnDriver {
 	#state: DriverState = "idle";
 	#conn: AcpConnection | undefined;
 	#connElicitation: boolean | undefined;
+	/** Lean agent name the live connection spawned with; a turn requesting a
+	 *  different name recycles the idle process (respawn recovery and
+	 *  non-additive prompt rebuilds). */
+	#connLeanName: string | undefined;
 	#generation = 0;
 	#active: ActiveTurn | undefined;
 	#queueTail: Promise<void> = Promise.resolve();
@@ -404,6 +410,7 @@ export class AcpDriver implements TurnDriver {
 				skipPermissions: false,
 				conversationId: null,
 				agent: undefined,
+				leanSystemPrompt: undefined,
 			};
 		}
 		let release!: () => void;
@@ -485,7 +492,7 @@ export class AcpDriver implements TurnDriver {
 		// fallback (issue #25): everything after session setup must read the
 		// swapped variant.
 		let request = turn.request;
-		const conn = await this.#ensureConnection(request.cwd);
+		const conn = await this.#ensureConnection(request.cwd, request.leanSystemPrompt);
 		let reused = false;
 
 		// Session: load (resume) or create. Load failures fall back to a fresh
@@ -951,30 +958,43 @@ export class AcpDriver implements TurnDriver {
 		}
 		this.#conn = undefined;
 		this.#connElicitation = undefined;
+		this.#connLeanName = undefined;
 		this.#state = "dead";
 		return conn;
 	}
 
-	#ensureConnection(cwd: string): Promise<AcpConnection> {
+	#ensureConnection(cwd: string, leanSystemPrompt?: string): Promise<AcpConnection> {
 		// Sealed (issue #92) ignores every optional surface: no elicitation
 		// capability, no lean agent, no MCP servers, no extra hooks, no
 		// permission handler.
 		const elicitationOn =
 			!this.#opts.sealed && this.#opts.onElicitationRequest !== undefined && (this.#opts.elicitationEnabled?.() ?? true);
+		let lean: { name: string; body: string } | undefined;
+		let leanResolved = false;
+		const resolveLean = (): { name: string; body: string } | undefined => {
+			if (!leanResolved) {
+				leanResolved = true;
+				lean = this.#opts.sealed ? undefined : this.#opts.leanAgent?.(leanSystemPrompt);
+			}
+			return lean;
+		};
 		if (this.#conn?.alive) {
-			if (this.#connElicitation === undefined || this.#connElicitation === elicitationOn) return Promise.resolve(this.#conn);
-			// The capability is fixed at initialize. A config change recycles the
-			// idle connection so the next request performs a fresh handshake.
+			const elicitationDrift = !(this.#connElicitation === undefined || this.#connElicitation === elicitationOn);
+			if (!elicitationDrift) {
+				const nextLean = resolveLean();
+				if (nextLean?.name === this.#connLeanName) return Promise.resolve(this.#conn);
+			}
 			this.#detachConn(true)?.kill();
 		}
 		this.#generation += 1;
 		this.#state = "starting";
 		this.#stats.spawns += 1;
-		const lean = this.#opts.sealed ? undefined : this.#opts.leanAgent?.();
+		const spawnLean = resolveLean();
+		this.#connLeanName = spawnLean?.name;
 		const binArgs = typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs;
 		const conn: AcpConnection = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
-			binArgs: lean ? [...(binArgs ?? []), "--agent", lean.name] : binArgs,
+			binArgs: spawnLean ? [...(binArgs ?? []), "--agent", spawnLean.name] : binArgs,
 			isolateHome: this.#opts.isolateHome
 				? {
 					...(this.#opts.geminiHome ? { geminiHome: this.#opts.geminiHome } : {}),
@@ -984,7 +1004,7 @@ export class AcpDriver implements TurnDriver {
 				}
 				: false,
 			sealed: this.#opts.sealed,
-			leanAgent: lean,
+			leanAgent: spawnLean,
 			extraEnv: this.#opts.extraEnv,
 			cwd,
 			mcpServers: this.#opts.sealed ? undefined : this.#opts.mcpServers,

@@ -110,7 +110,7 @@ import { showTasksBrowser } from "../src/tasks-ui.ts";
 import { agyConversationDir } from "../src/agy-paths.ts";
 import { armBackgroundWatch, rearmPlansFromEntries, type BackgroundWatchEntry, type BackgroundWatchHandle } from "../src/background-watch.ts";
 import { redactText } from "../src/redact.ts";
-import { leanAgentBody, LEAN_AGENT_NAME } from "../src/lean-agent.ts";
+import { leanAgentBody, LEAN_AGENT_NAME, leanAgentWithSystemPrompt } from "../src/lean-agent.ts";
 import { createDailyLogger, type DailyLogger } from "../src/daily-log.ts";
 import { registerAskAntigravityTool, toolModelsFromRaw } from "../src/ask-tool.ts";
 import { registerWebTools } from "../src/web-tools.ts";
@@ -449,7 +449,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// desyncing the staged agent file from the argv): one resolution per
 		// spawn supplies both the --agent name and the agent body, derived
 		// from the live bridge catalog (leanAgentBody). Off = default agent.
-		leanAgent: () => {
+		leanAgent: (systemPrompt?: string) => {
 			// Latched at factory time (see the const above): the flag and the
 			// staged file must move together per spawn.
 			if (!leanAgent) return undefined;
@@ -462,9 +462,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				}
 				return undefined;
 			}
+			const body = leanAgentBody({ tools: getBridgeTools(), codemodeDirect: loadConfig().bridgeTools === "codemode" });
+			if (systemPrompt) return leanAgentWithSystemPrompt(body, systemPrompt);
 			return {
 				name: LEAN_AGENT_NAME,
-				body: leanAgentBody({ tools: getBridgeTools(), codemodeDirect: loadConfig().bridgeTools === "codemode" }),
+				body,
 			};
 		},
 		// Resolved per turn: /agy and AGY_USAGE_ESTIMATE changes apply without
@@ -1168,6 +1170,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		catalogHasTool: (name) => getBridgeTools().some((tool) => tool.name === name),
 		engine,
 		leanAgent,
+		canFoldLean: () => leanAgent && Boolean(mcpHandle) && getBridgeTools().length > 0,
 		log: fileLog.log.bind(fileLog),
 	});
 

@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { leanAgentBody, leanAgentMd, LEAN_AGENT_NAME, stageLeanAgentInHome } from "../src/lean-agent.ts";
+import { leanAgentBody, leanAgentMd, leanAgentNameForBody, leanAgentWithSystemPrompt, LEAN_AGENT_NAME, LEAN_SYSTEM_PROMPT_SEPARATOR, stageLeanAgentInHome } from "../src/lean-agent.ts";
+import { PI_DOCS_INDEX_PREFIX, PI_OPENING } from "../src/sysprompt-agent.ts";
 import { stageAgyHome } from "../src/acp/home.ts";
 
 describe("lean-agent body", () => {
@@ -251,5 +252,20 @@ describe("stageLeanAgentInHome", () => {
 		assert.equal(fs.readFileSync(written, "utf8").includes("LEAN BODY"), true);
 		fs.rmSync(staged, { recursive: true, force: true });
 		fs.rmSync(geminiHome, { recursive: true, force: true });
+	});
+});
+
+describe("leanAgentWithSystemPrompt", () => {
+	test("folds and scrubs the body with a content-addressed name", () => {
+		const sys = `You are ${PI_OPENING}.\n${PI_DOCS_INDEX_PREFIX}index.md)\nKeep this rule.`;
+		const first = leanAgentWithSystemPrompt("BASE BODY", sys);
+		const second = leanAgentWithSystemPrompt("BASE BODY", `${sys}\nExtra.`);
+		assert.match(first.name, new RegExp(`^${LEAN_AGENT_NAME}-[0-9a-f]{12}$`));
+		assert.equal(first.name, leanAgentNameForBody(first.body));
+		assert.notEqual(first.name, second.name);
+		assert.ok(first.body.includes(`BASE BODY${LEAN_SYSTEM_PROMPT_SEPARATOR}`));
+		assert.equal(first.body.includes(PI_OPENING), false);
+		assert.equal(first.body.includes(PI_DOCS_INDEX_PREFIX), false);
+		assert.ok(first.body.includes("Keep this rule."));
 	});
 });
