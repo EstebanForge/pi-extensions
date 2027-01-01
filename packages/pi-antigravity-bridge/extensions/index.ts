@@ -154,6 +154,10 @@ import { Type } from "typebox";
 import { patchStatus, restorePatch } from "../src/patch-cleanup.ts";
 import { withDialogLock } from "../src/dialog-lock.ts";
 
+function codemodePolicyFingerprint(state: CodemodePolicyState | null | undefined): string {
+	return state ? `${routingMatcher(state)}\n${routingHookScriptSource(state)}` : "none";
+}
+
 function resolveAgyBinary(): string {
 	return process.env.AGY_BIN || "agy";
 }
@@ -272,9 +276,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Whether this session was the one that latched the shared realm's policy, so
 	// a second session starting or spawning never clears another session's state.
 	let realmPolicyOwned = false;
-	const buildCodemodePolicy = (stagedHome?: string):
-		| { state: CodemodePolicyState; key: string; group: Record<string, unknown> }
-		| undefined => {
+	const desiredCodemodeState = (): CodemodePolicyState | undefined => {
 		const cfg = loadConfig();
 		if (engine !== "acp" || cfg.bridgeTools !== "codemode" || cfg.codemodeNativeTools !== "deny" || leanAgent) {
 			return undefined;
@@ -285,7 +287,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		} catch {
 			return undefined;
 		}
-		const state = activeCodemodePolicy(active, { rules: cfg.codemodeNativeRules, elicitation: cfg.acp.elicitation });
+		return activeCodemodePolicy(active, { rules: cfg.codemodeNativeRules, elicitation: cfg.acp.elicitation }) ?? undefined;
+	};
+	const codemodeHooksKey = (): string => codemodePolicyFingerprint(desiredCodemodeState());
+	const buildCodemodePolicy = (stagedHome?: string):
+		| { state: CodemodePolicyState; key: string; group: Record<string, unknown> }
+		| undefined => {
+		const state = desiredCodemodeState();
 		if (!state) return undefined;
 		try {
 			const source = routingHookScriptSource(state);
@@ -297,6 +305,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			fs.writeFileSync(scriptPath, source, { mode: 0o600 });
 			return { state, key: routingGroupKey(), group: buildRoutingGroup(scriptPath, routingMatcher(state)) };
 		} catch (err) {
+			codemodeStagingFailed = true;
 			if (!codemodePolicyWarned) {
 				codemodePolicyWarned = true;
 				fileLog.log("codemode-policy-staging-failed", { error: String(err) }, "warn");
@@ -305,10 +314,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		}
 	};
 	const applyCodemodePolicyHooks = (stagedHome: string): void => {
+		codemodeStagingFailed = false;
 		const policy = buildCodemodePolicy(stagedHome);
 		if (!policy) {
 			stagedCodemodePolicy = undefined;
-			codemodeStagingFailed = false;
 			if (realmPolicyOwned) {
 				realm.setCodemodeNativePolicy(null);
 				realmPolicyOwned = false;
@@ -510,6 +519,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		log: acpLog,
 		// Issue #86: routing policy group merged into the staged home at spawn.
 		extraStagedHooks: applyCodemodePolicyHooks,
+		// Issue #99: recycle idle prewarmed/live connection if routing policy drifts.
+		stagedHooksKey: codemodeHooksKey,
 		// Issue #87: per-connection MCP handshake evidence (tools/list count).
 		mcpListCount: () => mcpHandle?.toolsListed() ?? 0,
 		mcpServers: () => {
@@ -1875,19 +1886,32 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			console.error(`[antigravity-bridge] MCP tool bridge disabled: ${r.reason}`);
 		}
 	});
-	// Separate handler so early returns above never skip ACP prewarm (issue #97).
-	// Queued listSessions() boots agy's backend ahead of turn 1 while keeping
-	// turn 1 serialized behind it. Skip modes whose spawn-time hooks or lean
-	// agent body can still change after session_start.
+	// Separate handler so early returns above never skip ACP prewarm (issues #97, #99).
+	// Defer once so synchronous session_start registrations settle before spawning;
+	// stagedHooksKey recycles an idle connection before the next turn if tools or policy drift.
+	let pendingPrewarm: ReturnType<typeof setImmediate> | undefined;
 	pi.on("session_start", (_event, ctx) => {
+		if (pendingPrewarm !== undefined) {
+			clearImmediate(pendingPrewarm);
+			pendingPrewarm = undefined;
+		}
 		if (engine !== "acp") return;
 		if (ctx.model && ctx.model.provider !== "antigravity") return;
 		const cfg = loadConfig();
 		if (cfg.acp.leanAgentOptIn) return;
-		if (cfg.bridgeTools === "codemode" && cfg.codemodeNativeTools === "deny") return;
-		void acpDriver.listSessions(ctx.cwd).catch(() => {});
+		const cwd = ctx.cwd;
+		pendingPrewarm = setImmediate(() => {
+			pendingPrewarm = undefined;
+			void acpDriver.prewarm(cwd).catch((err) => {
+				fileLog.log("acp-prewarm-failed", { error: String(err) }, "debug");
+			});
+		});
 	});
 	pi.on("session_shutdown", async () => {
+		if (pendingPrewarm !== undefined) {
+			clearImmediate(pendingPrewarm);
+			pendingPrewarm = undefined;
+		}
 		// The UI is going away; a later auth-url must fall back to stderr
 		// instead of toasting into a dead UI (where it would be lost).
 		activeUi = null;
@@ -2335,9 +2359,18 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				};
 				const policyState = staged ?? freshState();
 				if (policyState) {
-					const changed = staged !== undefined && JSON.stringify(staged) !== JSON.stringify(freshState());
+					const changed =
+						staged !== undefined && codemodePolicyFingerprint(staged) !== codemodePolicyFingerprint(freshState());
+					const note =
+						staged === undefined
+							? ctx.getCodemodeStagingFailed()
+								? " (staging failed; applies after reconnect)"
+								: " (applies on the next turn)"
+							: changed
+								? " (config or tools changed; applies on the next turn)"
+								: "";
 					lines.push(
-						`  codemode native tools: denied via PreToolUse policy (read=${policyState.read}, write=${policyState.write}, edit=${policyState.edit}, shell=${policyState.shell ?? "none"})${staged === undefined ? " (applies on next ACP connection)" : changed ? " (config or tools changed; applies on next ACP connection)" : ""}`,
+						`  codemode native tools: denied via PreToolUse policy (read=${policyState.read}, write=${policyState.write}, edit=${policyState.edit}, shell=${policyState.shell ?? "none"})${note}`,
 					);
 					for (const rule of policyState.rules ?? []) {
 						const target = rule.pi ?? "always";

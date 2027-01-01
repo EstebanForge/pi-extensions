@@ -78,6 +78,8 @@ export interface AcpDriverOptions {
 	mcpServers?: () => AcpMcpServer[];
 	/** Extra hook groups merged into the staged home at spawn (issue #86). */
 	extraStagedHooks?: (stagedHome: string) => void;
+	/** Pure fingerprint for extraStagedHooks; a live connection recycles when it drifts (issue #99). */
+	stagedHooksKey?: () => string;
 	/** Cumulative tools/list count served by the bridge (issue #87): the
 	 *  driver compares it against a spawn-time baseline to detect a process
 	 *  that skipped the MCP handshake (e.g. booted offline). */
@@ -207,6 +209,8 @@ export class AcpDriver implements TurnDriver {
 	 *  different name recycles the idle process (respawn recovery and
 	 *  non-additive prompt rebuilds). */
 	#connLeanName: string | undefined;
+	#connStagedHooksKey: string | undefined;
+	#closeCount = 0;
 	#generation = 0;
 	#active: ActiveTurn | undefined;
 	#queueTail: Promise<void> = Promise.resolve();
@@ -959,6 +963,7 @@ export class AcpDriver implements TurnDriver {
 		this.#conn = undefined;
 		this.#connElicitation = undefined;
 		this.#connLeanName = undefined;
+		this.#connStagedHooksKey = undefined;
 		this.#state = "dead";
 		return conn;
 	}
@@ -978,9 +983,11 @@ export class AcpDriver implements TurnDriver {
 			}
 			return lean;
 		};
+		const stagedHooksKey = !this.#opts.sealed && this.#opts.stagedHooksKey ? this.#opts.stagedHooksKey() : undefined;
 		if (this.#conn?.alive) {
 			const elicitationDrift = !(this.#connElicitation === undefined || this.#connElicitation === elicitationOn);
-			if (!elicitationDrift) {
+			const hooksDrift = stagedHooksKey !== undefined && stagedHooksKey !== this.#connStagedHooksKey;
+			if (!elicitationDrift && !hooksDrift) {
 				const nextLean = resolveLean();
 				if (nextLean?.name === this.#connLeanName) return Promise.resolve(this.#conn);
 			}
@@ -991,6 +998,7 @@ export class AcpDriver implements TurnDriver {
 		this.#stats.spawns += 1;
 		const spawnLean = resolveLean();
 		this.#connLeanName = spawnLean?.name;
+		this.#connStagedHooksKey = stagedHooksKey;
 		const binArgs = typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs;
 		const conn: AcpConnection = new AcpConnection({
 			bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin,
@@ -1500,6 +1508,16 @@ export class AcpDriver implements TurnDriver {
 		});
 	}
 
+	/** Boot the ACP connection ahead of turn 1; skips if closed or already alive (issue #99). */
+	async prewarm(cwd: string): Promise<void> {
+		const epoch = this.#closeCount;
+		await this.#runSerialized(async () => {
+			if (this.#closeCount !== epoch || this.#active || this.#conn?.alive) return;
+			const conn = await this.#ensureConnection(cwd);
+			await conn.listSessions(cwd);
+		});
+	}
+
 	/** Replay a saved session through ACP session/load and fork it for import.
 	 *  Returns the fork id so the next turn never appends to the original. */
 	async replaySession(sessionId: string, cwd: string, onUpdate: (update: unknown) => void): Promise<string> {
@@ -1580,6 +1598,7 @@ export class AcpDriver implements TurnDriver {
 	}
 
 	async close(reason: "recycle" | "shutdown", cause?: string): Promise<void> {
+		this.#closeCount += 1;
 		this.#log(`close:${reason}${cause ? `:${cause}` : ""}`);
 		const turn = this.#active;
 		if (turn && !turn.closed) {

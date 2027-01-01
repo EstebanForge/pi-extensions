@@ -2367,6 +2367,220 @@ describe("acp/driver session import serialization", () => {
 	}, 15_000);
 });
 
+describe("acp/driver prewarm and stagedHooksKey", () => {
+	test("prewarm reuses the connection when stagedHooksKey is unchanged", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "log.jsonl");
+		let hookCalls = 0;
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: { ACP_FAKE_SCENARIO: "ok", ACP_FAKE_LOG: logPath },
+			isolateHome: true,
+			geminiHome: path.join(dir, "gemini"),
+			stagedHooksKey: () => "policy-v1",
+			extraStagedHooks: () => {
+				hookCalls += 1;
+			},
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+		await driver.prewarm(dir);
+		assert.equal(driver.snapshot().stats.spawns, 1);
+		assert.equal(hookCalls, 1);
+		const handle = await driver.run({ prompt: "hi", model: "gemini-3.8-flash", cwd: dir, mode: "default", skipPermissions: true, signal: new AbortController().signal });
+		assert.equal((await handle.outcome).status, "OK");
+		assert.equal(driver.snapshot().stats.spawns, 1);
+		assert.equal(hookCalls, 1);
+	}, 15_000);
+
+	test("stagedHooksKey drift recycles before turn 1 and drops old routing group when cleared", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "log.jsonl");
+		const geminiHome = path.join(dir, "gemini");
+		fs.mkdirSync(path.join(geminiHome, "config"), { recursive: true });
+		let key = "policy-v1";
+		const stagedKeys: string[] = [];
+		let lastHome = "";
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: { ACP_FAKE_SCENARIO: "ok", ACP_FAKE_LOG: logPath },
+			isolateHome: true,
+			geminiHome,
+			stagedHooksKey: () => key,
+			extraStagedHooks: (stagedHome) => {
+				lastHome = stagedHome;
+				stagedKeys.push(key);
+				if (key !== "none") {
+					const hooksDir = path.join(stagedHome, "config");
+					fs.mkdirSync(hooksDir, { recursive: true });
+					fs.writeFileSync(path.join(hooksDir, "hooks.json"), JSON.stringify({ routing: { key } }));
+				}
+			},
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+		await driver.prewarm(dir);
+		assert.equal(driver.snapshot().stats.spawns, 1);
+		assert.deepEqual(stagedKeys, ["policy-v1"]);
+
+		key = "policy-v2";
+		const t1 = await driver.run({ prompt: "first", model: "gemini-3.8-flash", cwd: dir, mode: "default", skipPermissions: true, signal: new AbortController().signal });
+		assert.equal((await t1.outcome).status, "OK");
+		assert.equal(driver.snapshot().stats.spawns, 2);
+		assert.deepEqual(stagedKeys, ["policy-v1", "policy-v2"]);
+		const hooksAfterV2 = JSON.parse(fs.readFileSync(path.join(lastHome, "config", "hooks.json"), "utf8"));
+		assert.equal(hooksAfterV2.routing.key, "policy-v2");
+
+		key = "none";
+		const t2 = await driver.run({ prompt: "second", model: "gemini-3.8-flash", cwd: dir, mode: "default", skipPermissions: true, signal: new AbortController().signal });
+		assert.equal((await t2.outcome).status, "OK");
+		assert.equal(driver.snapshot().stats.spawns, 3);
+		assert.deepEqual(stagedKeys, ["policy-v1", "policy-v2", "none"]);
+		assert.equal(fs.existsSync(path.join(lastHome, "config", "hooks.json")), false);
+	}, 15_000);
+
+	test("prewarm queued behind an active turn does not spawn after close('recycle')", async () => {
+		const run = await tracked("park", { prompt: "park me" });
+		const spawnsBefore = run.driver.snapshot().stats.spawns;
+		const p = run.driver.prewarm(path.dirname(run._logPath));
+		await run.driver.close("recycle", "test shutdown");
+		await p;
+		assert.equal(run.driver.snapshot().stats.spawns, spawnsBefore);
+	}, 15_000);
+
+	test("second prewarm on a live connection does not spawn again", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "log.jsonl");
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: { ACP_FAKE_SCENARIO: "ok", ACP_FAKE_LOG: logPath },
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+		await driver.prewarm(dir);
+		await driver.prewarm(dir);
+		assert.equal(driver.snapshot().stats.spawns, 1);
+	}, 15_000);
+
+	test("failed prewarm does not block a subsequent turn", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "log.jsonl");
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: { ACP_FAKE_SCENARIO: "session-list-fails", ACP_FAKE_LOG: logPath },
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+		await assert.rejects(() => driver.prewarm(dir));
+		const handle = await driver.run({
+			prompt: "hi",
+			model: "gemini-3.8-flash",
+			cwd: dir,
+			mode: "default",
+			skipPermissions: true,
+			signal: new AbortController().signal,
+		});
+		assert.equal((await handle.outcome).status, "OK");
+	}, 15_000);
+
+	test("close during prewarm initialize settles cleanly without blocking later turns", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "log.jsonl");
+		const hangOnceFile = path.join(dir, "init-hang-once");
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: { ACP_FAKE_SCENARIO: "ok", ACP_FAKE_LOG: logPath, ACP_FAKE_INIT_HANG_ONCE_FILE: hangOnceFile },
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+		const prewarmPromise = driver.prewarm(dir);
+		const deadline = Date.now() + 3000;
+		while (!fs.existsSync(hangOnceFile) && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		assert.ok(fs.existsSync(hangOnceFile), "fake server entered hanging initialize");
+		await driver.close("recycle", "test abort init");
+		await assert.rejects(() => prewarmPromise);
+		const handle = await driver.run({
+			prompt: "after abort",
+			model: "gemini-3.8-flash",
+			cwd: dir,
+			mode: "default",
+			skipPermissions: true,
+			signal: new AbortController().signal,
+		});
+		assert.equal((await handle.outcome).status, "OK");
+		assert.equal(driver.snapshot().stats.spawns, 2);
+	}, 15_000);
+
+	test("stagedHooksKey drift after a completed turn recycles and resumes via session/load", async () => {
+		const dir = tmpDir();
+		const logPath = path.join(dir, "log.jsonl");
+		let key = "policy-v1";
+		const driver = new AcpDriver({
+			bin: process.execPath,
+			binArgs: [FAKE_SERVER],
+			extraEnv: { ACP_FAKE_SCENARIO: "ok", ACP_FAKE_LOG: logPath },
+			isolateHome: true,
+			geminiHome: path.join(dir, "gemini"),
+			stagedHooksKey: () => key,
+			log: () => {},
+		});
+		cleanups.push(() => {
+			void driver.close("shutdown");
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+		const t1 = await driver.run({
+			prompt: "first",
+			model: "gemini-3.8-flash",
+			cwd: dir,
+			mode: "default",
+			skipPermissions: true,
+			signal: new AbortController().signal,
+		});
+		const o1 = await t1.outcome;
+		assert.equal(o1.status, "OK");
+		assert.ok(o1.conversationId);
+		assert.equal(driver.snapshot().stats.spawns, 1);
+
+		key = "policy-v2";
+		const t2 = await driver.run({
+			prompt: "second",
+			conversationId: o1.conversationId,
+			model: "gemini-3.8-flash",
+			cwd: dir,
+			mode: "default",
+			skipPermissions: true,
+			signal: new AbortController().signal,
+		});
+		const o2 = await t2.outcome;
+		assert.equal(o2.status, "OK");
+		assert.equal(driver.snapshot().stats.spawns, 2);
+		const methods = sentRequests(logPath).map((r) => r.method);
+		assert.ok(methods.includes("session/load"), `expected session/load after drift recycle, got ${methods.join(",")}`);
+	}, 15_000);
+});
+
 describe("acp/driver preempt", () => {
 	function makePreemptFixture(scenario: string, extraEnv: Record<string, string> = {}) {
 		const dir = tmpDir();
