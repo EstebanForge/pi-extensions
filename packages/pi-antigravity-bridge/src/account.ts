@@ -6,7 +6,7 @@
 // conversation or spending tokens.
 
 import { spawn } from "node:child_process";
-import { agySpawnDetached, killAgyTree } from "./agy-spawn.ts";
+import { agySpawnDetached, killAgyTree, trackAgy } from "./agy-spawn.ts";
 import { withLoopbackNoProxy } from "./proxy-env.ts";
 
 const DEFAULT_STATUS_TIMEOUT_MS = 5_000;
@@ -101,6 +101,7 @@ export function probeLoginStatus(
 				windowsHide: true,
 				env: withLoopbackNoProxy(process.env),
 			});
+			trackAgy(proc);
 		} catch {
 			finish({ status: "unavailable" });
 			return;
@@ -148,6 +149,7 @@ function probeAcpTier(binary: string, timeoutMs: number): { promise: Promise<str
 				windowsHide: true,
 				env: withLoopbackNoProxy(process.env),
 			});
+			trackAgy(proc);
 		} catch {
 			finish(undefined);
 			return;

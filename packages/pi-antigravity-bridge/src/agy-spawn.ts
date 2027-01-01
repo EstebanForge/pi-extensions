@@ -5,7 +5,7 @@
 // pi's stdin. detached (setsid on POSIX) drops the controlling terminal;
 // group kills then reach agy's own subprocesses, not pi's group.
 
-import type { ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 
 /** Take the child out of pi's process group on POSIX so it has no
  *  controlling tty. win32 stays attached: no detached-group contract there
@@ -23,4 +23,40 @@ export function killAgyTree(child: ChildProcess, signal: NodeJS.Signals = "SIGKI
 	} catch {
 		/* already gone */
 	}
+}
+
+// Realm-wide so multiple module copies share one tracker and listener identity.
+const LIVE_AGY_KEY = Symbol.for("pi-antigravity-bridge.live-agy");
+const LIVE_AGY_HOOK_KEY = Symbol.for("pi-antigravity-bridge.live-agy-hook");
+const liveStore = globalThis as Record<symbol, unknown>;
+const liveAgy = (liveStore[LIVE_AGY_KEY] as Set<ChildProcess> | undefined) ?? new Set<ChildProcess>();
+liveStore[LIVE_AGY_KEY] = liveAgy;
+
+const killAllLiveAgy = (liveStore[LIVE_AGY_HOOK_KEY] as (() => void) | undefined) ?? (() => {
+	for (const child of liveAgy) {
+		if (process.platform === "win32" && child.pid) {
+			try {
+				spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+			} catch {
+				/* already gone */
+			}
+		} else {
+			killAgyTree(child);
+		}
+	}
+});
+liveStore[LIVE_AGY_HOOK_KEY] = killAllLiveAgy;
+
+/** Track a detached agy child so process exit kills its process group.
+ *  Exit-only on purpose: proper-lockfile loads signal-exit on SIGINT/SIGTERM/SIGHUP,
+ *  and adding a signal listener makes signal-exit skip its own re-raise. */
+export function trackAgy(child: ChildProcess): void {
+	if (!child.pid) return;
+	if (liveAgy.size === 0) process.on("exit", killAllLiveAgy);
+	liveAgy.add(child);
+	const release = () => {
+		liveAgy.delete(child);
+		if (liveAgy.size === 0) process.off("exit", killAllLiveAgy);
+	};
+	child.once("close", release);
 }

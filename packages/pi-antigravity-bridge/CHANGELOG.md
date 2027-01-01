@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Detached one-shot `agy` subprocesses are now killed on `process.exit()` (issue #98, thanks @hbsaul): `trackAgy()` in `src/agy-spawn.ts` tracks live detached children in a realm-wide `Set` with a shared lazy `exit` listener (Windows uses `taskkill /T /F`), wired into `models.ts`, `agy-version.ts`, `account.ts`, `web-tools.ts`, and `ask-tool.ts`. Signal listeners are intentionally omitted because `proper-lockfile` loads `signal-exit` and an extra listener causes `signal-exit` to skip its own re-raise; raw unhandled signal death (such as Ctrl-C on `pi -p`) still bypasses `process.on("exit")`, so detached children can survive and outlive their parent-side timeouts.
+
 ## [1.24.10] - 2026-12-31
 
 ### Added

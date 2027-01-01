@@ -24,7 +24,7 @@ import path from "node:path";
 import type { Api, Model, ThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
 
 import { bridgeDir } from "./config.ts";
-import { agySpawnDetached, killAgyTree } from "./agy-spawn.ts";
+import { agySpawnDetached, killAgyTree, trackAgy } from "./agy-spawn.ts";
 import { withLoopbackNoProxy } from "./proxy-env.ts";
 
 const DISCOVERY_TIMEOUT_MS = 8_000;
@@ -151,6 +151,7 @@ export async function spawnAgyRaw(
 				windowsHide: true,
 				env: withLoopbackNoProxy(process.env),
 			});
+			trackAgy(proc);
 			proc.stdout?.setEncoding("utf8");
 			let out = "";
 			let done = false;

@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { agySpawnDetached, killAgyTree } from "./agy-spawn.ts";
+import { agySpawnDetached, killAgyTree, trackAgy } from "./agy-spawn.ts";
 import { withLoopbackNoProxy } from "./proxy-env.ts";
 
 /** Floor for the stream-json CLI. Matches the protocol grammar our driver
@@ -110,6 +110,7 @@ export function checkAgyCliVersion(binary: string = "agy"): Promise<AgyVersionCh
 		try {
 			// win32: prevent conhost flash in console-less hosts (issue #42, @JsonSong89).
 			proc = spawn(binary, ["--version"], { stdio: ["ignore", "pipe", "ignore"], shell: false, detached: agySpawnDetached, windowsHide: true, env: withLoopbackNoProxy(process.env) });
+			trackAgy(proc);
 		} catch {
 			finish({ status: "unavailable", raw: "" });
 			return;
@@ -240,6 +241,7 @@ export function probeGeminiDirFlag(binary: string = "agy", opts: ProbeGeminiDirO
 				windowsHide: true,
 				env: withLoopbackNoProxy(opts.env ? { ...process.env, ...opts.env } : process.env),
 			});
+			trackAgy(proc);
 		} catch {
 			fs.rmSync(tmp, { recursive: true, force: true });
 			resolve({ supported: false, unverifiedVersion: false, detail: "spawn-failure" });

@@ -47,7 +47,7 @@ import { gateHooksStaged } from "./approval-hook.ts";
 import { bridgeMcpConfigDir } from "./mcp-server.ts";
 import { redactText } from "./redact.ts";
 import { acquireBridgeSuppression } from "./mcp-registration.ts";
-import { agySpawnDetached } from "./agy-spawn.ts";
+import { agySpawnDetached, trackAgy } from "./agy-spawn.ts";
 import { withLoopbackNoProxy } from "./proxy-env.ts";
 import { AGY_EFFORT_ORDER, spawnAgyModelsRaw, toAgyEffort } from "./models.ts";
 import { sweepStaleWebAgents, webAgentsRoot } from "./web-tools.ts";
@@ -249,6 +249,7 @@ async function runAgyProcess(o: {
 				windowsHide: true,
 				env: withLoopbackNoProxy(process.env),
 			});
+			trackAgy(proc);
 			proc.stdout?.setEncoding("utf8");
 			proc.stderr?.setEncoding("utf8");
 			// NDJSON stream (issue #85): agy reports its own conversation id and
